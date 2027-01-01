@@ -257,7 +257,7 @@ fn is_app(h: HWND) -> bool {
         if ex & WS_EX_APPWINDOW.0 == 0 && (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || owned) { return false }
         let mut cloak = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as _, 4);
-        cloak == 0 && GetWindowTextLengthW(h) > 0 && !desktop_class(&class_of(h))
+        cloak == 0 && !crate::files::take::veiled(h) && GetWindowTextLengthW(h) > 0 && !desktop_class(&class_of(h))
     }
 }
 fn ident(h: HWND) -> (String, String) {

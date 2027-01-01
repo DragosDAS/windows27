@@ -208,7 +208,7 @@ struct Spot { x: i32, y: i32, on: bool }
 struct Pin { name: String, id: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-struct Cfg { pins: Option<Vec<Pin>>, start: Option<Vec<Pin>>, order: Vec<String>, city: String, lat: f64, lon: f64, spots: HashMap<String, Spot>, turbo: Option<String>, premiere: bool, fmt: u8, keep: bool, stay: bool, glass: u8 }
+struct Cfg { pins: Option<Vec<Pin>>, start: Option<Vec<Pin>>, order: Vec<String>, city: String, lat: f64, lon: f64, spots: HashMap<String, Spot>, turbo: Option<String>, premiere: bool, fmt: u8, keep: bool, stay: bool, glass: u8, /** folderele deschise de alte programe raman in Explorer */ explorer: bool }
 impl Cfg {
     fn file() -> PathBuf { sys::here().join("abur.json") }
     fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
@@ -545,7 +545,15 @@ impl App {
             (K::Ctl, WM_CLOSE) => self.quit = true,
             (K::Ctl, WM_TIMER) => self.timer(e.w),
             (K::Ctl, m) if m == self.m_shell => match e.w as u32 & 0x7fff {
-                1 | 2 => timer(self.ctl, T::Check, 40),
+                n @ (1 | 2) => {
+                    timer(self.ctl, T::Check, 40);
+                    // un folder deschis de alt program: il mutam la noi, in alt proces, ca sa nu asteptam dupa Explorer
+                    let h = HWND(e.l as _);
+                    if n == 1 && !self.cfg.explorer && crate::files::take::wanted(h) {
+                        crate::files::take::veil(h);
+                        if sys::me(&["--iau".into(), (h.0 as isize).to_string()]).spawn().is_err() { crate::files::take::unveil(h) }
+                    }
+                }
                 4 | 5 => timer(self.ctl, T::Check, 320),
                 _ => {}
             },
@@ -863,7 +871,7 @@ impl App {
             Act::Wid(i) => { self.toggle([K::Clock, K::Stats, K::Music][i as usize]); self.draw(K::Panel) }
             Act::Auto => { sys::autostart_set(!sys::autostart()); self.draw(K::Panel) }
             Act::Opt(o, v) => {
-                match o { 0 => self.cfg.keep = v == 1, 1 => self.cfg.stay = v == 1, _ => { self.cfg.glass = v; GLASS.store(v, SeqCst) } }
+                match o { 0 => self.cfg.keep = v == 1, 1 => self.cfg.stay = v == 1, 2 => { self.cfg.glass = v; GLASS.store(v, SeqCst) } _ => self.cfg.explorer = v == 1 }
                 self.cfg.save();
                 self.recheck(); self.media_tick(); self.blur();
             }
@@ -1850,7 +1858,7 @@ impl App {
         head(338., 108., "Glass");
         row(338., 108., &[("Clear", 70., Act::Opt(2, 1), f.glass == 1), ("Normal", 78., Act::Opt(2, 0), f.glass == 0), ("Dark", 66., Act::Opt(2, 2), f.glass == 2)]);
         head(338., 168., "Windows");
-        row(338., 168., &[("Start with Windows", 150., Act::Auto, sys::autostart())]);
+        row(338., 168., &[("Start with Windows", 150., Act::Auto, sys::autostart()), ("Folders in Abur", 130., Act::Opt(3, !f.explorer as u8), !f.explorer)]);
     }
     fn v_search(&self, c: &Ctx) {
         self.v_field(c, if self.city { "Type your city and press Enter" } else { "Search apps and files" });

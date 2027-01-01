@@ -165,7 +165,7 @@ This is a young personal project, built for one PC and shared as it grows.
 
 - Some windows are still the Windows ones, such as file Properties and the administrator prompt.
 - There is no installer: it is one file you can delete when you no longer want it.
-- Folders opened by other programs still open in Windows Explorer.
+- Folders opened by other programs still start Windows Explorer behind the scenes, so they take about half a second longer. You can turn this off in the settings.
 - The comments in the code are in Romanian.
 
 <sub>The pictures use made-up music, files and numbers. The pictures of widgets, panels and monitors are Abur's own drawing placed over a sample background.</sub>

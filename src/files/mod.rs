@@ -7,6 +7,7 @@ mod ops;
 mod places;
 mod view;
 mod work;
+pub mod take;
 use crate::app::{tick, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
@@ -155,6 +156,12 @@ pub fn main(a: &[String]) -> bool {
         // de pe desktop si din Start; daca e deja deschis, vine el in fata
         Some("--cos") => if bin_front() { return true } else { (Some(bin::BIN.into()), None) },
         Some("--arata") => { let p = PathBuf::from(a.get(2).cloned().unwrap_or_default()); (p.parent().map(|p| p.into()), Some(p)) }
+        Some("--iau") => {
+            unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+            let Some((d, f)) = take::take(HWND(a.get(2).and_then(|h| h.parse::<isize>().ok()).unwrap_or(0) as _)) else { return true };
+            if bin::is(&d) && bin_front() { return true }
+            (Some(d), f)
+        }
         _ => return false,
     };
     std::panic::set_hook(Box::new(|i| crate::log(&format!("fisiere, panica: {i}"))));
@@ -1480,7 +1487,7 @@ fn run_later(l: Later) {
                 Some(0) => { with(|f| f.new_dir()); }
                 Some(1) => { with(|f| f.paste(None)); }
                 Some(2) => { with(|f| { f.counts.clear(); f.refresh() }); }
-                Some(3) => { use std::os::windows::process::CommandExt; let _ = std::process::Command::new("explorer.exe").raw_arg(format!("\"{}\"", dir.display())).spawn(); }
+                Some(3) => { use std::os::windows::process::CommandExt; take::spare(); let _ = std::process::Command::new("explorer.exe").raw_arg(format!("\"{}\"", dir.display())).spawn(); }
                 Some(_) => { with(|f| f.props()); }
                 None => {}
             }
