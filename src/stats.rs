@@ -39,6 +39,15 @@ impl Gpu {
             }).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|x| x.0 > 0.4).map(|x| x.1)
         }
     }
+    /// Cat a lucrat fiecare parte a placii pentru un program.
+    unsafe fn of(&self, p: HANDLE) -> Vec<i64> {
+        (0..self.nodes).map(|i| {
+            let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_PROCESS_NODE, AdapterLuid: self.luid, hProcess: p, ..Default::default() };
+            *(&mut q.Anonymous as *mut _ as *mut u32) = i;
+            let p: *mut D3DKMT_QUERYSTATISTICS = &mut q;
+            if D3DKMTQueryStatistics(p).is_ok() { std::ptr::read_volatile(p).QueryResult.ProcessNodeInformation.RunningTime } else { 0 }
+        }).collect()
+    }
     /// (ocupare, temperatura, memorie)
     fn read(&mut self) -> (f32, u32, (f32, f32)) {
         unsafe {
@@ -63,6 +72,17 @@ pub struct Stats {
 }
 const G: f32 = 1073741824.;
 impl Stats {
+    /// Cifrele de acum, fara legatura cu placa video; bune de trimis intre fire.
+    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disk: self.disk, hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
+    /// Nimic daca nu avem voie sa intrebam despre programul asta.
+    pub fn gpu_of(&self, pid: u32) -> Option<Vec<i64>> {
+        unsafe {
+            let (n, p) = (self.nv.as_ref()?, OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?);
+            let v = n.of(p);
+            let _ = CloseHandle(p);
+            Some(v)
+        }
+    }
     pub fn has_gpu(&self) -> bool { self.nv.is_some() }
     pub fn sample(&mut self, top: bool) {
         if !self.tried { self.tried = true; self.nv = Gpu::best() }

@@ -29,6 +29,8 @@ mod lift;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
+    /// fereastra de sarcini
+    T(crate::task::A),
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City,
     Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets, Month(i8),
     Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
@@ -798,7 +800,7 @@ impl App {
             Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
             Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
             Act::Win(i) => self.switch_pick(i),
-            Act::F(_) => {}
+            Act::F(_) | Act::T(_) => {}
             Act::Shut(i) => self.switch_shut(i),
             Act::Find => self.search_open(false),
             Act::City => self.search_open(true),
@@ -1351,7 +1353,7 @@ impl App {
         let gap = || (String::new(), false);
         let m = [("Task Manager".to_string(), false), gap(), ("Clock and weather".into(), on(K::Clock)), ("PC stats".into(), on(K::Stats)), ("Music".into(), on(K::Music)), gap(), ("Change city".into(), false), ("Start with Windows".into(), auto), ("Settings".into(), false), gap(), ("Quit Abur".into(), false)];
         match crate::menu::pick(&self.g, self.ctl, &m, true) {
-            Some(0) => sys::open("taskmgr.exe"),
+            Some(0) => crate::task::open(),
             Some(n @ 2..=4) => self.toggle([K::Clock, K::Stats, K::Music][n - 2]),
             Some(6) => self.search_open(true),
             Some(7) => sys::autostart_set(!auto),
