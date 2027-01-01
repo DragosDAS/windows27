@@ -6,6 +6,7 @@ mod ops;
 mod view;
 mod work;
 pub mod take;
+pub mod picker;
 use crate::app::{tick, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
@@ -33,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::{Vector2, Vector3};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum F { Back, Fwd, Tab(usize), Shut(usize), New, Min, Max, Close, Find, Wipe, Side(usize), Disk(usize), Crumb(usize), Path, Grid, List, Sort, Panel, Open, More, Copy, Cut, Name, Share, Trash, Col(u8), Undo }
+pub enum F { Back, Fwd, Tab(usize), Shut(usize), New, Min, Max, Close, Find, Wipe, Side(usize), Disk(usize), Crumb(usize), Path, Grid, List, Sort, Panel, Open, More, Copy, Cut, Name, Share, Trash, Col(u8), Undo, /** cand alegem pentru o aplicatie */ Yes, Kinds, Called, Plus }
 
 const CLASS: PCWSTR = w!("AburFisiere");
 pub const AUMID: &str = "Abur.Fisiere";
@@ -58,6 +59,7 @@ const T_TIDY: usize = 6;
 const T_WORK: usize = 7;
 const T_BYE: usize = 8;
 const T_RISE: usize = 9;
+const T_ASK: usize = 10;
 
 static BOX: Mutex<Vec<Msg>> = Mutex::new(vec![]);
 static WND: AtomicIsize = AtomicIsize::new(0);
@@ -72,7 +74,7 @@ thread_local! {
 /// None cand suntem deja inauntru (un mesaj trimis de Windows in timpul altuia).
 fn with<T>(f: impl FnOnce(&mut Files) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(|a| f(a)))) }
 /// Meniurile si trasul tin firul ocupat pana se termina; le pornim abia dupa ce starea e libera.
-enum Later { Files(bool, Option<POINT>), Blank(bool, Option<POINT>), Side(usize), Sort, Drag }
+enum Later { Files(bool, Option<POINT>), Blank(bool, Option<POINT>), Side(usize), Sort, Kinds, Drag }
 #[cfg(feature = "probe")]
 thread_local! { static LAG: RefCell<Vec<(f32, f32)>> = const { RefCell::new(vec![]) } }
 /// Cat e deschis un meniu, bucla de mesaje e a lui; desenam direct.
@@ -104,7 +106,7 @@ struct Lay { side: R, panel: Option<R>, x: f32, w: f32, top: f32, h: f32 }
 /// `on`: e deja desenata in randul ei; pana atunci apare lin, pe o bucata separata, deasupra.
 struct Thumb { time: u64, pic: Option<Pix>, len: u64, on: bool }
 #[derive(Clone, PartialEq)]
-enum Focus { List, Find, Path, Name(PathBuf) }
+enum Focus { List, Find, Path, Name(PathBuf), Called }
 enum Press { Act(F), Ent(usize, (f32, f32), bool), Band((f32, f32), Vec<bool>), Roll(f32), Text }
 
 pub struct Files {
@@ -124,6 +126,8 @@ pub struct Files {
     cut: HashSet<PathBuf>, cut_id: u32, undo: Vec<Vec<Back>>, busy: u32, say: Option<(String, bool)>,
     /// operatiile in curs, intrebarea de pe ecran si cele care asteapta; `quit`: inchisa, dar mai are de lucru
     tasks: Vec<ask::Task>, card: Option<ask::Card>, dlg: Option<ask::Dlg>, line: VecDeque<(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>)>, quit: bool,
+    /// aplicatia pentru care alegem un fisier
+    ask: Option<picker::Asked>, asking: bool,
 }
 
 /// „Acest PC”, ca argument: calea lui e goala.
@@ -139,6 +143,7 @@ pub fn route(mut a: Vec<String>) -> Vec<String> {
     a
 }
 pub fn main(a: &[String]) -> bool {
+    let mut ask = None;
     let (path, pick) = match a.get(1).map(String::as_str) {
         Some("--fisiere") => (a.get(2).map(PathBuf::from), None),
         Some("--arata") => { let p = PathBuf::from(a.get(2).cloned().unwrap_or_default()); (p.parent().map(|p| p.into()), Some(p)) }
@@ -147,13 +152,19 @@ pub fn main(a: &[String]) -> bool {
             let Some((d, f)) = take::take(HWND(a.get(2).and_then(|h| h.parse::<isize>().ok()).unwrap_or(0) as _)) else { return true };
             (Some(d), f)
         }
+        Some("--alege") => {
+            unsafe { let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+            ask = picker::read(HWND(a.get(2).and_then(|h| h.parse::<isize>().ok()).unwrap_or(0) as _));
+            let Some(k) = &ask else { return true };
+            (k.dir.clone(), None)
+        }
         _ => return false,
     };
     std::panic::set_hook(Box::new(|i| crate::log(&format!("fisiere, panica: {i}"))));
-    if let Err(e) = run(path, pick) { crate::log(&format!("fisiere: {e}")) }
+    if let Err(e) = run(path, pick, ask) { crate::log(&format!("fisiere: {e}")) }
     true
 }
-fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
+fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>) -> Result<()> {
     unsafe {
         #[cfg(feature = "probe")]
         let t0 = std::time::Instant::now();
@@ -166,7 +177,8 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: me, lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&wc);
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: me, lpszClassName: w!("AburUmbra"), ..Default::default() });
-        let cfg = Cfg::load();
+        let mut cfg = Cfg::load();
+        if let Some(p) = ask.as_ref().and_then(|a| a.spot()) { cfg.pos = Some(p); cfg.max = false }
         let (pos, s) = place(&cfg);
         let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Files"), WS_OVERLAPPEDWINDOW, pos[0], pos[1], pos[2], pos[3], None, None, Some(me), None)?;
         WND.store(h.0 as isize, SeqCst);
@@ -208,13 +220,14 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
             look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
             focus: Focus::List, ed: Field::default(), off: 0., lit: false, idle: 0, clicks: (0, 0., 0), typed: (String::new(), 0),
-            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false,
+            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false, asking: ask.is_some(), ask,
         });
         f.fill_places();
         if let Some(p) = pick { f.want = vec![p]; f.show_want = true }
         f.fit();
         f.enter(first, 0., false);
         load::find_disks();
+        if let Some(a) = &f.ask { a.bind(h); SetTimer(Some(h), T_ASK, 100, None); }
         APP.set(Some(f));
         let _ = ops::Catch::on(h);
         let _ = AddClipboardFormatListener(h);
@@ -224,7 +237,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         let test = cfg!(feature = "probe") && std::env::var_os("ABUR_PROBA").is_some();
         let _ = ShowWindow(h, if test { SW_SHOWNOACTIVATE } else if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
         if !test { sys::front(h) }
-        with(|f| f.fit());
+        with(|f| { f.fit(); f.called_open() });
         crate::mem("fisiere deschis");
         let mut m = MSG::default();
         loop {
@@ -324,7 +337,7 @@ impl Files {
         let x = 34. + SIDE;
         let right = panel.map_or(w - 32., |p| p.x - 22.);
         let top = TOP + if self.look.list && !self.pc() { 30. } else { 0. };
-        Lay { side: r(10., 10., SIDE, h - 20.), panel, x, w: right - x, top, h: h - top - 10. }
+        Lay { side: r(10., 10., SIDE, h - 20.), panel, x, w: right - x, top, h: h - top - 10. - if self.ask.is_some() { picker::FOOT } else { 0. } }
     }
     fn on(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let ok = Some(LRESULT(0));
@@ -343,7 +356,7 @@ impl Files {
                 WM_CLIPBOARDUPDATE => { if !self.cut.is_empty() && GetClipboardSequenceNumber() != self.cut_id { self.cut.clear(); self.repaint() } ok }
                 WM_DEVICECHANGE => { load::find_disks(); None }
                 WM_TIMER => { self.timer(w.0); ok }
-                WM_CLOSE => if self.leave_now() { None } else { ok },
+                WM_CLOSE => if self.refuse() && self.leave_now() { None } else { ok },
                 WM_MOUSEMOVE => { self.moved(p); ok }
                 WM_MOUSELEAVE => { self.inside = false; self.at = (-1., -1.); self.hover(); ok }
                 WM_NCMOUSEMOVE => { if w.0 as u32 == HTMAXBUTTON { let s = xy(l.0); self.at = self.to_client(s); let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); self.hover(); return ok } if self.gl.hover.is_some() { self.at = (-1., -1.); self.hover() } None }
@@ -424,6 +437,8 @@ impl Files {
         let _ = self.view.SetSize(Vector2 { X: ((l.w + 2. * OUT) * s).ceil(), Y: (l.h * s).floor() });
     }
     fn remember(&mut self) {
+        // langa o aplicatie stam altfel decat de obicei
+        if self.asking { return }
         unsafe {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             if GetWindowPlacement(self.h, &mut p).is_err() { return }
@@ -534,6 +549,7 @@ impl Files {
         let old: HashSet<PathBuf> = self.ents.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect();
         let cur = self.cur.and_then(|i| self.ents.get(i)).map(|e| e.path.clone());
         self.ents = v;
+        if let Some(a) = &self.ask { self.ents.retain(|e| a.fits(e)) }
         view::sort(&mut self.ents, self.look);
         self.sel = self.ents.iter().map(|e| old.contains(&e.path)).collect();
         self.cur = cur.and_then(|c| self.ents.iter().position(|e| e.path == c));
@@ -570,7 +586,7 @@ impl Files {
                 if v.is_empty() && !end { return }
                 let mut all = std::mem::take(&mut self.ents); let sel = std::mem::take(&mut self.sel);
                 let (old, cur): (HashSet<PathBuf>, _) = (all.iter().zip(&sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect(), self.cur.and_then(|i| all.get(i)).map(|e| e.path.clone()));
-                all.extend(v);
+                all.extend(v.into_iter().filter(|e| self.ask.as_ref().is_none_or(|a| a.fits(e))));
                 view::sort(&mut all, self.look);
                 self.sel = all.iter().map(|e| old.contains(&e.path)).collect();
                 self.cur = cur.and_then(|c| all.iter().position(|e| e.path == c));
@@ -644,6 +660,7 @@ impl Files {
         let old = std::mem::replace(&mut self.sel, v);
         let n: HashSet<usize> = (0..old.len()).filter(|i| old[*i] != self.sel[*i]).filter_map(|i| self.line_of(i)).filter(|n| self.tiles.contains_key(n)).collect();
         for n in n { self.paint(n) }
+        self.name_taken();
         self.bar_fit(); self.panel_ask();
     }
     fn only(&mut self, i: usize) { let mut v = vec![false; self.ents.len()]; if let Some(x) = v.get_mut(i) { *x = true } self.cur = Some(i); self.anc = i; self.mark(v) }
@@ -828,7 +845,7 @@ impl Files {
     fn on_bar(&self, p: (f32, f32)) -> bool { let o = self.bar_pos(); self.act_on && self.bar_box().has((p.0 - o.0, p.1 - o.1)) }
     fn roll_at(&self, p: (f32, f32)) -> bool { let l = self.lay(); self.most() > 0. && p.0 >= l.x + l.w + 6. && p.0 < l.x + l.w + 20. && p.1 >= l.top && p.1 < l.top + l.h }
     fn text_at(&self, p: (f32, f32)) -> bool {
-        match &self.focus { Focus::Name(_) if self.pen_box().is_some_and(|b| b.has(p)) => true, Focus::Path if self.path_box().has(p) => true, _ => self.gl.at(p).is_some_and(|x| x.1 == Act::F(F::Find)) }
+        match &self.focus { Focus::Name(_) if self.pen_box().is_some_and(|b| b.has(p)) => true, Focus::Path if self.path_box().has(p) => true, _ if self.gl.at(p).is_some_and(|x| x.1 == Act::F(F::Called)) => true, _ => self.gl.at(p).is_some_and(|x| x.1 == Act::F(F::Find)) }
     }
     fn hover(&mut self) {
         if !self.rects.is_empty() { self.flush() }
@@ -895,6 +912,7 @@ impl Files {
         if let Some(a) = self.bar_at(p) { self.press = Some(Press::Act(a)); return }
         if self.on_bar(p) { return }
         if let Some((_, Act::F(a))) = self.gl.at(p) {
+            if a == F::Called { if self.focus != Focus::Called { self.leave(true); self.called_open() } return self.text_down(p) }
             if a == F::Find { if self.focus != Focus::Find { self.leave(true); self.find_open() } return self.text_down(p) }
             self.leave(true);
             if let F::Tab(i) = a { self.tab_go(i) }
@@ -985,7 +1003,8 @@ impl Files {
                 F::Name => self.name_open(), F::Trash => self.trash(down(VK_SHIFT)),
                 F::Share => { let (h, v, d) = (self.h, self.chosen(), self.dir().to_path_buf()); ops::verb(h, &v, &d, "Windows.ModernShare") }
                 F::Undo => { self.say = None; self.undo() }
-                F::Tab(_) | F::Find => {}
+                F::Yes => self.accept(), F::Plus => self.more(), F::Kinds => later(Later::Kinds),
+                F::Tab(_) | F::Find | F::Called => {}
             }
         }
     }
@@ -1016,9 +1035,11 @@ impl Files {
     fn open_ent(&mut self, i: usize, tab: bool) {
         let e = self.ents[i].clone();
         if e.dir { return if tab { self.tab_new(e.path, false) } else { self.open_dir(e.path) } }
+        if self.ask.is_some() { self.only(i); return self.accept() }
         run_file(self.h, e.path)
     }
     fn open_sel(&mut self) {
+        if self.ask.is_some() { return self.accept() }
         let v: Vec<usize> = (0..self.ents.len()).filter(|i| self.sel[*i]).collect();
         if let [i] = v[..] { return self.open_ent(i, false) }
         let v: Vec<Ent> = v.iter().take(20).map(|i| self.ents[*i].clone()).collect();
@@ -1110,6 +1131,7 @@ impl Files {
         if x < self.off { self.off = (x - 40.).max(0.) }
         self.off = self.off.min(all - w + 2.).max(0.);
         if new && self.focus == Focus::Find { self.seek_go() }
+        if self.focus == Focus::Called { if let Some(a) = &mut self.ask { a.name = self.ed.s.clone() } }
         self.chrome_ed();
     }
     fn seek_go(&mut self) {
@@ -1156,11 +1178,13 @@ impl Files {
         let (c, s) = (down(VK_CONTROL), down(VK_SHIFT));
         let to = match v { VK_LEFT => if c { To::WordLeft } else { To::Left }, VK_RIGHT => if c { To::WordRight } else { To::Right }, VK_HOME => To::Home, VK_END => To::End,
             VK_DELETE => { let n = self.ed.del(if c { To::WordRight } else { To::Right }); self.edited(n); return true }
+            VK_ESCAPE if self.focus == Focus::Called => { self.refuse(); return true }
             VK_ESCAPE => { let f = self.focus == Focus::Find; self.leave(false); if f { self.seek_end() } return true }
             VK_RETURN => {
                 match self.focus.clone() {
                     Focus::Path => { let t = self.ed.s.trim().trim_matches('"').to_string(); self.leave(false); self.go_text(&t) }
                     Focus::Find => { self.leave(true); if !self.ents.is_empty() { self.only(0) } }
+                    Focus::Called => self.accept(),
                     _ => self.leave(true),
                 }
                 return true;
@@ -1181,6 +1205,13 @@ impl Files {
         let n = unsafe { windows::Win32::System::Environment::ExpandEnvironmentStringsW(PCWSTR(u.as_ptr()), Some(&mut b)) } as usize;
         let mut t = String::from_utf16_lossy(&b[..n.saturating_sub(1).min(1023)]);
         if t.len() == 2 && t.ends_with(':') { t.push('\\') }
+        if self.ask.is_some() && self.dir().join(&t).is_file() {
+            // alegem pentru o aplicatie: fisierul nu se deschide, doar se alege
+            let p = self.dir().join(&t);
+            let d = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            self.want = vec![p]; self.show_want = true;
+            return if d == self.dir() { self.take_want(); self.name_taken() } else { self.open_dir(d) };
+        }
         let p = PathBuf::from(&t);
         let p = if p.is_absolute() { p } else { self.dir().join(p) };
         if p.is_dir() { let p = if p.parent().is_some() { PathBuf::from(p.to_string_lossy().trim_end_matches(['\\', '/'])) } else { p }; self.open_dir(p) } else if p.exists() { run_file(self.h, p) } else { self.tell(format!("Can't find “{t}”."), false) }
@@ -1208,6 +1239,7 @@ impl Files {
         } return true }
         match v {
             VK_RETURN => self.open_sel(), VK_DELETE => self.trash(s), VK_F2 => self.name_open(), VK_F5 => { self.counts.clear(); self.refresh() } VK_BACK => self.up(), VK_F3 => self.find_open(), VK_F4 => self.path_open(),
+            VK_ESCAPE if self.ask.is_some() && self.seek.is_none() => { self.refuse(); }
             VK_ESCAPE => if self.say.is_some() { self.say = None; self.bar_fit() } else if self.count() > 0 { self.none() } else if self.seek.is_some() { self.seek_end() } else { self.cut.clear(); self.repaint() },
             _ => return self.arrow(v, s),
         }
@@ -1257,6 +1289,7 @@ impl Files {
                 T_LATE => { let _ = KillTimer(Some(self.h), T_LATE); if matches!(self.focus, Focus::Name(_)) || self.press.is_some() { SetTimer(Some(self.h), T_LATE, 400, None); } else { self.refresh() } }
                 T_WORK => self.work(),
                 T_BYE => self.bye(),
+                T_ASK => self.ask_tick(),
                 T_RISE => { let _ = KillTimer(Some(self.h), T_RISE); still(self.h, false) }
                 T_TIDY => { let _ = KillTimer(Some(self.h), T_TIDY); self.thin(60); self.g.tidy(); crate::mem("fisiere curatat"); sys::trim() }
                 _ => {}
@@ -1352,6 +1385,7 @@ fn run_later(l: Later) {
     let fly = |p: PathBuf| { let _ = sys::me(&["--fisiere".into(), arg(&p)]).spawn(); };
     match l {
         Later::Drag => { let Some((v, p)) = with(|f| (f.chosen(), f.carry())) else { return }; if !v.is_empty() { ops::drag(&v, p) } with(|f| { f.press = None; f.aim(None); f.hover() }); }
+        Later::Kinds => { let Some((h, m)) = with(|f| f.kinds_menu()).flatten() else { return }; if let Some(n) = ops::menu(g, h, here, &[], Path::new(""), m, false) { with(|f| f.kind_set(n)); } }
         Later::Sort => {
             let Some((h, k, pc, same)) = with(|f| (f.h, f.look, f.pc(), f.cfg.same)) else { return };
             let t = |i: usize, s: &str, on| Row { on, ..row(i, s, ' ', "") };
