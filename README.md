@@ -18,7 +18,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them, pin apps, pick one of several open windows. It hides behind maximized and full-screen apps and comes back when you reach for it. |
 | **Start menu** | All your apps, the pinned ones, your folders and the power buttons in one view. Just start typing to search apps and files. |
 | **Alt+Tab** | Live previews of your windows, in the order you last used them. |
-| **File window** | Tabs, clickable path, search, grid and list, video lengths on thumbnails, a details panel, undo. |
+| **File window** | Tabs, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo. |
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats, and tools for creators. |
 | **Widgets** | Clock and weather, PC stats, music. Move them anywhere on the desktop, or hide them. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
@@ -58,7 +58,11 @@ blur and the animations.
 
 ## Try it
 
-You need Windows 11 (64-bit) and [Rust](https://rustup.rs) with the Visual Studio C++ build tools.
+You need Windows 11 (64-bit).
+
+**[Download Abur.exe](https://github.com/DragosDAS/windows27/releases/latest)**, put it in a folder of its own and open it.
+
+Or build it yourself, with [Rust](https://rustup.rs) and the Visual Studio C++ build tools:
 
 ```powershell
 git clone https://github.com/DragosDAS/windows27
@@ -86,7 +90,7 @@ Right-click an empty part of the dock for widgets, **Start with Windows** and **
 | <kbd>Ctrl</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>W</kbd> | New tab / close tab |
 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | Previous / next tab |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>Ctrl</kbd>+<kbd>L</kbd> | Search / type a path |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Grid / list |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Icons / list |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New folder |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy path |
 | <kbd>F2</kbd> / <kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Rename / delete / undo |
@@ -106,12 +110,13 @@ Every stage is a commit, so you can [follow it from the start](https://github.co
 1. **The desktop**: dock, top panel, widgets, tray, sound, Start menu and Alt+Tab.
 2. **The file window**, with its own glass right-click menus.
 3. **Everything in English**, plus smoother scrolling and lower memory use.
+4. **Icons or a list for every folder at once**, and the first release.
 
 ## Good to know
 
 This is a young personal project, built for one PC and shared as it grows.
 
-- There is no installer or ready-made download yet.
+- There is no installer: it is one file you can delete when you no longer want it.
 - Folders opened by other programs still open in Windows Explorer.
 - The comments in the code are in Romanian.
 

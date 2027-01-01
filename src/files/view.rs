@@ -653,7 +653,7 @@ impl Files {
         }
         if let Some(Act::F(f)) = self.gl.hover {
             let t: String = match f {
-                F::Back => "Back".into(), F::Fwd => "Forward".into(), F::New => "New tab".into(), F::Grid => "Icons".into(), F::List => "List".into(), F::Sort => "Sort".into(), F::More => "More".into(),
+                F::Back => "Back".into(), F::Fwd => "Forward".into(), F::New => "New tab".into(), F::Grid => if self.cfg.same { "Icons in every folder" } else { "Icons" }.into(), F::List => if self.cfg.same { "List in every folder" } else { "List" }.into(), F::Sort => "Sort and view".into(), F::More => "More".into(),
                 F::Panel => if self.lay().panel.is_some() { "Hide details".into() } else if self.cfg.panel { "Widen the window to see details".into() } else { "Show details".into() },
                 F::Tab(i) => { let p = &self.tabs[i].at; if p.as_os_str().is_empty() { return None } p.to_string_lossy().into() }
                 F::Side(i) if self.places[i].pin => self.places[i].path.to_string_lossy().into(),

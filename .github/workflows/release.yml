@@ -1,0 +1,39 @@
+# Builds Abur.exe from the tagged commit and publishes it, so the download always matches the public code.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        env:
+          # the Microsoft C++ runtime goes inside the program, so nothing else has to be installed
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+      - name: Check
+        shell: pwsh
+        run: |
+          Copy-Item target/release/abur.exe Abur.exe
+          $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD/Abur.exe"))
+          if ($text -match 'VCRUNTIME140') { throw 'still needs the Visual C++ runtime' }
+          $p = Start-Process ./Abur.exe -ArgumentList '--apps' -RedirectStandardOutput apps.json -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'did not finish' }
+          if (-not (Get-Content apps.json -Raw).StartsWith('[')) { throw 'did not start properly' }
+          "$([math]::Round((Get-Item Abur.exe).Length / 1MB, 2)) MB, starts, needs no runtime"
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = Get-Content "docs/releases/$tag.md" -Raw
+          $hash = (Get-FileHash Abur.exe -Algorithm SHA256).Hash.ToLower()
+          "$notes`n<sub>SHA-256 of Abur.exe: ``$hash```. Built by GitHub from commit $env:GITHUB_SHA.</sub>" | Out-File notes.md -Encoding utf8
+          gh release create $tag Abur.exe --title "Abur $tag" --notes-file notes.md --verify-tag
+          if ($LASTEXITCODE) { throw 'the release was not created' }

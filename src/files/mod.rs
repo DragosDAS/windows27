@@ -75,11 +75,13 @@ fn later(l: Later) { LATER.with_borrow_mut(|q| q.push_back(l)) }
 pub struct Look { list: bool, /** 0 nume, 1 data, 2 tip, 3 marime */ by: u8, down: bool }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-struct Cfg { pos: Option<[i32; 4]>, max: bool, panel: bool, looks: HashMap<String, Look>, pins: Vec<PathBuf> }
-impl Default for Cfg { fn default() -> Self { Cfg { pos: None, max: false, panel: true, looks: HashMap::new(), pins: vec![] } } }
+struct Cfg { pos: Option<[i32; 4]>, max: bool, panel: bool, /** aceeasi vedere in toate folderele */ same: bool, list: Option<bool>, looks: HashMap<String, Look>, pins: Vec<PathBuf> }
+impl Default for Cfg { fn default() -> Self { Cfg { pos: None, max: false, panel: true, same: true, list: None, looks: HashMap::new(), pins: vec![] } } }
 impl Cfg {
     fn file() -> PathBuf { sys::here().join("fisiere.json") }
     fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    /// Lista sau iconite. Cat nu s-a ales pentru toate, hotaraste ce s-a ales in cele mai multe foldere.
+    fn list(&self) -> bool { self.list.unwrap_or_else(|| self.looks.values().filter(|l| l.list).count() * 2 > self.looks.len()) }
     fn save(&self) { if let Ok(s) = serde_json::to_vec_pretty(self) { let _ = std::fs::write(Self::file(), s); } }
 }
 
@@ -308,7 +310,7 @@ impl Files {
                 WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h) } None }
                 WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.rescale((w.0 & 0xFFFF) as f32 / 96.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.lw = 0.; self.fit(); ok }
                 WM_SETTINGCHANGE => { let b = sys::transparency(); self.gl.set_blur(b); self.chrome(None); None }
-                WM_ACTIVATE => { if w.0 & 0xFFFF == 0 { self.tip_off(); self.lit = false; self.chrome_ed() } None }
+                WM_ACTIVATE => { if w.0 & 0xFFFF == 0 { self.tip_off(); self.lit = false; self.chrome_ed() } else { self.look_again() } None }
                 WM_CLIPBOARDUPDATE => { if !self.cut.is_empty() && GetClipboardSequenceNumber() != self.cut_id { self.cut.clear(); self.repaint() } ok }
                 WM_DEVICECHANGE => { load::find_disks(); None }
                 WM_TIMER => { self.timer(w.0); ok }
@@ -419,7 +421,16 @@ impl Files {
         p.file_name().map_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string(), |n| n.to_string_lossy().into())
     }
     fn look_for(&self, p: &Path) -> Look {
-        self.cfg.looks.get(&p.to_string_lossy().to_lowercase()).copied().unwrap_or(if self.known.get(1).is_some_and(|k| k.0 == p) { Look { list: false, by: 1, down: true } } else { Look { list: false, by: 0, down: false } })
+        let (all, new) = (self.cfg.list(), self.known.get(1).is_some_and(|k| k.0 == p));
+        let l = self.cfg.looks.get(&p.to_string_lossy().to_lowercase()).copied().unwrap_or(Look { list: all, by: new as u8, down: new });
+        if self.cfg.same { Look { list: all, ..l } } else { l }
+    }
+    /// Alta fereastra poate fi schimbat intre timp felul in care se vad folderele.
+    fn looks_load(&mut self) { let c = Cfg::load(); (self.cfg.same, self.cfg.list, self.cfg.looks) = (c.same, c.list, c.looks) }
+    fn look_again(&mut self) {
+        if self.gen == 0 { return }
+        self.looks_load();
+        if self.cfg.same && !self.pc() && self.cfg.list() != self.look.list { let l = Look { list: self.cfg.list(), ..self.look }; self.set_look(l) }
     }
     /// Deschide un folder in fila de acum si tine minte de unde ai plecat.
     fn open_dir(&mut self, p: PathBuf) {
@@ -454,6 +465,7 @@ impl Files {
         load::forget();
         self.asked.retain(|a| a.1 != 0);
         self.tabs[self.tab].at = p.clone(); self.tabs[self.tab].y = y;
+        self.looks_load();
         self.look = self.look_for(&p);
         self.wide = false; self.hot = None; self.cur = None; self.anc = 0; self.err.clear(); self.info = None; self.info_ask.clear();
         self.ents.clear(); self.sel.clear();
@@ -892,6 +904,7 @@ impl Files {
         match self.gl.at(p).map(|x| x.1) {
             Some(Act::F(F::Side(i))) => later(Later::Side(i)),
             Some(Act::F(F::Disk(i))) => later(Later::Side(1000 + i)),
+            Some(Act::F(F::Grid | F::List | F::Sort)) => later(Later::Sort),
             _ if self.on_bar(p) => {}
             _ => if self.ent_at(p).is_some() { later(Later::Files(sh, None)) } else if self.in_view(p) { later(Later::Blank(sh, None)) },
         }
@@ -927,7 +940,7 @@ impl Files {
                 F::Disk(i) => { let p = self.side_disks()[i].root.clone(); if down(VK_CONTROL) { self.tab_new(p, false) } else { self.open_dir(p) } }
                 F::Crumb(i) => { let p = self.crumbs()[i].1.clone(); if p == self.dir() { self.seek_end() } else { self.open_dir(p) } }
                 F::Path => self.path_open(),
-                F::Grid | F::List => { let l = Look { list: a == F::List, ..self.look }; self.set_look(l) }
+                F::Grid | F::List => if !self.pc() { let l = Look { list: a == F::List, ..self.look }; self.set_look(l) }
                 F::Col(b) => { let l = Look { down: if self.look.by == b { !self.look.down } else { b == 1 || b == 3 }, by: b, ..self.look }; self.set_look(l) }
                 F::Sort => later(Later::Sort),
                 F::Panel => { let on = !self.cfg.panel; self.save(|c| c.panel = on); self.lw = 0.; self.fit(); self.panel_ask() }
@@ -940,10 +953,20 @@ impl Files {
             }
         }
     }
+    fn set_same(&mut self, on: bool) {
+        let (l, k) = (self.look, (self.seek.is_none() && !self.pc()).then(|| self.dir().to_string_lossy().to_lowercase()));
+        self.save(|c| { c.same = on; if on { c.list = Some(l.list) } else if let Some(k) = &k { c.looks.insert(k.clone(), l); } });
+        self.tell(if !on { "Each folder now keeps its own view." } else if l.list { "Every folder now opens as a list." } else { "Every folder now opens with icons." }.into(), false)
+    }
     fn set_look(&mut self, l: Look) {
         if l == self.look { return }
-        self.look = l;
-        if self.seek.is_none() { let k = self.dir().to_string_lossy().to_lowercase(); self.save(|c| { c.looks.insert(k.clone(), l); }) }
+        let (old, same) = (std::mem::replace(&mut self.look, l), self.cfg.same);
+        if same && self.cfg.list != Some(l.list) { self.save(|c| c.list = Some(l.list)) }
+        // ce s-a ales doar pentru folderul asta ramane scris, daca se renunta la vederea comuna
+        if self.seek.is_none() && (!same || (old.by, old.down) != (l.by, l.down)) {
+            let k = self.dir().to_string_lossy().to_lowercase();
+            self.save(|c| { let list = c.looks.get(&k).filter(|_| same).map_or(l.list, |o| o.list); c.looks.insert(k.clone(), Look { list, ..l }); })
+        }
         let v = std::mem::take(&mut self.ents);
         let keep: HashSet<PathBuf> = v.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect();
         self.ents = v; view::sort(&mut self.ents, l);
@@ -1281,11 +1304,12 @@ fn run_later(l: Later) {
     match l {
         Later::Drag => { let Some((v, p)) = with(|f| (f.chosen(), f.carry())) else { return }; if !v.is_empty() { ops::drag(&v, p) } with(|f| { f.press = None; f.aim(None); f.hover() }); }
         Later::Sort => {
-            let Some((h, k)) = with(|f| (f.h, f.look)) else { return };
+            let Some((h, k, pc, same)) = with(|f| (f.h, f.look, f.pc(), f.cfg.same)) else { return };
             let t = |i: usize, s: &str, on| Row { on, ..row(i, s, ' ', "") };
-            let m = vec![t(0, "Name", k.by == 0), t(1, "Date modified", k.by == 1), t(2, "Type", k.by == 2), t(3, "Size", k.by == 3), gap(), t(4, "Ascending", !k.down), t(5, "Descending", k.down)];
+            let m = vec![t(0, "Name", k.by == 0), t(1, "Date modified", k.by == 1), t(2, "Type", k.by == 2), t(3, "Size", k.by == 3), gap(), t(4, "Ascending", !k.down), t(5, "Descending", k.down), gap(),
+                Row { off: pc, hint: "Ctrl+1".into(), ..t(6, "Icons", pc || !k.list) }, Row { off: pc, hint: "Ctrl+2".into(), ..t(7, "List", !pc && k.list) }, gap(), Row { off: pc, ..t(8, "Same view in every folder", same) }];
             let Some(n) = ops::menu(g, h, here, &[], Path::new(""), m, false) else { return };
-            with(|f| f.set_look(match n { 0..=3 => Look { by: n as u8, down: if k.by == n as u8 { k.down } else { n == 1 || n == 3 }, ..k }, 4 => Look { down: false, ..k }, _ => Look { down: true, ..k } }));
+            with(|f| if n == 8 { f.set_same(!same) } else { f.set_look(match n { 0..=3 => Look { by: n as u8, down: if k.by == n as u8 { k.down } else { n == 1 || n == 3 }, ..k }, 4 => Look { down: false, ..k }, 5 => Look { down: true, ..k }, _ => Look { list: n == 7, ..k } }) });
         }
         Later::Side(i) => {
             let Some((h, p, pin)) = with(|f| if i >= 1000 { f.side_disks().get(i - 1000).map(|d| (f.h, d.root.clone(), false)) } else { f.places.get(i).map(|p| (f.h, p.path.clone(), p.pin)) }).flatten() else { return };
