@@ -11,9 +11,9 @@ const DISK_H: f32 = 78.;
 const ROW_H: f32 = 40.;
 pub const LABEL: f32 = 44.;
 const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const INK: Col = rgb(0xffffff, 0.95);
-const FAINT: Col = rgb(0xffffff, 0.66);
-const fn w(a: f32) -> Col { rgb(0xffffff, a) }
+pub const INK: Col = rgb(0xffffff, 0.95);
+pub const FAINT: Col = rgb(0xffffff, 0.66);
+pub const fn w(a: f32) -> Col { rgb(0xffffff, a) }
 
 // ---------- cuvinte si numere ----------
 pub fn many(n: usize) -> String { if n == 1 { "1 item".into() } else { format!("{} items", thousands(n)) } }
@@ -136,11 +136,11 @@ impl Files {
         let b = match self.lines[n].kind { Kind::Card => r(c.x + 61., c.y + 9., c.w - 70., 28.), Kind::Cell => r(c.x - 3., c.y + c.h - LABEL + 8., c.w + 6., 30.), _ => r(c.x + 38., c.y + 6., self.name_w() + 4., 28.) };
         Some(r(b.x + l.x, b.y + l.top - self.y, b.w, b.h))
     }
-    pub fn ed_font(&self) -> (f32, u32, f32) { match &self.focus { Focus::Find => (13.5, 450, self.find_box().w - 70.), Focus::Path => (14.5, 500, self.path_box().w - 26.), _ => (13., 600, self.pen_box().map_or(100., |b| b.w - 16.)) } }
-    fn ed_x(&self) -> f32 { match &self.focus { Focus::Find => self.find_box().x + 38., Focus::Path => self.path_box().x + 13., _ => self.pen_box().map_or(0., |b| b.x + 8.) } }
+    pub fn ed_font(&self) -> (f32, u32, f32) { match &self.focus { Focus::Find => (13.5, 450, self.find_box().w - 70.), Focus::Path => (14.5, 500, self.path_box().w - 26.), Focus::Called => (14., 500, self.called_box().w - 24.), _ => (13., 600, self.pen_box().map_or(100., |b| b.w - 16.)) } }
+    fn ed_x(&self) -> f32 { match &self.focus { Focus::Find => self.find_box().x + 38., Focus::Path => self.path_box().x + 13., Focus::Called => self.called_box().x + 12., _ => self.pen_box().map_or(0., |b| b.x + 8.) } }
     pub fn text_index(&self, p: (f32, f32)) -> usize { let (s, w, _) = self.ed_font(); self.ed.snap(self.g.index(&self.ed.s, p.0 - self.ed_x() + self.off, s, w)) }
     /// Textul cu ce e ales si cursorul; `a` e locul textului.
-    fn v_edit(&self, c: &Ctx, a: R, hint: &str) {
+    pub fn v_edit(&self, c: &Ctx, a: R, hint: &str) {
         let (size, wgt, _) = self.ed_font();
         let t = &self.ed.s;
         let at = |i| a.x - self.off + self.g.caret(t, i, size, wgt);
@@ -158,6 +158,7 @@ impl Files {
             Focus::List => {}
             Focus::Find => { let b = self.find_box(); self.chrome(Some(b)) }
             Focus::Path => { let b = self.path_box(); self.chrome(Some(b)) }
+            Focus::Called => self.foot_fit(),
             Focus::Name(_) => {
                 let (Some(b), l) = (self.pen_box(), self.lay()) else { return };
                 if self.pen.as_ref().is_none_or(|t| (t.w - b.w).abs() > 0.5) {
@@ -307,7 +308,7 @@ impl Files {
         if b.w > 0. && b.h > 0. { gl.draw(&me.g, |c| me.v_chrome(c)) }
     }
     pub fn chrome_panel(&mut self) { if let Some(p) = self.lay().panel { self.chrome(Some(p)) } }
-    fn v_chrome(&self, c: &Ctx) { self.v_side(c); self.v_top(c); self.v_head(c); if let Some(p) = self.lay().panel { self.v_panel(c, p) } }
+    fn v_chrome(&self, c: &Ctx) { self.v_side(c); self.v_top(c); self.v_head(c); self.v_foot(c); if let Some(p) = self.lay().panel { self.v_panel(c, p) } }
     fn card(&self, c: &Ctx, a: R) { c.fill(a, 18., w(0.055)); c.line(a.inset(0.5), 17.5, 1., w(0.065)) }
     fn btn(&self, c: &Ctx, a: R, ch: char, size: f32, f: F, on: bool, live: bool) {
         let h = c.hit(a, Act::F(f)) && live;
@@ -554,7 +555,7 @@ impl Files {
             c.text(v, r(b.x + 90., y + 1., tw - 88., 37.), 13., 450, INK, Al::R);
             y += 38.;
         }
-        if n > 0 {
+        if n > 0 && self.ask.is_none() {
             let y = p.y + p.h - 52.;
             let (a, q) = (r(b.x, y, b.w - 50., 38.), r(b.x + b.w - 42., y, 42., 38.));
             let (t, f) = if self.bin() { ("Restore", F::Restore) } else { ("Open", F::Open) };
@@ -568,7 +569,7 @@ impl Files {
     }
 
     // ---------- bara de jos ----------
-    pub fn bar_pos(&self) -> (f32, f32) { let l = self.lay(); ((l.x + (l.w - BAR_W) / 2.).round(), self.gl.h - 24. - 48. - 30.) }
+    pub fn bar_pos(&self) -> (f32, f32) { let l = self.lay(); ((l.x + (l.w - BAR_W) / 2.).round(), self.gl.h - 24. - 48. - 30. - if self.ask.is_some() { picker::FOOT } else { 0. }) }
     pub fn bar_box(&self) -> R { let n = self.bar_len(); r((BAR_W - n) / 2., 30., n, 48.) }
     fn bar_words(&self) -> (String, String) {
         if let Some((s, _)) = &self.say { return (s.clone(), String::new()) }
@@ -600,7 +601,7 @@ impl Files {
     pub fn bar_place(&self) { let p = self.bar_pos(); if self.act_on { self.act.at(p.0, p.1) } }
     /// Arata, ascunde sau reimprospateaza bara.
     pub fn bar_fit(&mut self) {
-        let on = self.say.is_some() || self.count() > 0 && !self.pc() && self.focus == Focus::List && !matches!(self.press, Some(Press::Band(..)));
+        let on = self.say.is_some() || self.ask.is_none() && self.count() > 0 && !self.pc() && self.focus == Focus::List && !matches!(self.press, Some(Press::Band(..)));
         if on { self.bar_draw() }
         if on != self.act_on {
             self.act_on = on;

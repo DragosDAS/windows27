@@ -943,6 +943,8 @@ impl App {
         self.used(h);
         self.fly_close();
         self.follow(h);
+        // o aplicatie cere un fisier: alegem in fereastra noastra
+        if !self.cfg.explorer { use crate::files::picker; if picker::wanted(h) { picker::start(h) } else if let Some(p) = picker::above(h) { sys::activate(p) } }
         unsafe {
             if sys::is_desktop(h) {
                 // dupa Win+D desktopul vine in fata: punem widgeturile inapoi peste el
@@ -1858,7 +1860,7 @@ impl App {
         head(338., 108., "Glass");
         row(338., 108., &[("Clear", 70., Act::Opt(2, 1), f.glass == 1), ("Normal", 78., Act::Opt(2, 0), f.glass == 0), ("Dark", 66., Act::Opt(2, 2), f.glass == 2)]);
         head(338., 168., "Windows");
-        row(338., 168., &[("Start with Windows", 150., Act::Auto, sys::autostart()), ("Folders in Abur", 130., Act::Opt(3, !f.explorer as u8), !f.explorer)]);
+        row(338., 168., &[("Start with Windows", 150., Act::Auto, sys::autostart()), ("Abur file windows", 142., Act::Opt(3, !f.explorer as u8), !f.explorer)]);
     }
     fn v_search(&self, c: &Ctx) {
         self.v_field(c, if self.city { "Type your city and press Enter" } else { "Search apps and files" });
