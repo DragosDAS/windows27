@@ -31,7 +31,7 @@ mod lift;
 pub enum Act {
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City,
     Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets,
-    Pin(usize), Row(usize), Dir(u8), Power(u8), Roll, Win(usize), Shut(usize),
+    Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
     /// fereastra de fisiere
     F(crate::files::F),
 }
@@ -658,7 +658,7 @@ impl App {
         use media::Cmd::*;
         match a {
             Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
-            Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Roll => self.start_act(a),
+            Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
             Act::Win(i) => self.switch_pick(i),
             Act::F(_) => {}
             Act::Shut(i) => self.switch_shut(i),

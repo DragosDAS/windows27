@@ -195,7 +195,7 @@ pub fn user() -> String {
     let ok = unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) };
     if ok && n > 0 { String::from_utf16_lossy(&b[..n as usize]).trim_end_matches('\0').to_string() } else { std::env::var("USERNAME").unwrap_or_default() }
 }
-/// 0 blocheaza, 1 repaus, 2 reporneste, 3 opreste. Programele cu lucruri nesalvate sunt intrebate, nu inchise cu forta.
+/// 0 blocheaza, 1 repaus, 2 reporneste, 3 opreste, 4 iese din cont. Programele cu lucruri nesalvate sunt intrebate, nu inchise cu forta.
 pub fn power(n: u8) {
     use std::os::windows::process::CommandExt;
     let off = |a: &[&str]| { let _ = std::process::Command::new("shutdown.exe").args(a).creation_flags(0x0800_0000).spawn(); };
@@ -203,6 +203,7 @@ pub fn power(n: u8) {
         0 => unsafe { let _ = windows::Win32::System::Shutdown::LockWorkStation(); },
         1 => { std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) }); }
         2 => off(&["/r", "/t", "0"]),
+        4 => unsafe { let _ = windows::Win32::System::Shutdown::ExitWindowsEx(windows::Win32::System::Shutdown::EWX_LOGOFF, windows::Win32::System::Shutdown::SHUTDOWN_REASON(0)); },
         _ => off(&["/s", "/hybrid", "/t", "0"]),
     }
 }
