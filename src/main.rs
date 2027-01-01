@@ -41,7 +41,9 @@ fn main() {
         return;
     }
     // paznicul: daca aplicatia moare oricum, taskbar-ul Windows tot se intoarce
-    if a.len() == 3 && a[1] == "--guard" {
+    // il porneste un proces care iese imediat, ca "End task" pe Abur sa nu-l gaseasca printre copiii lui
+    if a.len() == 3 && a[1] == "--guard" { let _ = sys::me(&["--guard".into(), a[2].clone(), "singur".into()]).spawn(); return }
+    if a.len() == 4 && a[1] == "--guard" {
         unsafe {
             if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, a[2].parse().unwrap_or(0)) { sys::trim(); WaitForSingleObject(p, INFINITE); }
         }
