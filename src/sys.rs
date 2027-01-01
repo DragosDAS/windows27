@@ -26,8 +26,9 @@ pub fn taskbar() -> Option<HWND> {
         }
     }
 }
+/// Fara sa asteptam: bara e a altui program, care poate fi blocat.
 pub fn taskbar_show(on: bool) {
-    if let Some(h) = taskbar() { unsafe { let _ = ShowWindow(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
+    if let Some(h) = taskbar() { unsafe { let _ = ShowWindowAsync(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
 }
 /// Desktopul Windows asa cum era inainte de noi.
 pub fn restore() { taskbar_show(true); taskbar_auto(false); }

@@ -357,8 +357,11 @@ impl App {
         tray::close();
         self.turbo(false);
         for i in 1..5 { unsafe { let _ = UnregisterHotKey(Some(self.ctl), i); } }
-        sys::appbar(self.ctl, A_BAR, false);
-        sys::restore();
+        // daca Explorer e blocat nu inghetam odata cu el: iesim, iar paznicul pune bara la loc cand isi revine
+        let (h, (tx, rx)) = (self.ctl.0 as isize, std::sync::mpsc::channel());
+        std::thread::spawn(move || { sys::appbar(HWND(h as _), A_BAR, false); sys::restore(); let _ = tx.send(()); });
+        // intre timp raspundem la ce ne intreaba el, altfel ne-am astepta unul pe altul
+        for _ in 0..100 { if rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok() { break } unsafe { let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE); } }
     }
     /// Pozitiile tuturor ferestrelor, pe monitorul principal.
     fn layout(&mut self) {
