@@ -52,6 +52,12 @@ When a name is already taken you see both files side by side, with the newer and
 - If something can't be deleted, Abur names the program that keeps it open.
 - Windows deletes files for good when they don't fit in the Recycle Bin. Abur checks first and **asks before anything is lost**.
 
+### The Task Manager
+
+Right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU and memory,
+finds one as you type, marks the ones that stopped responding, and ends them. It runs on its own, so it still
+works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
+
 ### The top panel
 
 <img src="docs/panel.jpg" alt="The Music and PC tabs of the top panel" width="100%">

@@ -63,6 +63,8 @@ pub struct Stats {
 }
 const G: f32 = 1073741824.;
 impl Stats {
+    /// Cifrele de acum, fara legatura cu placa video; bune de trimis intre fire.
+    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disk: self.disk, hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
     pub fn has_gpu(&self) -> bool { self.nv.is_some() }
     pub fn sample(&mut self, top: bool) {
         if !self.tried { self.tried = true; self.nv = Gpu::best() }

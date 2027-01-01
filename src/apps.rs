@@ -50,6 +50,8 @@ pub fn of<'a>(apps: &'a [App], w: &sys::Win) -> Option<&'a App> {
     let s = stem(&w.exe);
     // fereastra noastra de fisiere sta sub iconita File Explorer
     if w.aumid == crate::files::AUMID { return apps.iter().find(|a| a.id == "Microsoft.Windows.Explorer") }
+    // iar cea de sarcini, sub Task Manager
+    if w.aumid == crate::task::AUMID { return apps.iter().find(|a| a.target.to_lowercase().ends_with("\\taskmgr.exe")) }
     (!w.aumid.is_empty()).then(|| apps.iter().find(|a| sys::same(&a.id, &w.aumid))).flatten()
         .or_else(|| sys::same(s, "explorer").then(|| apps.iter().find(|a| a.id == "Microsoft.Windows.Explorer")).flatten())
         .or_else(|| (!w.exe.is_empty()).then(|| apps.iter().find(|a| sys::same(&a.target, &w.exe))).flatten())
