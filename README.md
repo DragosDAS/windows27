@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 1.3 MB program.**
+**A better UI & UX for Windows 11, in a 1.6 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -23,6 +23,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats, tools for creators, and the settings. |
 | **Widgets** | Clock and weather, PC stats, music. Move them anywhere on the desktop, or hide them. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
+| **Updates** | Abur tells you when a new version is out and installs it with one click. |
 
 ### On every monitor
 
@@ -37,6 +38,12 @@ Start, search, sound and the top panel open on the monitor you are using. A mini
 It opens from the dock, the Start menu or <kbd>Win</kbd>+<kbd>E</kbd>. Deleting goes to the Recycle Bin,
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the last change, and you can drag files to and from other programs.
 The right-click menu is drawn by Abur too, and still lists the options your own programs add.
+
+- **Servers and cloud folders**: type an address such as `\\server` to see what it shares. OneDrive, Google Drive and other cloud folders sit in the sidebar, and a small mark shows which files are only online.
+- **Folders opened by other programs**, like "Show in folder" in a browser, open here too.
+- **Choosing files for other programs**: when one asks you to open or save a file, you get this window instead of the old Windows one. If anything goes wrong, the Windows one comes back.
+
+The last two share one switch in the settings, **Abur file windows**.
 
 <img src="docs/menu.jpg" alt="The glass right-click menu over a video file" width="70%">
 
@@ -83,21 +90,23 @@ CPU temperature is missing on purpose: Windows gives it only to drivers, and Abu
 - **Music** controls whatever is playing and follows the lyrics line by line.
 - **PC** shows CPU, GPU, RAM and VRAM, switches to the high performance power plan, and clears temporary files older than two days.
 - **Create** downloads a video or just its audio from a link (needs [yt-dlp](https://github.com/yt-dlp/yt-dlp)) and takes screenshots.
-- **Settings** has the widgets, your city, the dock, how dark the glass is, and **Start with Windows**.
+- **Settings** has the widgets, your city, the dock, how dark the glass is, updates, and **Start with Windows**.
 
-<img src="docs/settings.jpg" alt="The Settings tab, and the calendar above the dock" width="100%">
+<img src="docs/settings.jpg" alt="The Settings tab, the card that announces a new version, and the calendar above the dock" width="100%">
 
 ## How light is it?
 
 | | |
 |---|---|
-| Program size | 1.3 MB, one file |
-| Memory: dock, panel, widgets, Start, Alt+Tab | about 33 MB |
-| Memory: one file window | about 30 MB, only while it is open |
-| CPU when idle | about 0.5% of one core |
+| Program size | 1.6 MB, one file |
+| Memory: dock, panel, widgets, Start, Alt+Tab | about 22 MB |
+| Memory: one file window | about 27 MB, only while it is open |
+| Memory: the Task Manager | about 25 MB, up to 46 MB on the GPU page |
+| CPU when idle | about 0.2% of one core |
+| CPU with the Task Manager open | about 1% of one core |
 | Scrolling a folder with 264 videos | 4.2 ms per frame |
 
-<sub>Private memory, measured on one PC with the release build on 1 January 2027. Yours will differ a little.</sub>
+<sub>Private memory, measured on one PC with the release build on 2 January 2027. Yours will differ a little.</sub>
 
 There is no browser engine or UI framework inside. Abur draws with Direct2D and lets Windows do the
 blur and the animations.
@@ -107,6 +116,7 @@ blur and the animations.
 You need Windows 11 (64-bit).
 
 **[Download Abur.exe](https://github.com/DragosDAS/windows27/releases/latest)**, put it in a folder of its own and open it.
+From then on it updates itself when you say so (version 0.2.0 and older can't yet: download the new one by hand once).
 
 Or build it yourself, with [Rust](https://rustup.rs) and the Visual Studio C++ build tools:
 
@@ -146,6 +156,7 @@ Right-click an empty part of the dock for widgets, **Start with Windows**, **Set
 No account, no tracking, no ads. Settings are saved in two small files next to the program. Abur goes online only for:
 
 - **lyrics**, by sending the song's title, artist and length to [lrclib.net](https://lrclib.net);
+- **new versions**, by asking GitHub twice a day which one is the latest. It downloads only after you click **Update**, checks the file before using it, and you can turn the asking off in the settings;
 - **weather**, by sending the city you typed, then its coordinates, to [open-meteo.com](https://open-meteo.com);
 - **downloads** you start yourself, through yt-dlp.
 
@@ -158,13 +169,15 @@ Every stage is a commit, so you can [follow it from the start](https://github.co
 3. **Everything in English**, plus smoother scrolling and lower memory use.
 4. **Icons or a list for every folder at once**, and the first release.
 5. **Several monitors**, Abur's own copy and delete windows, and the first contributions: a calendar, a settings page and important fixes, from [MrTuNNe](https://github.com/MrTuNNe).
+6. **A Recycle Bin and a Task Manager of its own**, with a page for every part of the PC.
+7. **Servers, cloud folders and choosing files for other programs**, also from MrTuNNe, much lower CPU use, and updates with one click.
 
 ## Good to know
 
 This is a young personal project, built for one PC and shared as it grows.
 
 - Some windows are still the Windows ones, such as file Properties and the administrator prompt.
-- There is no installer: it is one file you can delete when you no longer want it.
+- There is no installer: it is one file you can delete when you no longer want it. After an update, the old version stays next to it as `Abur.old` for a few minutes, in case the new one doesn't start.
 - Folders opened by other programs still start Windows Explorer behind the scenes, so they take about half a second longer. You can turn this off in the settings.
 - The comments in the code are in Romanian.
 

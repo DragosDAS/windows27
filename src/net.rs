@@ -1,26 +1,35 @@
-//! Internet, doar pentru doua lucruri: versuri (lrclib.net) si vreme (open-meteo.com).
+//! Internet, doar pentru trei lucruri: versuri (lrclib.net), vreme (open-meteo.com) si versiunile noi (github.com).
 use serde_json::Value;
 use windows::core::*;
 use windows::Win32::Networking::WinHttp::*;
 
-pub fn get(host: &str, path: &str) -> Option<Vec<u8>> {
+pub fn get(host: &str, path: &str) -> Option<Vec<u8>> { pull(host, path, 2 << 20, |_| {}) }
+/// Cel mult `max` octeti; `tell` afla cat a venit pana acum.
+pub fn pull(host: &str, path: &str, max: usize, tell: impl Fn(usize)) -> Option<Vec<u8>> {
+    let (port, safe) = (INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_FLAG_SECURE);
+    // in probe, in loc de GitHub raspunde un server de pe acest PC
+    #[cfg(feature = "probe")]
+    let own = std::env::var("ABUR_SERVER").ok().filter(|_| host.ends_with("github.com"));
+    #[cfg(feature = "probe")]
+    let (host, port, safe) = match own.as_ref().and_then(|x| x.split_once(':')) { Some((h, p)) => (h, p.parse().unwrap_or(0), WINHTTP_OPEN_REQUEST_FLAGS(0)), None => (host, port, safe) };
     unsafe {
         let s = WinHttpOpen(w!("Abur"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0);
         if s.is_null() { return None }
         let _ = WinHttpSetTimeouts(s, 5000, 5000, 8000, 8000);
-        let c = WinHttpConnect(s, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0);
-        let q = WinHttpOpenRequest(c, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE);
+        let c = WinHttpConnect(s, &HSTRING::from(host), port, 0);
+        let q = WinHttpOpenRequest(c, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), safe);
         let mut out = None;
         if !q.is_null() && WinHttpSendRequest(q, None, None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(q, std::ptr::null_mut()).is_ok() {
             let (mut code, mut n) = (0u32, 4u32);
             let _ = WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut());
             if code == 200 {
                 let mut v = vec![];
-                let mut b = [0u8; 8192];
+                let mut b = [0u8; 16384];
                 loop {
                     let mut n = 0;
-                    if WinHttpReadData(q, b.as_mut_ptr() as _, b.len() as u32, &mut n).is_err() || n == 0 || v.len() > 2 << 20 { break }
+                    if WinHttpReadData(q, b.as_mut_ptr() as _, b.len() as u32, &mut n).is_err() || n == 0 || v.len() > max { break }
                     v.extend_from_slice(&b[..n as usize]);
+                    tell(v.len());
                 }
                 out = Some(v);
             }

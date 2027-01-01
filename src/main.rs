@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals)]
-mod app; mod apps; mod boot; mod edit; mod files; mod gfx; mod keys; mod media; mod menu; mod net; mod sound; mod stats; mod sys; mod task; mod tools; mod tray;
+mod app; mod apps; mod boot; mod edit; mod files; mod gfx; mod keys; mod media; mod menu; mod net; mod sound; mod stats; mod sys; mod task; mod tools; mod tray; mod update;
 use std::io::Write;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -48,9 +48,10 @@ fn main() {
             if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, a[2].parse().unwrap_or(0)) { sys::trim(); WaitForSingleObject(p, INFINITE); }
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        sys::restore();
+        if !update::handed() { sys::restore() }
         return;
     }
+    update::take_over(&a);
     mem("intrare");
     unsafe {
         let _ = CreateMutexW(None, true, w!("Abur.unic"));

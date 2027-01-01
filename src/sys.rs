@@ -1,5 +1,6 @@
 //! Tot ce tine de Windows: taskbar, ferestre deschise, ecran complet, energie, meniuri.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -9,6 +10,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,8 +37,32 @@ fn bars() -> Vec<HWND> {
 pub fn is_bar(h: HWND) -> bool { Some(h) == taskbar() || class_of(h) == "Shell_SecondaryTrayWnd" }
 /// Fara sa asteptam: barele sunt ale altui program, care poate fi blocat.
 pub fn taskbar_show(on: bool) { for h in bars() { unsafe { let _ = ShowWindowAsync(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } } }
+/// Explorer isi arata singur barele inapoi: cand conectezi un monitor, cand o aplicatie isi pune iconita. Un fir mic le
+/// ascunde pe loc, oricat de ocupata ar fi restul aplicatiei. Chemata din nou dupa ce a repornit Explorer.
+static KEEP: AtomicBool = AtomicBool::new(false);
+static KEEPER: AtomicU32 = AtomicU32::new(0);
+pub fn taskbar_keep() {
+    KEEP.store(true, SeqCst);
+    unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+        if obj == 0 && KEEP.load(SeqCst) && is_bar(h) { let _ = ShowWindowAsync(h, SW_HIDE); }
+    }
+    let t = KEEPER.load(SeqCst);
+    if t != 0 { unsafe { let _ = PostThreadMessageW(t, WM_APP, WPARAM(0), LPARAM(0)); } return }
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(|| unsafe {
+        KEEPER.store(GetCurrentThreadId(), SeqCst);
+        let mut m = MSG::default();
+        loop {
+            let mut pid = 0;
+            let tid = taskbar().map_or(0, |h| GetWindowThreadProcessId(h, Some(&mut pid)));
+            let k = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), pid, tid, WINEVENT_OUTOFCONTEXT);
+            if KEEP.load(SeqCst) { taskbar_show(false) }
+            loop { if !GetMessageW(&mut m, None, 0, 0).as_bool() { return } if m.hwnd.is_invalid() && m.message == WM_APP { break } DispatchMessageW(&m); }
+            let _ = UnhookWinEvent(k);
+        }
+    });
+}
 /// Desktopul Windows asa cum era inainte de noi.
-pub fn restore() { taskbar_show(true); taskbar_auto(false); bin_ours(false); }
+pub fn restore() { KEEP.store(false, SeqCst); taskbar_show(true); taskbar_auto(false); bin_ours(false); }
 
 /// Un monitor: dreptunghiul intreg, scara, si numele dupa care il recunoastem cand revine.
 #[derive(Clone, PartialEq)]
@@ -444,4 +470,6 @@ pub fn clipboard() -> Option<String> {
 }
 /// Da inapoi sistemului paginile folosite doar la pornire.
 pub fn trim() { unsafe { let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX); } }
+/// Secunde de la 1970.
+pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 pub fn same(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
