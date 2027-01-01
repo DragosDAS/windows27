@@ -214,9 +214,10 @@ pub fn power(n: u8) {
     }
 }
 /// Arata fisierul in folderul lui.
+/// Folderul in care e fisierul, cu el ales.
 pub fn reveal(p: &str) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{p}\"")).spawn();
+    unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
+    let _ = me(&["--arata".into(), p.into()]).spawn();
 }
 fn is_app(h: HWND) -> bool {
     unsafe {
@@ -313,23 +314,6 @@ pub fn dark_menus() {
         }
     }
 }
-/// Meniu nativ. Textul gol inseamna separator; `true` inseamna bifat. Intoarce indexul ales.
-pub fn menu(owner: HWND, items: &[(String, bool)]) -> Option<usize> {
-    unsafe {
-        let m = CreatePopupMenu().ok()?;
-        for (i, (s, on)) in items.iter().enumerate() {
-            if s.is_empty() { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); continue }
-            let t = wide(&s.replace('&', "&&"));
-            let _ = AppendMenuW(m, if *on { MF_CHECKED } else { MF_STRING }, i + 1, PCWSTR(t.as_ptr()));
-        }
-        let p = cursor();
-        let _ = SetForegroundWindow(owner);
-        let n = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_CENTERALIGN).0, p.x, p.y - 8, owner, None).0;
-        let _ = DestroyMenu(m);
-        (n > 0).then(|| n as usize - 1)
-    }
-}
-
 const HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
 pub fn power_get() -> Option<GUID> {
     unsafe {

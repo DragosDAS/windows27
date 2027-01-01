@@ -273,7 +273,7 @@ impl App {
         if file.is_some() { m.push(("Arată fișierul în folder", 3)) }
         m.push(("Dezinstalează…", 4));
         let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
-        let Some(n) = sys::menu(self.start.hwnd, &v) else { return };
+        let Some(n) = crate::menu::pick(&self.g, self.start.hwnd, &v, false) else { return };
         let flip = |v: &mut Option<Vec<Pin>>, on: bool| { let v = v.get_or_insert_default(); if on { v.retain(|p| p.id != id) } else { v.push(Pin { name: name.clone(), id: id.clone() }) } };
         match m[n].1 {
             0 => { sys::open_admin(&apps::path(&id)); self.start_close(false) }

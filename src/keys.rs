@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(usize)]
-pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut }
-pub const ALL: [Key; 10] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut];
+pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files }
+pub const ALL: [Key; 11] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files];
 
 /// Comutatorul de ferestre: 0 inchis, 1 deschis cat tii Alt, 2 ramane deschis (Ctrl+Alt+Tab).
 static SWITCH: AtomicU8 = AtomicU8::new(0);
@@ -87,6 +87,11 @@ unsafe fn take(k: &KBDLLHOOKSTRUCT, press: bool) -> bool {
     }
     if !press { return false }
     if WIN.load(SeqCst) == 1 { WIN.store(2, SeqCst) }
+    // Win+E: fereastra noastra de fisiere
+    if v == VK_E && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !shift() && !IsHungAppWindow(ctl).as_bool() {
+        send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
+        return say(Key::Files);
+    }
     // cand e apasat si Ctrl, semnul pentru Alt lipseste
     let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down(VK_MENU);
     if v == VK_TAB && alt && !down(VK_LWIN) && !down(VK_RWIN) && !IsHungAppWindow(ctl).as_bool() {

@@ -15,6 +15,7 @@ impl App {
         let n = self.sw.cards.len();
         match k {
             Key::Start => { self.switch_end(); if self.menu.on { self.start_close(true) } else { self.start_open() } }
+            Key::Files => { if self.menu.on { self.start_close(false) } sys::open("shell:AppsFolder\\Microsoft.Windows.Explorer") }
             Key::Next | Key::Prev if !self.sw.on => self.switch_begin(k == Key::Next),
             _ if !self.sw.on => {}
             Key::Next | Key::Right => self.switch_to((self.sw.sel + 1) % n),

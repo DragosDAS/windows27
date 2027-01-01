@@ -6,7 +6,7 @@ const MAX: usize = 400;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum To { Left, Right, WordLeft, WordRight, Home, End }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Field {
     pub s: String,
     pub cur: usize,

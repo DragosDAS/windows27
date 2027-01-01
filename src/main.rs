@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals)]
-mod app; mod apps; mod edit; mod gfx; mod keys; mod media; mod net; mod sound; mod stats; mod sys; mod tools; mod tray;
+mod app; mod apps; mod edit; mod files; mod gfx; mod keys; mod media; mod menu; mod net; mod sound; mod stats; mod sys; mod tools; mod tray;
 use std::io::Write;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -28,8 +28,8 @@ pub fn mem(s: &str) {
 #[cfg(not(feature = "probe"))]
 pub fn mem(_: &str) {}
 fn main() {
-    let a: Vec<String> = std::env::args().collect();
-    if apps::helper(&a) { return }
+    let a = files::route(std::env::args().collect());
+    if apps::helper(&a) || files::main(&a) { return }
     // proba izolata: cat ocupa un proces gol cu fereastra, cu RivaTuner pornit
     #[cfg(feature = "probe")]
     if a.get(1).is_some_and(|x| x == "--mem") {

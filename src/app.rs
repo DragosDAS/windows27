@@ -32,6 +32,8 @@ pub enum Act {
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City,
     Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets,
     Pin(usize), Row(usize), Dir(u8), Power(u8), Roll, Win(usize), Shut(usize),
+    /// fereastra de fisiere
+    F(crate::files::F),
 }
 pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
@@ -658,6 +660,7 @@ impl App {
             Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
             Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Roll => self.start_act(a),
             Act::Win(i) => self.switch_pick(i),
+            Act::F(_) => {}
             Act::Shut(i) => self.switch_shut(i),
             Act::Find => self.search_open(false),
             Act::City => self.search_open(true),
@@ -1133,7 +1136,7 @@ impl App {
         m.push(("Deschide o fereastră nouă".into(), false));
         m.push((if it.pinned { "Scoate din dock" } else { "Păstrează în dock" }.into(), false));
         if n > 0 { m.push((if n > 1 { "Închide ferestrele" } else { "Închide" }.into(), false)) }
-        match sys::menu(self.ctl, &m) {
+        match crate::menu::pick(&self.g, self.ctl, &m, true) {
             Some(x) if x < n => self.raise(it.wins[x]),
             Some(x) if x == b => self.launch(i),
             Some(x) if x == b + 1 => {
@@ -1151,7 +1154,7 @@ impl App {
         let auto = sys::autostart();
         let gap = || (String::new(), false);
         let m = [("Task Manager".to_string(), false), gap(), ("Ceas și vreme".into(), on(K::Clock)), ("Statistici PC".into(), on(K::Stats)), ("Muzică".into(), on(K::Music)), gap(), ("Schimbă orașul".into(), false), ("Pornește cu Windows".into(), auto), gap(), ("Închide Abur".into(), false)];
-        match sys::menu(self.ctl, &m) {
+        match crate::menu::pick(&self.g, self.ctl, &m, true) {
             Some(0) => sys::open("taskmgr.exe"),
             Some(n @ 2..=4) => self.toggle([K::Clock, K::Stats, K::Music][n - 2]),
             Some(6) => self.search_open(true),
@@ -1163,7 +1166,7 @@ impl App {
     fn widget_menu(&mut self, k: K) {
         let mut m = vec![("Ascunde".to_string(), false)];
         if k == K::Clock { m.push(("Schimbă orașul".into(), false)) }
-        match sys::menu(self.ctl, &m) { Some(0) => self.toggle(k), Some(1) => self.search_open(true), _ => {} }
+        match crate::menu::pick(&self.g, self.ctl, &m, false) { Some(0) => self.toggle(k), Some(1) => self.search_open(true), _ => {} }
     }
     fn toggle(&mut self, k: K) {
         let on = !self.on_widget(k);
@@ -1263,7 +1266,7 @@ impl App {
         if some { m.push(("Șterge", 8)) }
         if full { m.push(("Selectează tot", 1)) }
         let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
-        if let Some(i) = sys::menu(self.field().hwnd, &v) { self.typed(m[i].1, false) }
+        if let Some(i) = crate::menu::pick(&self.g, self.field().hwnd, &v, false) { self.typed(m[i].1, false) }
     }
     fn results(&mut self) {
         let q = self.q.s.trim().to_lowercase();

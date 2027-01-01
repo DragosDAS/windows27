@@ -183,6 +183,39 @@ impl Ctx<'_> {
             self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &br);
         }
     }
+    /// Culoare care trece dintr-una in alta de la stanga la dreapta.
+    pub fn side(&self, a: R, rad: f32, c0: Col, c1: Col) {
+        unsafe {
+            let st = [D2D1_GRADIENT_STOP { position: 0., color: c0 }, D2D1_GRADIENT_STOP { position: 1., color: c1 }];
+            let rt: ID2D1RenderTarget = self.dc.cast().unwrap();
+            let Ok(s) = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: a.x, Y: a.y }, endPoint: Vector2 { X: a.x + a.w, Y: a.y } };
+            if let Ok(b) = rt.CreateLinearGradientBrush(&p, None, &s) { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &b) }
+        }
+    }
+    pub fn line(&self, a: R, rad: f32, w: f32, c: Col) {
+        unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &self.brush(c), w, None) }
+    }
+    /// Umple `a` cu imaginea, taind ce e in plus, ca sa nu se turteasca.
+    pub fn cover(&self, p: &Pix, a: R, rad: f32, alpha: f32) {
+        let Some(b) = self.bitmap(p) else { return };
+        unsafe {
+            let pr = D2D1_BRUSH_PROPERTIES { opacity: alpha, transform: Matrix3x2::identity() };
+            let Ok(br) = self.dc.CreateBitmapBrush(&b, None, Some(&pr)) else { return };
+            br.SetInterpolationMode1(D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            let k = (a.w / p.w as f32).max(a.h / p.h as f32);
+            br.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: a.x + (a.w - p.w as f32 * k) / 2., M32: a.y + (a.h - p.h as f32 * k) / 2. });
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &br);
+        }
+    }
+    /// Umbra moale sub un dreptunghi rotunjit.
+    pub fn shadow(&self, a: R, rad: f32, size: f32, dy: f32, alpha: f32) {
+        let n = (size / 1.5) as i32;
+        for i in 0..n {
+            let d = size * (1. - i as f32 / n as f32) - size * 0.25;
+            self.fill(r(a.x - d, a.y - d + dy, a.w + 2. * d, a.h + 2. * d), (rad + d).max(0.), rgb(0x04060f, alpha * 2. * (i + 1) as f32 / (n * n) as f32));
+        }
+    }
     /// Scalat din centru, cu transparenta; pentru iconite in miscare.
     pub fn sprite(&self, p: &Pix, a: R, q: f32, alpha: f32) {
         if q == 1. && alpha == 1. { return self.image(p, a, 0.) }
@@ -273,6 +306,8 @@ impl Glass {
             Ok(gl)
         }
     }
+    /// Fereastra maximizata are colturi drepte.
+    pub fn round(&mut self, rad: f32) { if self.rad != rad { self.rad = rad; let (w, h) = (self.w, self.h); let _ = self.stretch(w, h); } }
     pub fn set_blur(&mut self, on: bool) { self.blur = on; let _ = self.back.SetIsVisible(on); }
     pub fn px(&self) -> (i32, i32) { ((self.w * self.s).ceil() as i32, (self.h * self.s).ceil() as i32) }
     pub fn size(&mut self, w: f32, h: f32) -> Result<()> {
@@ -433,6 +468,138 @@ impl Glass {
         let (a, b) = if open { (0., 1.) } else { (1., 0.) };
         o.InsertKeyFrame(0., a)?; if open { o.InsertKeyFrame(0.6, 1.)? } o.InsertKeyFrame(1., b)?; o.SetDuration(t)?;
         self.body.StartAnimation(h!("Opacity"), &o)
+    }
+}
+
+/// O bucata de continut cu suprafata ei. O data desenata, o muta DWM: derularea nu redeseneaza nimic.
+pub struct Tile { pub vis: SpriteVisual, surf: CompositionDrawingSurface, brush: CompositionSurfaceBrush, melt: RefCell<Option<(CompositionMaskBrush, CompositionLinearGradientBrush, CompositionColorGradientStop)>>, melted: Cell<bool>, pub w: f32, pub h: f32, s: f32 }
+impl Tile {
+    pub fn new(g: &Gfx, w: f32, h: f32, s: f32) -> Result<Tile> {
+        let (pw, ph) = ((w * s).ceil().max(1.), (h * s).ceil().max(1.));
+        let surf = g.dev.CreateDrawingSurface(Size { Width: pw, Height: ph }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let brush = g.comp.CreateSurfaceBrushWithSurface(&surf)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        let vis = g.comp.CreateSpriteVisual()?;
+        vis.SetSize(Vector2 { X: pw, Y: ph })?;
+        vis.SetBrush(&brush)?;
+        Ok(Tile { vis, surf, brush, melt: RefCell::new(None), melted: Cell::new(false), w, h, s })
+    }
+    pub fn at(&self, x: f32, y: f32) { let _ = self.vis.SetOffset(Vector3 { X: (x * self.s).round(), Y: (y * self.s).round(), Z: 0. }); }
+    /// Originea desenului e in coltul bucatii, mutata cu (dx, dy).
+    pub fn draw(&self, g: &Gfx, dx: f32, dy: f32, f: impl FnOnce(&Ctx)) {
+        let go = || -> Result<()> {
+            unsafe {
+                let it: ICompositionDrawingSurfaceInterop = self.surf.cast()?;
+                let mut off = POINT::default();
+                let dc: ID2D1DeviceContext = it.BeginDraw(None, &mut off)?;
+                dc.SetDpi(96. * self.s, 96. * self.s);
+                dc.SetTransform(&Matrix3x2::translation(off.x as f32 / self.s + dx, off.y as f32 / self.s + dy));
+                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                dc.Clear(None);
+                f(&Ctx { g, dc, hover: None, hits: Default::default() });
+                it.EndDraw()
+            }
+        };
+        if let Err(e) = go() { crate::log(&format!("desen bucata: {e}")) }
+    }
+    /// Se stinge lin intre `a` si `b` (de sus in jos), cu taria `k`. None = intreaga.
+    pub fn melt(&self, g: &Gfx, to: Option<(f32, f32, f32)>) -> Result<()> {
+        let Some((a, b, k0)) = to else {
+            if self.melted.replace(false) { self.vis.SetBrush(&self.brush)? }
+            return Ok(());
+        };
+        let mut m = self.melt.borrow_mut();
+        if m.is_none() {
+            let l = g.comp.CreateLinearGradientBrush()?;
+            l.SetMappingMode(CompositionMappingMode::Absolute)?;
+            let stop = |o| g.comp.CreateColorGradientStopWithOffsetAndColor(o, WHOLE);
+            let (p, q) = (stop(0.)?, stop(1.)?);
+            l.ColorStops()?.Append(&p)?; l.ColorStops()?.Append(&q)?;
+            let k = g.comp.CreateMaskBrush()?;
+            k.SetSource(&self.brush)?; k.SetMask(&l)?;
+            *m = Some((k, l, q));
+        }
+        let (k, l, q) = m.as_ref().unwrap();
+        q.SetColor(windows::UI::Color { A: (255. * (1. - k0)) as u8, ..WHOLE })?;
+        l.SetStartPoint(Vector2 { X: 0., Y: a * self.s })?; l.SetEndPoint(Vector2 { X: 0., Y: b * self.s })?;
+        if !self.melted.replace(true) { self.vis.SetBrush(k)? }
+        Ok(())
+    }
+}
+const WHOLE: windows::UI::Color = windows::UI::Color { A: 255, R: 255, G: 255, B: 255 };
+pub fn secs(ms: i64) -> windows::Foundation::TimeSpan { windows::Foundation::TimeSpan { Duration: ms * 10_000 } }
+/// Apare (sau dispare) lin, venind de la `dy` pixeli mai jos.
+pub fn rise(g: &Gfx, v: &Visual, at: (f32, f32), on: bool, dy: f32, ms: i64) -> Result<()> {
+    let e = g.comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1. }, Vector2 { X: 0.3, Y: 1. })?;
+    let (o, m) = (g.comp.CreateScalarKeyFrameAnimation()?, g.comp.CreateVector3KeyFrameAnimation()?);
+    let y = |y| Vector3 { X: at.0, Y: at.1 + y, Z: 0. };
+    if on { o.InsertKeyFrame(0., 0.)?; m.InsertKeyFrame(0., y(dy))?; }
+    o.InsertKeyFrameWithEasingFunction(1., if on { 1. } else { 0. }, &e)?;
+    m.InsertKeyFrameWithEasingFunction(1., y(if on { 0. } else { dy }), &e)?;
+    o.SetDuration(secs(ms))?; m.SetDuration(secs(ms))?;
+    v.StartAnimation(h!("Opacity"), &o)?;
+    v.StartAnimation(h!("Offset"), &m)
+}
+
+/// Umbra ferestrei de fisiere: o fereastra goala la mijloc, chiar sub ea. Daca n-ar fi goala, blurul sticlei
+/// ar lua umbra drept fundal si s-ar innegri.
+pub struct Shade { pub hwnd: HWND, _t: DesktopWindowTarget, vis: SpriteVisual, m: i32 }
+impl Shade {
+    /// `z`: cat de departe se intinde umbra; 1 pentru fereastra, mai putin pentru meniuri.
+    pub fn new(g: &Gfx, hwnd: HWND, s: f32, rad: f32, z: f32) -> Result<Shade> {
+        unsafe {
+            let rad = rad * s;
+            let s = s * z;
+            let m = (72. * s) as i32;
+            let edge = m + rad as i32 + (30. * s) as i32;
+            let n = edge * 2 + 4;
+            // departarea pana la marginea unui dreptunghi rotunjit; negativa inauntru
+            let far = |x: f32, y: f32, inset: f32, dy: f32| {
+                let c = n as f32 / 2.;
+                let half = c - m as f32 - inset;
+                let (qx, qy) = ((x - c).abs() - half + rad, (y - dy - c).abs() - half + rad);
+                qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - rad
+            };
+            let soft = |d: f32, z: f32| { let t = (1. - (d + z * 0.3) / (z * 1.3)).clamp(0., 1.); t * t * (3. - 2. * t) };
+            let mut data = vec![0u8; (n * n * 4) as usize];
+            for y in 0..n { for x in 0..n {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let out = (far(fx, fy, 0., 0.) + 0.5).clamp(0., 1.);
+                let a = 0.40 * soft(far(fx, fy, 6. * s, 20. * s), 50. * s) + 0.22 * soft(far(fx, fy, 0., 3. * s), 12. * s);
+                data[((y * n + x) * 4 + 3) as usize] = (out * a.min(1.) * 255.) as u8;
+            } }
+            let p = Pix { w: n as u32, h: n as u32, data };
+            let t = Tile::new(g, n as f32, n as f32, 1.)?;
+            t.draw(g, 0., 0., |c| c.image(&p, r(0., 0., n as f32, n as f32), 0.));
+            let target = g.comp.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)?;
+            let nine = g.comp.CreateNineGridBrush()?;
+            nine.SetInsets(edge as f32)?; nine.SetIsCenterHollow(true)?;
+            t.brush.SetStretch(CompositionStretch::Fill)?;
+            nine.SetSource(&t.brush)?;
+            let vis = g.comp.CreateSpriteVisual()?;
+            vis.SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+            vis.SetBrush(&nine)?;
+            target.SetRoot(&vis)?;
+            Ok(Shade { hwnd, _t: target, vis, m })
+        }
+    }
+    /// Se aseaza sub fereastra `of`.
+    pub fn fit(&self, of: HWND) {
+        unsafe {
+            let mut w = RECT::default();
+            let _ = GetWindowRect(of, &mut w);
+            let _ = SetWindowPos(self.hwnd, Some(of), w.left - self.m, w.top - self.m, w.right - w.left + 2 * self.m, w.bottom - w.top + 2 * self.m, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+    }
+    pub fn show(&self, g: &Gfx, on: bool) {
+        unsafe {
+            if on == IsWindowVisible(self.hwnd).as_bool() { return }
+            if on {
+                let go = || -> Result<()> { let o = g.comp.CreateScalarKeyFrameAnimation()?; o.InsertKeyFrame(0., 0.)?; o.InsertKeyFrame(1., 1.)?; o.SetDuration(secs(180))?; self.vis.StartAnimation(h!("Opacity"), &o) };
+                let _ = go();
+            }
+            let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
     }
 }
 

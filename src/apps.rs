@@ -19,7 +19,7 @@ fn disp(i: &IShellItem, k: SIGDN) -> String {
     }
 }
 // PKEY_Link_TargetParsingPath
-const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 };
+pub const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 };
 
 pub fn list() -> Vec<App> {
     let go = || -> Result<Vec<App>> {
@@ -48,6 +48,8 @@ fn stem(p: &str) -> &str { let f = p.rsplit('\\').next().unwrap_or(p); f.rsplit_
 /// Gaseste aplicatia careia ii apartine o fereastra.
 pub fn of<'a>(apps: &'a [App], w: &sys::Win) -> Option<&'a App> {
     let s = stem(&w.exe);
+    // fereastra noastra de fisiere sta sub iconita File Explorer
+    if w.aumid == crate::files::AUMID { return apps.iter().find(|a| a.id == "Microsoft.Windows.Explorer") }
     (!w.aumid.is_empty()).then(|| apps.iter().find(|a| sys::same(&a.id, &w.aumid))).flatten()
         .or_else(|| sys::same(s, "explorer").then(|| apps.iter().find(|a| a.id == "Microsoft.Windows.Explorer")).flatten())
         .or_else(|| (!w.exe.is_empty()).then(|| apps.iter().find(|a| sys::same(&a.target, &w.exe))).flatten())
@@ -82,7 +84,7 @@ pub unsafe fn from_icon(h: windows::Win32::UI::WindowsAndMessaging::HICON) -> Op
     let _ = DeleteObject(i.hbmMask.into());
     out
 }
-unsafe fn pixels(h: HBITMAP) -> Option<Pix> {
+pub unsafe fn pixels(h: HBITMAP) -> Option<Pix> {
     let mut b = BITMAP::default();
     if GetObjectW(h.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as _)) == 0 { return None }
     let (w, ht) = (b.bmWidth, b.bmHeight.abs());
