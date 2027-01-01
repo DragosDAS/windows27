@@ -47,12 +47,17 @@ const RED: Col = rgb(0xff8f8f, 1.);
 /// fara ele Windows se opreste sau te scoate din cont
 const CORE: [&str; 14] = ["system", "registry", "memory compression", "secure system", "csrss.exe", "wininit.exe", "winlogon.exe", "smss.exe", "lsass.exe", "lsaiso.exe", "services.exe", "svchost.exe", "dwm.exe", "fontdrvhost.exe"];
 
+/// randul cu titlul unei parti din lista; al doilea numar spune care parte
+const HEAD: usize = usize::MAX;
+const PARTS: [&str; 3] = ["Apps", "Background processes", "Windows processes"];
+
 // ---------- ce merge acum ----------
 #[derive(Clone)]
 struct Proc { pid: u32, born: i64, busy: i64, mem: u64, moved: i64, cpu: f32, io: f32, /// nimic cand Windows nu ne lasa sa aflam
     gpu: Option<f32>, hung: bool, image: String, path: String }
 /// Procesele aceluiasi program, la un loc.
-struct Group { key: String, name: String, path: String, cpu: f32, gpu: Option<f32>, io: f32, mem: u64, hung: bool, ps: Vec<Proc> }
+struct Group { key: String, name: String, path: String, cpu: f32, gpu: Option<f32>, io: f32, mem: u64, hung: bool, /// 0 are fereastra, 1 merge in fundal, 2 e al Windows
+    part: usize, ps: Vec<Proc> }
 #[derive(Default)]
 struct Snap { gs: Vec<Group>, n: usize, st: Stats, fl: Flow }
 enum Msg { Now(Snap), Boot(Vec<Boot>), Pics(Vec<(String, Option<Pix>)>) }
@@ -152,8 +157,14 @@ impl Watch {
         unsafe { GetSystemInfo(&mut i) }
         let dt = self.at.replace(std::time::Instant::now()).map_or(0., |t| t.elapsed().as_secs_f32());
         let all = dt * 1e7 * i.dwNumberOfProcessors as f32;
-        let mut hung = HashSet::new();
-        for h in sys::order() { unsafe { if IsHungAppWindow(h).as_bool() { let mut p = 0; GetWindowThreadProcessId(h, Some(&mut p)); hung.insert(p); } } }
+        let (mut hung, mut shown) = (HashSet::new(), HashSet::new());
+        for h in sys::order() { unsafe {
+            // aplicatiile din Store stau intr-o rama a Windows; programul adevarat e in ea
+            let own = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None).unwrap_or(h);
+            let mut p = 0; GetWindowThreadProcessId(own, Some(&mut p));
+            shown.insert(p);
+            if IsHungAppWindow(h).as_bool() { hung.insert(p); }
+        } }
         let mut by: HashMap<String, Group> = HashMap::new();
         let (mut last, mut paths) = (HashMap::new(), HashMap::new());
         for p in &mut ps {
@@ -175,7 +186,7 @@ impl Watch {
             // ce e al Windows se aduna dupa nume: unora nu avem voie sa le aflam locul
             let low = p.path.to_lowercase();
             let key = if low.is_empty() || low.contains(":\\windows\\") { p.image.to_lowercase() } else { low };
-            let g = by.entry(key.clone()).or_insert_with(|| Group { key, name: String::new(), path: String::new(), cpu: 0., gpu: None, io: 0., mem: 0, hung: false, ps: vec![] });
+            let g = by.entry(key.clone()).or_insert_with(|| Group { key, name: String::new(), path: String::new(), cpu: 0., gpu: None, io: 0., mem: 0, hung: false, part: 1, ps: vec![] });
             if g.path.is_empty() && !p.path.is_empty() { g.path = p.path.clone() }
             g.cpu += p.cpu; g.io += p.io; if let Some(v) = p.gpu { g.gpu = Some((g.gpu.unwrap_or(0.) + v).min(1.)) } g.mem += p.mem; g.hung |= p.hung;
             g.ps.push(p);
@@ -183,6 +194,7 @@ impl Watch {
         let mut gs: Vec<Group> = by.into_values().collect();
         for g in &mut gs {
             let image = &g.ps[0].image;
+            g.part = if g.ps.iter().any(|p| shown.contains(&p.pid)) { 0 } else if g.key == "explorer.exe" || CORE.contains(&image.to_lowercase().as_str()) { 2 } else { 1 };
             g.name = if g.path.is_empty() { image.strip_suffix(".exe").unwrap_or(image).into() } else { self.names.entry(g.path.clone()).or_insert_with(|| title(&g.path).unwrap_or_else(|| crate::apps::exe_name(&g.path))).clone() };
             g.ps.sort_by_key(|p| std::cmp::Reverse(p.mem));
         }
@@ -252,7 +264,7 @@ type Pick = (String, Option<(u32, i64)>);
 struct Tasks {
     g: Gfx, h: HWND, gl: Glass, shade: Shade, snap: Snap, me: String,
     pics: HashMap<String, Pix>, asked: HashSet<String>, want: Sender<Vec<String>>, again: Sender<()>,
-    /// (programul, procesul din el)
+    /// (programul, procesul din el) sau (HEAD, partea)
     lines: Vec<(usize, Option<usize>)>, open: HashSet<String>, sel: Option<Pick>,
     by: u8, down: bool, ed: Field, y: f32, to: f32, live: bool, then: std::time::Instant, grab: Option<f32>, say: String, at: (f32, f32), inside: bool,
     /// ceva s-a schimbat; se deseneaza o singura data, cand nu mai e niciun mesaj de citit
@@ -506,30 +518,35 @@ impl Tasks {
         let mut v: Vec<usize> = (0..gs.len()).filter(|i| { let g = &gs[*i]; q.is_empty() || g.name.to_lowercase().contains(&q) || g.ps.iter().any(|p| p.image.to_lowercase().contains(&q) || p.pid.to_string() == q) }).collect();
         v.sort_by(|a, b| {
             let (a, b) = (&gs[*a], &gs[*b]);
+            if a.part != b.part { return a.part.cmp(&b.part) }
             let o = match self.by { 0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()), 1 => a.cpu.total_cmp(&b.cpu).then(a.mem.cmp(&b.mem)), 3 => a.gpu.unwrap_or(-1.).total_cmp(&b.gpu.unwrap_or(-1.)).then(a.mem.cmp(&b.mem)), 4 => a.io.total_cmp(&b.io).then(a.mem.cmp(&b.mem)), _ => a.mem.cmp(&b.mem) };
             (if self.down { o.reverse() } else { o }).then_with(|| a.key.cmp(&b.key))
         });
         self.lines.clear();
-        for i in v { self.lines.push((i, None)); if gs[i].ps.len() > 1 && self.open.contains(&gs[i].key) { self.lines.extend((0..gs[i].ps.len()).map(|j| (i, Some(j)))) } }
+        let mut part = None;
+        for i in v {
+            if part.replace(gs[i].part) != Some(gs[i].part) { self.lines.push((HEAD, Some(gs[i].part))) }
+            self.lines.push((i, None)); if gs[i].ps.len() > 1 && self.open.contains(&gs[i].key) { self.lines.extend((0..gs[i].ps.len()).map(|j| (i, Some(j)))) }
+        }
         self.rows = (0..self.boot.len()).filter(|i| { let b = &self.boot[*i]; q.is_empty() || b.name.to_lowercase().contains(&q) || b.path.to_lowercase().contains(&q) }).collect();
         // ce s-a inchis intre timp nu mai e ales
         if self.picked().is_none() { self.sel = None }
         self.to = self.to.clamp(0., self.most()); self.y = self.y.clamp(0., self.most());
     }
-    fn pick_of(&self, n: usize) -> Pick { let (i, j) = self.lines[n]; let g = &self.snap.gs[i]; (g.key.clone(), j.map(|j| (g.ps[j].pid, g.ps[j].born))) }
+    fn pick_of(&self, n: usize) -> Option<Pick> { let (i, j) = *self.lines.get(n)?; let g = self.snap.gs.get(i)?; Some((g.key.clone(), j.map(|j| (g.ps[j].pid, g.ps[j].born)))) }
     fn picked(&self) -> Option<(&Group, Option<&Proc>)> {
         let (k, one) = self.sel.as_ref()?;
         let g = self.snap.gs.iter().find(|g| g.key == *k)?;
         Some((g, match one { Some(id) => Some(g.ps.iter().find(|p| (p.pid, p.born) == *id)?), None => None }))
     }
-    fn line_of(&self) -> Option<usize> { let s = self.sel.as_ref()?; (0..self.lines.len()).find(|n| self.pick_of(*n) == *s) }
+    fn line_of(&self) -> Option<usize> { let s = self.sel.as_ref()?; (0..self.lines.len()).find(|n| self.pick_of(*n).as_ref() == Some(s)) }
 
     // ---------- comenzi ----------
     fn act(&mut self, a: A) {
         unsafe {
             match a {
-                A::Row(n) => if n < self.lines.len() { self.sel = Some(self.pick_of(n)) },
-                A::Fold(n) => if n < self.lines.len() { self.sel = Some(self.pick_of(n)); let k = self.sel.clone().unwrap(); if k.1.is_none() { if !self.open.remove(&k.0) { self.open.insert(k.0); } self.sort() } },
+                A::Row(n) => if let Some(k) = self.pick_of(n) { self.sel = Some(k) },
+                A::Fold(n) => if let Some(k) = self.pick_of(n) { self.sel = Some(k.clone()); if k.1.is_none() { if !self.open.remove(&k.0) { self.open.insert(k.0); } self.sort() } },
                 A::Sort(b) => { if self.by == b { self.down = !self.down } else { self.by = b; self.down = b != 0 } self.to = 0.; self.y = 0.; self.sort() }
                 A::Page(p) => if self.page != p {
                     (self.page, self.to, self.y) = (p, 0., 0.);
@@ -591,10 +608,13 @@ impl Tasks {
     }
     fn step(&mut self, d: i32) {
         if self.lines.is_empty() { return }
-        let n = self.line_of().map_or(0, |n| (n as i32).saturating_add(d).clamp(0, self.lines.len() as i32 - 1)) as usize;
-        self.sel = Some(self.pick_of(n));
+        let last = self.lines.len() - 1;
+        let mut n = self.line_of().map_or(0, |n| (n as i32).saturating_add(d).clamp(0, last as i32)) as usize;
+        // titlurile se sar, in directia in care mergeai; primul rand e mereu un titlu
+        if self.lines[n].0 == HEAD { n = if d < 0 && n > 0 { n - 1 } else { n + 1 } }
+        self.sel = self.pick_of(n);
         let (y, h) = (n as f32 * RH, self.list().h);
-        self.to = self.to.clamp((y + RH - h).max(0.), y).min(self.most());
+        self.to = self.to.clamp((y + RH - h).max(0.), if n == 1 { 0. } else { y }).min(self.most());
         self.wake(); self.draw();
     }
 
@@ -630,7 +650,7 @@ impl Tasks {
         // cerem iconite doar pentru ce se vede, plus cateva randuri mai jos
         let n = (self.y / RH) as usize;
         let k = (self.list().h / RH) as usize + 8;
-        let v: Vec<&String> = if self.page == 1 { self.rows.iter().skip(n).take(k).map(|i| &self.boot[*i].path).collect() } else { self.lines.iter().skip(n).take(k).map(|l| &self.snap.gs[l.0].path).collect() };
+        let v: Vec<&String> = if self.page == 1 { self.rows.iter().skip(n).take(k).map(|i| &self.boot[*i].path).collect() } else { self.lines.iter().skip(n).take(k).filter_map(|l| self.snap.gs.get(l.0)).map(|g| &g.path).collect() };
         let v: Vec<String> = v.into_iter().filter(|p| !p.is_empty()).cloned().collect();
         let v: Vec<String> = v.into_iter().filter(|p| self.asked.insert(p.clone())).collect();
         if !v.is_empty() { let _ = self.want.send(v); }
@@ -646,7 +666,7 @@ impl Tasks {
     #[cfg(feature = "probe")]
     fn photo(&mut self) {
         // tot ce se poate vedea intr-o poza: un program desfacut si unul ales
-        if let Some(n) = (0..self.lines.len()).find(|n| self.snap.gs[self.lines[*n].0].ps.len() > 2) { self.act(A::Fold(n)) }
+        if let Some(n) = (0..self.lines.len()).find(|n| self.snap.gs.get(self.lines[*n].0).is_some_and(|g| g.ps.len() > 2)) { self.act(A::Fold(n)) }
         let me = &*self;
         me.gl.dump(&me.g, &std::env::var("ABUR_POZA").unwrap(), |c| me.view(c));
         unsafe { PostQuitMessage(0) }
@@ -748,6 +768,11 @@ impl Tasks {
     }
     fn v_line(&self, c: &Ctx, n: usize, a: R, xs: &dyn Fn(usize) -> f32, sel: bool) {
         let (l, (i, j)) = (self.list(), self.lines[n]);
+        if let (HEAD, Some(p)) = (i, j) {
+            let k = self.lines.iter().filter(|x| x.1.is_none() && self.snap.gs[x.0].part == p).count();
+            c.text(&format!("{}  {k}", PARTS[p]), r(a.x + 12., a.y + 3., 300., a.h - 3.), 13., 650, SOFT, Al::L);
+            return;
+        }
         let g = &self.snap.gs[i];
         // randul taiat la margine nu prinde clicuri peste capul de tabel
         let seen = |b: R| { let y = b.y.max(l.y); r(b.x, y, b.w, (b.y + b.h).min(l.y + l.h) - y) };
@@ -798,6 +823,12 @@ mod tests {
         let n = std::thread::available_parallelism().unwrap().get() as f32;
         let c = gs.iter().flat_map(|g| &g.ps).find(|p| p.pid == std::process::id()).unwrap().cpu * n;
         assert!(c > 0.5 && c < 2.5, "{c}");
+    }
+    #[test] fn windows_processes_are_apart() {
+        let (gs, _) = Watch::default().look(&Stats::default());
+        let part = |k: &str| gs.iter().find(|g| g.ps[0].image.eq_ignore_ascii_case(k)).map(|g| g.part);
+        assert_eq!((part("svchost.exe"), part("csrss.exe")), (Some(2), Some(2)));
+        for g in gs.iter().filter(|g| g.part == 0) { println!("app {}", g.name) }
     }
     #[test] fn measures_disk_net_and_gpu() {
         let (mut f, mut st, mut w) = (Flow::default(), Stats::default(), Watch::default());
