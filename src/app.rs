@@ -456,14 +456,15 @@ impl App {
             (K::Start, WM_MOUSEMOVE) if self.start_dragging() && e.w & 1 != 0 => { let p = self.start.pt(e.l); self.start_drag(p) }
             (K::Switch, WM_MOUSEMOVE) => self.switch_hover(e.l),
             (K::Switch, WM_MBUTTONUP) => if let Some(Act::Win(i) | Act::Shut(i)) = self.switch_w.hover { self.switch_shut(i) },
+            // butoanele din dock nu au miscare proprie ca iconitele, deci cerem noi desenul
             (k, WM_MOUSEMOVE) => {
                 let g = self.glass(k).unwrap();
                 let p = g.pt(e.l);
                 let h = g.at(p).map(|x| x.1);
-                if g.hover != h { g.hover = h; if k == K::Dock { self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
+                if g.hover != h { g.hover = h; if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
             }
             (k, WM_MOUSELEAVE) => {
-                if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.go() } else { self.draw(k) } } }
+                if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } } }
                 if k == K::Icons { self.tip.show(false) }
                 if k == K::Dock { self.tip.show(false); if self.peek { timer(self.ctl, T::Peek, 380) } }
                 if k == K::Panel { timer(self.ctl, T::Leave, 260) }
