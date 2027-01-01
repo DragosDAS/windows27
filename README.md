@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 1.6 MB program.**
+**A better UI & UX for Windows 11, in a 1.7 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -102,7 +102,7 @@ CPU temperature is missing on purpose: Windows gives it only to drivers, and Abu
 
 | | |
 |---|---|
-| Program size | 1.6 MB, one file |
+| Program size | 1.7 MB, one file |
 | Memory: dock, panel, widgets, Start, Alt+Tab | about 22 MB |
 | Memory: one file window | about 27 MB, only while it is open |
 | Memory: the Task Manager | about 25 MB, up to 46 MB on the GPU page |
