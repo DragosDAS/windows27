@@ -36,7 +36,7 @@ pub fn is_bar(h: HWND) -> bool { Some(h) == taskbar() || class_of(h) == "Shell_S
 /// Fara sa asteptam: barele sunt ale altui program, care poate fi blocat.
 pub fn taskbar_show(on: bool) { for h in bars() { unsafe { let _ = ShowWindowAsync(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } } }
 /// Desktopul Windows asa cum era inainte de noi.
-pub fn restore() { taskbar_show(true); taskbar_auto(false); }
+pub fn restore() { taskbar_show(true); taskbar_auto(false); bin_ours(false); }
 
 /// Un monitor: dreptunghiul intreg, scara, si numele dupa care il recunoastem cand revine.
 #[derive(Clone, PartialEq)]
@@ -370,6 +370,35 @@ pub fn autostart_set(on: bool) {
             let v = wide(&format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()));
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("Abur"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
         } else { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Abur")); }
+    }
+}
+
+/// Iconita Cosului de pe desktop deschide fereastra noastra cat timp mergem; la iesire ramane ca inainte. Scriem doar la
+/// omul asta, si nu calcam peste alt program care a facut deja la fel.
+pub fn bin_ours(on: bool) {
+    const AT: &str = "Software\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}";
+    if crate::demo() { return }
+    unsafe {
+        let key = |s: &str| wide(&format!("{AT}{s}"));
+        let cmd = key("\\shell\\open\\command");
+        let (mut b, mut z) = ([0u16; 700], 1400u32);
+        let now = RegGetValueW(HKEY_CURRENT_USER, PCWSTR(cmd.as_ptr()), None, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut z)).is_ok().then(|| PCWSTR(b.as_ptr()).to_string().unwrap_or_default());
+        if now.as_ref().is_some_and(|n| !n.ends_with(" --cos")) { return }
+        if on {
+            let put = |n: PCWSTR, v: &str| { let v = wide(v); let _ = RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(cmd.as_ptr()), n, REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32); };
+            put(PCWSTR::null(), &format!("\"{}\" --cos", std::env::current_exe().unwrap_or_default().display()));
+            put(w!("DelegateExecute"), "");
+        } else if now.is_some() {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key("\\shell\\open").as_ptr()));
+            // ramasitele goale pleaca si ele; daca altcineva a mai scris ceva acolo, raman
+            for s in ["\\shell", ""] {
+                let (k, mut h, mut a, mut v) = (key(s), HKEY::default(), 1, 1);
+                if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), None, KEY_READ, &mut h).is_err() { continue }
+                let _ = RegQueryInfoKeyW(h, None, None, None, Some(&mut a), None, None, Some(&mut v), None, None, None, None);
+                let _ = RegCloseKey(h);
+                if a == 0 && v == 0 { let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr())); }
+            }
+        }
     }
 }
 

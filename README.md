@@ -52,6 +52,13 @@ When a name is already taken you see both files side by side, with the newer and
 - If something can't be deleted, Abur names the program that keeps it open.
 - Windows deletes files for good when they don't fit in the Recycle Bin. Abur checks first and **asks before anything is lost**.
 
+### The Recycle Bin
+
+The Recycle Bin opens in the same window: from its icon on the desktop, the sidebar, or search. It lists what you deleted on every drive, newest first,
+with where each file came from. **Restore** puts it back, even if the folder is gone, and asks when the name is taken. You can also
+drag a file straight to another folder, delete it forever, or empty the whole bin. Abur borrows the desktop icon only while it runs; when you quit,
+it opens the Windows one again.
+
 ### The Task Manager
 
 Right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU, GPU, I/O and

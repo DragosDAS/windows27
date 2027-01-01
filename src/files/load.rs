@@ -1,5 +1,5 @@
 //! Tot ce dureaza: citit foldere, iconite, miniaturi, cautare. Ruleaza pe fire separate, ca fereastra sa nu astepte niciodata.
-use super::{ask, post, work};
+use super::{ask, bin, post, work};
 use crate::{apps, gfx::Pix, sys};
 use std::collections::VecDeque;
 use std::os::windows::fs::MetadataExt;
@@ -23,6 +23,8 @@ pub struct Ent {
     pub sub: String,
     /// la discuri: (liber, total)
     pub disk: Option<(u64, u64)>,
+    /// in Cos: calea de dinainte de stergere; `sub` e folderul ei, pe scurt
+    pub was: PathBuf,
 }
 #[derive(Clone, Default)]
 pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u64 }
@@ -30,7 +32,7 @@ pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>), Done(work::Out), Changed(u32), Go(PathBuf),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf),
     Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
@@ -84,6 +86,7 @@ pub fn read(d: &Path) -> std::result::Result<Vec<Ent>, String> {
     if d.as_os_str().is_empty() {
         return Ok(disks().into_iter().map(|d| Ent { name: d.name, path: d.root, dir: true, size: d.all, disk: Some((d.free, d.all)), ..Default::default() }).collect())
     }
+    if bin::is(d) { return Ok(bin::read()) }
     let see = hidden_shown();
     let it = std::fs::read_dir(d).map_err(|e| match e.raw_os_error() {
         Some(5) => "Windows won't let you open this folder.".to_string(),
@@ -128,6 +131,11 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
     let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
     bg(move || {
         std::thread::sleep(std::time::Duration::from_millis(120));
+        if roots.iter().any(|r| bin::is(r)) {
+            let v = bin::read().into_iter().filter(|e| { let l = e.name.to_lowercase(); words.iter().all(|w| l.contains(w.as_str())) }).collect();
+            if SEEK.load(SeqCst) == my { post(Msg::Found(my, v, true)) }
+            return;
+        }
         let see = hidden_shown();
         let (mut left, mut out, mut last) = (3000usize, vec![], std::time::Instant::now());
         let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().cloned().enumerate().map(|(i, r)| (r, i)).collect();
@@ -161,22 +169,28 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
 pub struct Watch(HANDLE);
 unsafe impl Send for Watch {}
 impl Watch {
-    pub fn new(d: &Path, my: u32) -> Option<Watch> {
+    pub fn new(d: &Path, my: u32) -> Option<Watch> { Self::on(&[d.to_path_buf()], move || Msg::Changed(my)) }
+    /// Cosul e cate un folder pe fiecare disc; ii ajunge un singur paznic.
+    pub fn bin() -> Option<Watch> { Self::on(&bin::fixed(), || Msg::Bin(bin::full())) }
+    fn on(d: &[PathBuf], tell: impl Fn() -> Msg + Send + 'static) -> Option<Watch> {
         unsafe {
-            let w = sys::wide(&d.to_string_lossy());
-            let c = FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES).ok()?;
+            let c: Vec<isize> = d.iter().filter_map(|d| { let w = sys::wide(&d.to_string_lossy()); FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES).ok().map(|h| h.0 as isize) }).collect();
+            if c.is_empty() { return None }
             let stop = CreateEventW(None, true, false, None).ok()?;
-            let (c, s) = (c.0 as isize, stop.0 as isize);
+            let s = stop.0 as isize;
             bg(move || {
-                let (c, s) = (HANDLE(c as _), HANDLE(s as _));
-                while WaitForMultipleObjects(&[s, c], false, INFINITE).0 == 1 {
+                let v: Vec<HANDLE> = [s].into_iter().chain(c).map(|h| HANDLE(h as _)).collect();
+                let s = v[0];
+                loop {
+                    let n = WaitForMultipleObjects(&v, false, INFINITE).0 as usize;
+                    if n == 0 || n >= v.len() { break }
                     // o copiere mare anunta de sute de ori; adunam
                     if WaitForSingleObject(s, 180) == WAIT_OBJECT_0 { break }
-                    if FindNextChangeNotification(c).is_err() { break }
-                    post(Msg::Changed(my));
+                    if FindNextChangeNotification(v[n]).is_err() { break }
+                    post(tell());
                     if WaitForSingleObject(s, 250) == WAIT_OBJECT_0 { break }
                 }
-                let _ = FindCloseChangeNotification(c);
+                for c in &v[1..] { let _ = FindCloseChangeNotification(*c); }
                 let _ = CloseHandle(s);
             });
             Some(Watch(stop))
@@ -278,7 +292,7 @@ pub fn face(p: &Path, px: u32) -> (Option<Pix>, bool) {
 fn toil(j: Job) {
     unsafe {
         match j {
-            Job::Icon(k, p, px) => { let i = image(&p, px, px, SIIGBF_ICONONLY); post(Msg::Icon(k, px, i)) }
+            Job::Icon(k, p, px) => { let i = if bin::is(&p) { bin::icon(px) } else { image(&p, px, px, SIIGBF_ICONONLY) }; post(Msg::Icon(k, px, i)) }
             Job::Thumb(p, t, px, z) => {
                 let pic = thumb(&p, px, z);
                 let len = if is_video(&ext(&p.to_string_lossy())) && !cloud(&p) && !away(&p) { item(&p).and_then(|i| i.GetUInt64(&PKEY_Media_Duration).ok()).unwrap_or(0) } else { 0 };

@@ -37,6 +37,8 @@ pub fn list() -> Vec<App> {
                 let l = a.name.to_lowercase();
                 if !l.starts_with("uninstall") && !l.contains("readme") && !a.id.starts_with("http") { out.push(a) }
             }
+            // nu e o aplicatie, dar de cautat il cauta oricine
+            out.push(App { name: "Recycle Bin".into(), id: crate::files::TRASH.into(), target: String::new() });
             out.sort_by_key(|a| a.name.to_lowercase());
             Ok(out)
         }
@@ -59,7 +61,7 @@ pub fn of<'a>(apps: &'a [App], w: &sys::Win) -> Option<&'a App> {
 }
 pub fn exe_name(exe: &str) -> String { stem(exe).to_string() }
 
-pub fn path(key: &str) -> String { if key.contains(":\\") && !key.starts_with('{') { key.into() } else { format!("shell:AppsFolder\\{key}") } }
+pub fn path(key: &str) -> String { if key.contains(":\\") && !key.starts_with('{') || key.starts_with("shell:") { key.into() } else { format!("shell:AppsFolder\\{key}") } }
 
 /// `key` e fie un id din AppsFolder, fie calea unui fisier.
 pub fn icon(key: &str, px: i32) -> Option<Pix> {

@@ -1,6 +1,7 @@
 //! Fereastra de fisiere. Are procesul ei: cat e inchisa nu ocupa nimic, iar ce incarca Windows pentru
 //! miniaturi si meniuri (extensii ale altor programe) nu ajunge niciodata in dock.
 mod ask;
+mod bin;
 mod load;
 mod ops;
 mod view;
@@ -32,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::{Vector2, Vector3};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum F { Back, Fwd, Tab(usize), Shut(usize), New, Min, Max, Close, Find, Wipe, Side(usize), Disk(usize), Crumb(usize), Path, Grid, List, Sort, Panel, Open, More, Copy, Cut, Name, Share, Trash, Col(u8), Undo }
+pub enum F { Back, Fwd, Tab(usize), Shut(usize), New, Min, Max, Close, Find, Wipe, Side(usize), Disk(usize), Crumb(usize), Path, Grid, List, Sort, Panel, Open, More, Copy, Cut, Name, Share, Trash, Col(u8), Undo, Restore, Empty }
 
 const CLASS: PCWSTR = w!("AburFisiere");
 pub const AUMID: &str = "Abur.Fisiere";
@@ -85,7 +86,12 @@ pub struct Look { list: bool, /** 0 nume, 1 data, 2 tip, 3 marime */ by: u8, dow
 struct Cfg { pos: Option<[i32; 4]>, max: bool, panel: bool, /** aceeasi vedere in toate folderele */ same: bool, list: Option<bool>, looks: HashMap<String, Look>, pins: Vec<PathBuf> }
 impl Default for Cfg { fn default() -> Self { Cfg { pos: None, max: false, panel: true, same: true, list: None, looks: HashMap::new(), pins: vec![] } } }
 impl Cfg {
-    fn file() -> PathBuf { sys::here().join("fisiere.json") }
+    fn file() -> PathBuf {
+        // probele nu umbla la setarile omului
+        #[cfg(feature = "probe")]
+        if let Some(p) = std::env::var_os("ABUR_SETARI") { return p.into() }
+        sys::here().join("fisiere.json")
+    }
     fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
     /// Lista sau iconite. Cat nu s-a ales pentru toate, hotaraste ce s-a ales in cele mai multe foldere.
     fn list(&self) -> bool { self.list.unwrap_or_else(|| self.looks.values().filter(|l| l.list).count() * 2 > self.looks.len()) }
@@ -120,7 +126,9 @@ pub struct Files {
     thumbs: HashMap<PathBuf, Thumb>, icons: HashMap<(String, u32), Option<Pix>>, asked: HashSet<(String, u32)>, counts: HashMap<PathBuf, u32>, info: Option<(PathBuf, Info)>, info_ask: PathBuf, fresh: Vec<(u64, PathBuf, f32, Tile)>,
     focus: Focus, ed: Field, off: f32, lit: bool, idle: u32, clicks: (u64, f32, u8), typed: (String, u64),
     press: Option<Press>, at: (f32, f32), inside: bool, tip_for: Option<(String, R)>, hold: Option<usize>,
-    cut: HashSet<PathBuf>, cut_id: u32, undo: Vec<Vec<Back>>, busy: u32, say: Option<(String, bool)>,
+    cut: HashSet<PathBuf>, cut_id: u32, undo: Vec<Vec<Back>>, busy: u32, say: Option<(String, bool)>, /** langa text sta Undo */ say_undo: bool,
+    /// paznicul Cosului si daca are ceva in el; iconita din stanga se schimba singura
+    guard: Option<load::Watch>, full: Option<bool>,
     /// operatiile in curs, intrebarea de pe ecran si cele care asteapta; `quit`: inchisa, dar mai are de lucru
     tasks: Vec<ask::Task>, card: Option<ask::Card>, dlg: Option<ask::Dlg>, line: VecDeque<(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>)>, quit: bool,
 }
@@ -128,10 +136,13 @@ pub struct Files {
 /// „Acest PC”, ca argument: calea lui e goala.
 const PC: &str = "::";
 pub fn arg(p: &Path) -> String { if p.as_os_str().is_empty() { PC.into() } else { p.to_string_lossy().into() } }
+/// Cosul, asa cum il cere Start.
+pub const TRASH: &str = "shell:RecycleBinFolder";
 /// Ce ar deschide Explorer deschidem noi: folderele si iconita File Explorer.
 pub fn route(mut a: Vec<String>) -> Vec<String> {
     if a.len() == 3 && a[1] == "--open" {
         let t = a[2].clone();
+        if t == TRASH { return vec![a[0].clone(), "--cos".into()] }
         let to = if t.ends_with("\\Microsoft.Windows.Explorer") { Some(String::new()) } else if t == "shell:MyComputerFolder" { Some(PC.into()) } else if t.contains(":\\") && Path::new(&t).is_dir() { Some(t) } else { None };
         if let Some(t) = to { a[1] = "--fisiere".into(); a[2] = t }
     }
@@ -140,12 +151,27 @@ pub fn route(mut a: Vec<String>) -> Vec<String> {
 pub fn main(a: &[String]) -> bool {
     let (path, pick) = match a.get(1).map(String::as_str) {
         Some("--fisiere") => (a.get(2).map(PathBuf::from), None),
+        // de pe desktop si din Start; daca e deja deschis, vine el in fata
+        Some("--cos") => if bin_front() { return true } else { (Some(bin::BIN.into()), None) },
         Some("--arata") => { let p = PathBuf::from(a.get(2).cloned().unwrap_or_default()); (p.parent().map(|p| p.into()), Some(p)) }
         _ => return false,
     };
     std::panic::set_hook(Box::new(|i| crate::log(&format!("fisiere, panica: {i}"))));
     if let Err(e) = run(path, pick) { crate::log(&format!("fisiere: {e}")) }
     true
+}
+fn bin_front() -> bool {
+    unsafe {
+        let Ok(h) = FindWindowExW(None, None, CLASS, w!("Recycle Bin")) else { return false };
+        if IsIconic(h).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let _ = GetWindowPlacement(h, &mut p);
+            let mid = (p.rcNormalPosition.left + p.rcNormalPosition.right) / 2;
+            SendMessageTimeoutW(h, A_RISE, WPARAM(mid as u16 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+        }
+        sys::front(h);
+        true
+    }
 }
 fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
     unsafe {
@@ -191,6 +217,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         band.SetIsVisible(false)?;
         over.Children()?.InsertAtTop(&band)?;
         let known: Vec<(PathBuf, &str)> = [(&FOLDERID_Desktop, "Desktop"), (&FOLDERID_Downloads, "Downloads"), (&FOLDERID_Documents, "Documents"), (&FOLDERID_Pictures, "Pictures"), (&FOLDERID_Videos, "Videos"), (&FOLDERID_Music, "Music")].iter().map(|k| (sys::folder(k.0), k.1)).collect();
+        let _ = bin::KNOWN.set(known.clone());
         load::start();
         let first = match path { Some(p) if p.as_os_str() == PC => PathBuf::new(), Some(p) if !p.as_os_str().is_empty() => p, _ => known[1].0.clone() };
         let max = cfg.max;
@@ -202,13 +229,14 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
             look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
             focus: Focus::List, ed: Field::default(), off: 0., lit: false, idle: 0, clicks: (0, 0., 0), typed: (String::new(), 0),
-            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false,
+            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, say_undo: false, guard: load::Watch::bin(), full: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false,
         });
         f.fill_places();
         if let Some(p) = pick { f.want = vec![p]; f.show_want = true }
         f.fit();
         f.enter(first, 0., false);
         load::find_disks();
+        load::bg(|| post(Msg::Bin(bin::full())));
         APP.set(Some(f));
         let _ = ops::Catch::on(h);
         let _ = AddClipboardFormatListener(h);
@@ -311,6 +339,7 @@ fn down(v: VIRTUAL_KEY) -> bool { unsafe { GetKeyState(v.0 as i32) < 0 } }
 
 impl Files {
     fn dir(&self) -> &Path { &self.tabs[self.tab].at }
+    fn bin(&self) -> bool { bin::is(self.dir()) }
     fn pc(&self) -> bool { self.dir().as_os_str().is_empty() && self.seek.is_none() }
     fn lay(&self) -> Lay {
         let (w, h) = (self.gl.w, self.gl.h);
@@ -435,6 +464,7 @@ impl Files {
     fn fill_places(&mut self) {
         self.places = self.known.iter().map(|k| Place { name: k.1.into(), path: k.0.clone(), pin: false }).collect();
         if let Some(d) = self.disks.iter().find(|d| d.name.starts_with("Google Drive")) { self.places.push(Place { name: "Google Drive".into(), path: d.root.clone(), pin: false }) }
+        self.places.push(Place { name: bin::NAME.into(), path: bin::BIN.into(), pin: false });
         for p in &self.cfg.pins { self.places.push(Place { name: p.file_name().unwrap_or_default().to_string_lossy().into(), path: p.clone(), pin: true }) }
         let s = self.gl.s;
         let v: Vec<(String, PathBuf, u32)> = self.places.iter().map(|p| (p.path.to_string_lossy().to_string(), p.path.clone(), (48. * s) as u32)).chain(self.disks.iter().map(|d| (d.root.to_string_lossy().to_string(), d.root.clone(), (48. * s) as u32))).collect();
@@ -444,12 +474,13 @@ impl Files {
     }
     fn name_of(&self, p: &Path) -> String {
         if p.as_os_str().is_empty() { return "This PC".into() }
+        if bin::is(p) { return bin::NAME.into() }
         if let Some(k) = self.known.iter().find(|k| k.0 == p) { return k.1.into() }
         if let Some(d) = self.disks.iter().find(|d| d.root == p) { return d.name.clone() }
         p.file_name().map_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string(), |n| n.to_string_lossy().into())
     }
     fn look_for(&self, p: &Path) -> Look {
-        let (all, new) = (self.cfg.list(), self.known.get(1).is_some_and(|k| k.0 == p));
+        let (all, new) = (self.cfg.list(), bin::is(p) || self.known.get(1).is_some_and(|k| k.0 == p));
         let l = self.cfg.looks.get(&p.to_string_lossy().to_lowercase()).copied().unwrap_or(Look { list: all, by: new as u8, down: new });
         if self.cfg.same { Look { list: all, ..l } } else { l }
     }
@@ -502,7 +533,7 @@ impl Files {
         unsafe { let _ = SetWindowTextW(self.h, PCWSTR(t.as_ptr())); }
         let (id, now) = load::list(p.clone(), 90);
         self.gen = id;
-        if !p.as_os_str().is_empty() { self.watch = load::Watch::new(&p, id) }
+        if !p.as_os_str().is_empty() && !bin::is(&p) { self.watch = load::Watch::new(&p, id) }
         self.wait = now.is_none();
         self.y = y; self.to = y;
         match now { Some(v) => self.fill(v), None => { self.layout(); self.sync(); self.chrome(None) } }
@@ -528,12 +559,13 @@ impl Files {
         let old: HashSet<PathBuf> = self.ents.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect();
         let cur = self.cur.and_then(|i| self.ents.get(i)).map(|e| e.path.clone());
         self.ents = v;
-        view::sort(&mut self.ents, self.look);
+        self.sort();
         self.sel = self.ents.iter().map(|e| old.contains(&e.path)).collect();
         self.cur = cur.and_then(|c| self.ents.iter().position(|e| e.path == c));
         self.anc = self.cur.unwrap_or(0);
         self.hot = None;
     }
+    fn sort(&mut self) { let b = self.bin(); view::sort(&mut self.ents, self.look, b) }
     /// Alege ce tocmai a aparut (lipit, redenumit, creat).
     fn take_want(&mut self) {
         if self.want.is_empty() { return }
@@ -552,20 +584,24 @@ impl Files {
         let (id, now) = load::list(p.clone(), 90);
         self.gen = id;
         // paznicul folderului spune numarul vechi; il reluam cu cel nou
-        self.watch = if p.as_os_str().is_empty() { None } else { load::Watch::new(&p, id) };
+        self.watch = if p.as_os_str().is_empty() || bin::is(&p) { None } else { load::Watch::new(&p, id) };
         self.tabs[self.tab].y = self.y;
         if let Some(v) = now { self.fill(v) }
     }
     fn msg(&mut self, m: Msg) {
         match m {
             Msg::List(g, v) => if g == self.gen { self.fill(v) },
+            Msg::Bin(on) => {
+                if self.full.replace(on) != Some(on) { let v = self.icons.keys().filter(|k| k.0 == bin::BIN).map(|k| Job::Icon(k.0.clone(), bin::BIN.into(), k.1)).collect(); load::ask(v) }
+                if self.bin() { let g = self.gen; self.msg(Msg::Changed(g)) }
+            }
             Msg::Changed(g) => if g == self.gen && !matches!(self.focus, Focus::Name(_)) && !matches!(self.press, Some(Press::Band(..) | Press::Ent(..))) { self.refresh() } else if g == self.gen { unsafe { SetTimer(Some(self.h), T_LATE, 400, None); } },
             Msg::Found(id, v, end) => if id == self.seek_id {
                 if v.is_empty() && !end { return }
                 let mut all = std::mem::take(&mut self.ents); let sel = std::mem::take(&mut self.sel);
                 let (old, cur): (HashSet<PathBuf>, _) = (all.iter().zip(&sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect(), self.cur.and_then(|i| all.get(i)).map(|e| e.path.clone()));
                 all.extend(v);
-                view::sort(&mut all, self.look);
+                view::sort(&mut all, self.look, self.bin());
                 self.sel = all.iter().map(|e| old.contains(&e.path)).collect();
                 self.cur = cur.and_then(|c| all.iter().position(|e| e.path == c));
                 self.ents = all; self.seeking = !end; self.hot = None;
@@ -589,20 +625,24 @@ impl Files {
             Msg::Job(l) => self.task(l),
             Msg::Ask(q, tx) => self.quiz(q, tx),
             Msg::Done(o) => {
+                // discurile fara paznic se citesc din nou dupa fiecare treaba
+                load::bg(|| post(Msg::Bin(bin::full())));
                 self.busy = self.busy.saturating_sub(1);
                 if !o.undo && !o.back.is_empty() { self.undo.push(o.back); if self.undo.len() > 50 { self.undo.remove(0); } }
-                if let Some(e) = o.fail { self.tell(e, false) }
+                if let Some(e) = o.fail { self.tell(e, false) } else if let Some(s) = o.say { self.tell(s, false); self.say_undo = true; self.bar_fit() }
                 self.want = o.made.into_iter().filter(|p| p.parent() == Some(self.dir())).collect();
                 self.refresh();
                 self.want.clear();
                 load::find_disks();
+                // primul fisier sters de pe un disc ii face abia atunci Cosul
+                if self.guard.is_none() { self.guard = load::Watch::bin(); load::bg(|| post(Msg::Bin(bin::full()))) }
             }
         }
     }
     fn icon_came(&mut self, k: &str) {
         let v: Vec<usize> = self.tiles.keys().copied().filter(|n| self.lines.get(*n).is_some_and(|l| self.ents[l.a..l.b].iter().any(|e| load::icon_key(e) == k))).collect();
         for n in v { self.paint(n) }
-        if k.contains(":\\") || k == "folder" { let l = self.lay(); self.chrome(Some(l.side)); self.chrome(Some(r(l.x, 10., self.gl.w - l.x, 46.))) }
+        if k.contains(":\\") || k == "folder" || k == bin::BIN { let l = self.lay(); self.chrome(Some(l.side)); self.chrome(Some(r(l.x, 10., self.gl.w - l.x, 46.))) }
         if self.lay().panel.is_some() { self.chrome_panel() }
     }
     fn want_icon(&mut self, k: String, p: PathBuf, px: u32) { if self.asked.insert((k.clone(), px)) { load::ask(vec![Job::Icon(k, p, px)]) } }
@@ -946,7 +986,7 @@ impl Files {
             Some(Act::F(F::Disk(i))) => { let p = self.side_disks()[i].root.clone(); return self.tab_new(p, false) }
             _ => {}
         }
-        if let Some(e) = self.ent_at(p).map(|i| &self.ents[i]).filter(|e| e.dir) { let p = e.path.clone(); self.tab_new(p, false) }
+        if let Some(e) = self.ent_at(p).map(|i| &self.ents[i]).filter(|e| e.dir && !self.bin()) { let p = e.path.clone(); self.tab_new(p, false) }
     }
     fn wheel(&mut self, p: (f32, f32), d: i16) {
         let d = d as f32 / 120.;
@@ -976,6 +1016,7 @@ impl Files {
                 F::Panel => { let on = !self.cfg.panel; self.save(|c| c.panel = on); self.lw = 0.; self.fit(); self.panel_ask() }
                 F::Open => self.open_sel(), F::More => later(Later::Files(false, None)),
                 F::Copy => self.clip(false), F::Cut => self.clip(true),
+                F::Restore => self.restore(false), F::Empty => self.empty(),
                 F::Name => self.name_open(), F::Trash => self.trash(down(VK_SHIFT)),
                 F::Share => { let (h, v, d) = (self.h, self.chosen(), self.dir().to_path_buf()); ops::verb(h, &v, &d, "Windows.ModernShare") }
                 F::Undo => { self.say = None; self.undo() }
@@ -999,7 +1040,7 @@ impl Files {
         }
         let v = std::mem::take(&mut self.ents);
         let keep: HashSet<PathBuf> = v.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0.path.clone()).collect();
-        self.ents = v; view::sort(&mut self.ents, l);
+        self.ents = v; self.sort();
         self.sel = self.ents.iter().map(|e| keep.contains(&e.path)).collect();
         self.cur = self.sel.iter().position(|s| *s); self.anc = self.cur.unwrap_or(0); self.hot = None;
         self.layout();
@@ -1008,11 +1049,13 @@ impl Files {
         let _ = rise(&self.g, &self.stage.cast().unwrap(), (0., 0.), true, 10. * self.gl.s, 200);
     }
     fn open_ent(&mut self, i: usize, tab: bool) {
+        if self.bin() { self.only(i); return self.restore(true) }
         let e = self.ents[i].clone();
         if e.dir { return if tab { self.tab_new(e.path, false) } else { self.open_dir(e.path) } }
         run_file(self.h, e.path)
     }
     fn open_sel(&mut self) {
+        if self.bin() { return self.restore(true) }
         let v: Vec<usize> = (0..self.ents.len()).filter(|i| self.sel[*i]).collect();
         if let [i] = v[..] { return self.open_ent(i, false) }
         let v: Vec<Ent> = v.iter().take(20).map(|i| self.ents[*i].clone()).collect();
@@ -1020,12 +1063,13 @@ impl Files {
     }
     fn clip(&mut self, cut: bool) {
         let v = self.chosen();
-        if v.is_empty() || self.pc() { return }
+        // din Cos ceva se poate muta, nu copia
+        if v.is_empty() || self.pc() || self.bin() && !cut { return }
         if let Some(n) = ops::clip(&v, cut) { self.cut_id = n; self.cut = if cut { v.iter().cloned().collect() } else { HashSet::new() }; self.repaint(); let n = v.len(); self.tell(format!("{} {}", view::many(n), if cut { "cut" } else { "copied" }), true) }
     }
     fn paste(&mut self, to: Option<PathBuf>) {
         let to = to.unwrap_or_else(|| self.dir().into());
-        if to.as_os_str().is_empty() { return }
+        if to.as_os_str().is_empty() || bin::is(&to) { return }
         let Some((v, cut)) = ops::clipped() else { return };
         if v.iter().any(|f| to.starts_with(f)) { return self.tell("Can't put a folder inside itself.".into(), false) }
         if cut && v.iter().all(|f| f.parent() == Some(&to)) { return }
@@ -1037,8 +1081,16 @@ impl Files {
         let v = self.chosen();
         if v.is_empty() || self.pc() { return }
         self.busy += 1;
-        work::start(self.h, if forever { Do::Kill(v) } else { Do::Trash(v) })
+        work::start(self.h, if forever || self.bin() { Do::Kill(v) } else { Do::Trash(v) })
     }
+    /// `ask`: a fost dublu clic sau Enter, deci poate voia doar sa se uite.
+    fn restore(&mut self, ask: bool) {
+        let v = self.chosen();
+        if v.is_empty() || !self.bin() { return }
+        self.busy += 1;
+        work::start(self.h, Do::Restore(v, ask))
+    }
+    fn empty(&mut self) { if self.full != Some(false) { self.busy += 1; work::start(self.h, Do::Empty) } }
     fn undo(&mut self) {
         if self.busy > 0 { return }
         let Some(b) = self.undo.pop() else { return self.tell("Nothing to undo.".into(), false) };
@@ -1046,21 +1098,21 @@ impl Files {
         work::start(self.h, Do::Undo(b))
     }
     fn new_dir(&mut self) {
-        if self.seek.is_some() || self.pc() { return }
+        if self.seek.is_some() || self.pc() || self.bin() { return }
         match ops::new_dir(self.dir()) {
             Ok(p) => { self.undo.push(vec![Back::Drop(p.clone())]); self.want = vec![p.clone()]; self.refresh(); self.y = self.to; self.sync(); if self.cur.is_some_and(|i| self.ents[i].path == p) { self.name_open() } }
             Err(e) => self.tell(if e.raw_os_error() == Some(5) { "Windows won't let you create folders here.".into() } else { format!("Couldn't create the folder ({e}).") }, false),
         }
     }
     /// Un rand scurt, jos. `soft`: dispare mai repede.
-    fn tell(&mut self, s: String, soft: bool) { self.say = Some((s, soft)); unsafe { SetTimer(Some(self.h), T_SAY, if soft { 1600 } else { 5000 }, None); } self.bar_fit() }
+    fn tell(&mut self, s: String, soft: bool) { self.say = Some((s, soft)); self.say_undo = false; unsafe { SetTimer(Some(self.h), T_SAY, if soft { 1600 } else { 5000 }, None); } self.bar_fit() }
 
     // ---------- scris: cautare, cale, nume ----------
     fn blink(&self) { unsafe { let t = GetCaretBlinkTime(); if t != u32::MAX && t > 0 { SetTimer(Some(self.h), T_BLINK, t, None); } } }
     fn find_open(&mut self) { let q = self.seek.clone().unwrap_or_default(); self.ed.clear(); self.ed.paste(&q); self.ed.all(); self.start_edit(Focus::Find) }
-    fn path_open(&mut self) { let p = self.dir().to_string_lossy().to_string(); self.ed.clear(); self.ed.paste(&p); self.ed.all(); self.start_edit(Focus::Path) }
+    fn path_open(&mut self) { let p = if self.bin() { bin::NAME.into() } else { self.dir().to_string_lossy().to_string() }; self.ed.clear(); self.ed.paste(&p); self.ed.all(); self.start_edit(Focus::Path) }
     fn name_open(&mut self) {
-        if self.pc() { return }
+        if self.pc() || self.bin() { return }
         let Some(i) = self.cur.filter(|i| self.sel.get(*i) == Some(&true)).or_else(|| self.sel.iter().position(|s| *s)) else { return };
         let e = self.ents[i].clone();
         self.only(i); self.reveal(i); self.y = self.to; self.sync();
@@ -1170,6 +1222,7 @@ impl Files {
     /// Calea scrisa de mana: folder, fisier sau %VARIABILA%.
     fn go_text(&mut self, t: &str) {
         if t.is_empty() { return self.open_dir(PathBuf::new()) }
+        if [bin::NAME, bin::BIN, TRASH].iter().any(|n| sys::same(n, t)) { return self.open_dir(bin::BIN.into()) }
         let mut b = [0u16; 1024];
         let u = sys::wide(t);
         let n = unsafe { windows::Win32::System::Environment::ExpandEnvironmentStringsW(PCWSTR(u.as_ptr()), Some(&mut b)) } as usize;
@@ -1230,7 +1283,7 @@ impl Files {
         true
     }
     /// Calea, intre ghilimele, ca in Explorer.
-    fn copy_path(&mut self) { let v: Vec<String> = self.chosen().iter().map(|p| format!("\"{}\"", p.display())).collect(); if !v.is_empty() { sys::copy(self.h, &v.join("\r\n")); } }
+    fn copy_path(&mut self) { let b = self.bin(); let v: Vec<String> = self.ents.iter().zip(&self.sel).filter(|x| *x.1).map(|x| format!("\"{}\"", if b { &x.0.was } else { &x.0.path }.display())).collect(); if !v.is_empty() { sys::copy(self.h, &v.join("\r\n")); } }
     /// Unde se deschide meniul cerut din taste: pe fisierul ales, sau in coltul listei.
     fn spot(&self) -> Option<POINT> {
         let l = self.lay();
@@ -1271,8 +1324,9 @@ impl Files {
                 let (what, to, v) = (l.next().unwrap_or("").to_string(), PathBuf::from(l.next().unwrap_or("")), l.map(PathBuf::from).collect::<Vec<_>>());
                 if what == "undo" { return self.undo() }
                 self.busy += 1;
-                return work::start(self.h, match what.as_str() { "copy" => Do::Copy(v, to), "move" => Do::Move(v, to), "trash" => Do::Trash(v), _ => Do::Kill(v) });
+                return work::start(self.h, match what.as_str() { "restore" => Do::Restore(v, false), "back" => Do::Restore(v, true), "empty" => Do::Empty, "copy" => Do::Copy(v, to), "move" => Do::Move(v, to), "trash" => Do::Trash(v), _ => Do::Kill(v) });
             }
+            7 => { match _l { 1 => self.only(0), 2 => self.do_act(F::List), 3 => self.do_act(F::Grid), _ => {} } return self.photo(&format!("{}{_l}", std::env::var("ABUR_POZA").unwrap_or_default())) }
             1 => { crate::mem("inainte de desen"); for _ in 0..10 { self.repaint() } return crate::mem("dupa 10 desene ale listei") }
             2 => { crate::mem("inainte de rama"); for _ in 0..10 { self.chrome(None) } return crate::mem("dupa 10 desene ale ramei") }
             _ => {}
@@ -1307,7 +1361,7 @@ impl Files {
                     Some((self.tabs[i].at.clone(), None)).filter(|x| !x.0.as_os_str().is_empty())
                 }
                 _ => match self.ent_at(q) {
-                    Some(i) if self.ents[i].dir && !self.sel[i] => Some((self.ents[i].path.clone(), Some(i))),
+                    Some(i) if self.ents[i].dir && !self.sel[i] && !self.bin() => Some((self.ents[i].path.clone(), Some(i))),
                     _ => (self.seek.is_none() && !self.pc() && q.0 > SIDE).then(|| (self.dir().to_path_buf(), None)),
                 },
             };
@@ -1347,9 +1401,9 @@ fn run_later(l: Later) {
     match l {
         Later::Drag => { let Some((v, p)) = with(|f| (f.chosen(), f.carry())) else { return }; if !v.is_empty() { ops::drag(&v, p) } with(|f| { f.press = None; f.aim(None); f.hover() }); }
         Later::Sort => {
-            let Some((h, k, pc, same)) = with(|f| (f.h, f.look, f.pc(), f.cfg.same)) else { return };
+            let Some((h, k, pc, same, bin)) = with(|f| (f.h, f.look, f.pc(), f.cfg.same, f.bin())) else { return };
             let t = |i: usize, s: &str, on| Row { on, ..row(i, s, ' ', "") };
-            let m = vec![t(0, "Name", k.by == 0), t(1, "Date modified", k.by == 1), t(2, "Type", k.by == 2), t(3, "Size", k.by == 3), gap(), t(4, "Ascending", !k.down), t(5, "Descending", k.down), gap(),
+            let m = vec![t(0, "Name", k.by == 0), t(1, if bin { "Date deleted" } else { "Date modified" }, k.by == 1), t(2, if bin { "Original location" } else { "Type" }, k.by == 2), t(3, "Size", k.by == 3), gap(), t(4, "Ascending", !k.down), t(5, "Descending", k.down), gap(),
                 Row { off: pc, hint: "Ctrl+1".into(), ..t(6, "Icons", pc || !k.list) }, Row { off: pc, hint: "Ctrl+2".into(), ..t(7, "List", !pc && k.list) }, gap(), Row { off: pc, ..t(8, "Same view in every folder", same) }];
             let Some(n) = ops::menu(g, h, here, &[], Path::new(""), m, false) else { return };
             with(|f| if n == 8 { f.set_same(!same) } else { f.set_look(match n { 0..=3 => Look { by: n as u8, down: if k.by == n as u8 { k.down } else { n == 1 || n == 3 }, ..k }, 4 => Look { down: false, ..k }, 5 => Look { down: true, ..k }, _ => Look { list: n == 7, ..k } }) });
@@ -1358,9 +1412,11 @@ fn run_later(l: Later) {
             let Some((h, p, pin)) = with(|f| if i >= 1000 { f.side_disks().get(i - 1000).map(|d| (f.h, d.root.clone(), false)) } else { f.places.get(i).map(|p| (f.h, p.path.clone(), p.pin)) }).flatten() else { return };
             let mut m = vec![row(0, "Open in new tab", '\u{E710}', ""), row(1, "Open in new window", '\u{E78B}', "")];
             if pin { m.extend([gap(), row(2, "Unpin from sidebar", '\u{E77A}', "")]) }
+            if bin::is(&p) { m.extend([gap(), Row { off: with(|f| f.full) == Some(Some(false)), ..row(3, "Empty Recycle Bin", '\u{E74D}', "") }]) }
             match ops::menu(g, h, here, &[], Path::new(""), m, false) {
                 Some(0) => { with(|f| f.tab_new(p, false)); }
                 Some(1) => fly(p),
+                Some(3) => { with(|f| f.empty()); }
                 Some(_) => { with(|f| { f.save(|c| c.pins.retain(|x| *x != p)); f.fill_places(); f.chrome(None) }); }
                 None => {}
             }
@@ -1368,6 +1424,15 @@ fn run_later(l: Later) {
         Later::Files(all, at) => {
             let Some((h, v, dir, one, found, pins, pc)) = with(|f| { let v = f.chosen(); let one = (v.len() == 1).then(|| f.ents[f.sel.iter().position(|s| *s).unwrap()].dir).unwrap_or(false); (f.h, v, f.dir().to_path_buf(), one, f.seek.is_some(), f.cfg.pins.clone(), f.pc()) }) else { return };
             if v.is_empty() { return }
+            if bin::is(&dir) {
+                let m = vec![Row { bold: true, ..row(0, "Restore", '\u{E7A7}', "") }, row(1, "Open original location", '\u{E8DA}', ""), gap(), row(2, "Cut", '\u{E8C6}', "Ctrl+X"), row(3, if v.len() > 1 { "Copy original paths" } else { "Copy original path" }, '\u{E71B}', "Ctrl+Shift+C"), gap(), row(4, "Delete forever", '\u{E74D}', "Del"), gap(), row(5, "Properties", '\u{E946}', "Alt+Enter")];
+                let Some(n) = ops::menu(g, h, at.unwrap_or(here), &[], Path::new(""), m, false) else { return };
+                with(|f| match n {
+                    0 => f.restore(false), 2 => f.clip(true), 3 => f.copy_path(), 4 => f.trash(true), 5 => f.props(),
+                    _ => if let Some(d) = bin::was(&v[0]).and_then(|w| w.parent().map(PathBuf::from)) { if d.is_dir() { f.open_dir(d) } else { f.tell(format!("{} isn't there anymore. Restoring makes it again.", bin::place(&d)), false) } },
+                });
+                return;
+            }
             let pinned = one && pins.contains(&v[0]);
             let mut m = vec![Row { bold: true, ..row(0, "Open", if one { '\u{E838}' } else { '\u{E8E5}' }, "Enter") }];
             if one { m.extend([row(1, "Open in new tab", '\u{E710}', ""), row(2, "Open in new window", '\u{E78B}', "")]); if !pc { m.push(if pinned { row(3, "Unpin from sidebar", '\u{E77A}', "") } else { row(3, "Pin to sidebar", '\u{E718}', "") }) } }
@@ -1397,6 +1462,13 @@ fn run_later(l: Later) {
         Later::Blank(all, at) => {
             let Some((h, dir, pc, found)) = with(|f| (f.h, f.dir().to_path_buf(), f.pc(), f.seek.is_some())) else { return };
             if pc || found { return }
+            if bin::is(&dir) {
+                let Some(n) = with(|f| f.ents.len()) else { return };
+                let m = vec![Row { off: n == 0, ..row(0, "Restore everything", '\u{E7A7}', "") }, Row { off: n == 0, ..row(1, "Empty Recycle Bin", '\u{E74D}', "") }, gap(), row(2, "Refresh", '\u{E72C}', "F5"), row(3, "Properties", '\u{E946}', "")];
+                let Some(n) = ops::menu(g, h, at.unwrap_or(here), &[], Path::new(""), m, false) else { return };
+                with(|f| match n { 0 => { f.all(); f.restore(true) } 1 => f.empty(), 2 => f.refresh(), _ => f.props() });
+                return;
+            }
             let m = vec![row(0, "New folder", '\u{E8F4}', "Ctrl+Shift+N"), Row { off: !ops::can_paste(), ..row(1, "Paste", '\u{E77F}', "Ctrl+V") }, gap(), row(2, "Refresh", '\u{E72C}', "F5"), row(3, "Open in Windows Explorer", '\u{E8A7}', ""), row(4, "Properties", '\u{E946}', "")];
             match ops::menu(g, h, at.unwrap_or(here), &[], &dir, m, all) {
                 Some(0) => { with(|f| f.new_dir()); }

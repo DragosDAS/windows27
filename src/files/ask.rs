@@ -24,6 +24,9 @@ pub enum Quiz {
     /// `i` din `n`; `twins`: amandoua sunt fisiere, deci unul il poate inlocui pe celalalt; `bin`: cel vechi ajunge in Cos
     Clash { new: Face, old: Face, at: String, i: usize, n: usize, twins: bool, bin: bool },
     Kill { face: Option<Face>, n: usize, why: Option<&'static str> },
+    Empty { n: usize, size: u64 },
+    /// `to`: unde se intoarce, cand e acelasi loc pentru toate
+    Back { face: Option<Face>, n: usize, to: Option<String> },
     Fail { verb: &'static str, list: Vec<(String, String)>, n: usize, admin: bool },
 }
 struct Btn { pick: Pick, text: &'static str, look: u8 }
@@ -37,6 +40,8 @@ impl Quiz {
             Quiz::Clash { twins: true, .. } => vec![b(Pick::Skip, if all { "Skip all" } else { "Skip" }, PLAIN), b(Pick::Both, "Keep both", PLAIN), b(Pick::Over, if all { "Replace all" } else { "Replace" }, MAIN)],
             Quiz::Clash { .. } => vec![b(Pick::Skip, if all { "Skip all" } else { "Skip" }, PLAIN), b(Pick::Both, "Keep both", MAIN)],
             Quiz::Kill { .. } => vec![b(Pick::Stop, "Cancel", PLAIN), b(Pick::Over, "Delete", RED)],
+            Quiz::Empty { .. } => vec![b(Pick::Stop, "Cancel", PLAIN), b(Pick::Over, "Empty", RED)],
+            Quiz::Back { .. } => vec![b(Pick::Stop, "Cancel", PLAIN), b(Pick::Over, "Restore", MAIN)],
             Quiz::Fail { admin, .. } => vec![b(Pick::Skip, "Skip", PLAIN), b(Pick::Over, if *admin { "Continue as administrator" } else { "Try again" }, MAIN)],
         }
     }
@@ -48,7 +53,7 @@ impl Quiz {
     fn size(&self) -> (f32, f32) {
         match self {
             Quiz::Clash { .. } => (548., if self.many() { 300. } else { 262. }),
-            Quiz::Kill { .. } => (430., 176.),
+            Quiz::Kill { .. } | Quiz::Empty { .. } | Quiz::Back { .. } => (430., 176.),
             Quiz::Fail { list, n, .. } => (470., 64. + 12. + list.len() as f32 * 48. + 4. + if *n > list.len() { 26. } else { 0. } + 18. + 38. + 22.),
         }
     }
@@ -133,6 +138,14 @@ fn thumb(c: &Ctx, f: &Face, a: R) {
         None => c.icon(if f.dir { '\u{E8B7}' } else { '\u{E8A5}' }, a, 30., w(0.8)),
     }
 }
+/// Intrebarile cu doua raspunsuri arata la fel: ce e, ce se intampla, de ce sa te gandesti.
+fn plea(c: &Ctx, f: Option<&Face>, ch: char, tint: Col, tw: f32, [t, a, b]: [&str; 3]) {
+    let q = r(24., 26., 56., 56.);
+    if let Some(f) = f { thumb(c, f, q) } else { c.fill(q, 28., Col { a: 0.16, ..tint }); c.icon(ch, q, 22., tint) }
+    c.text(t, r(98., 23., tw, 26.), 17., 600, INK, Al::L);
+    c.text(a, r(98., 51., tw, 20.), 13.5, 400, w(0.88), Al::L);
+    c.text(b, r(98., 73., tw, 20.), 12.5, 400, FAINT, Al::L);
+}
 impl Dlg {
     fn left_cancel(&self) -> bool { matches!(self.q, Quiz::Clash { .. }) }
     fn draw(&mut self, g: &Gfx) {
@@ -157,7 +170,7 @@ impl Dlg {
                         c.fill(a, 16., w(if hot { 0.11 } else { 0.065 })); c.line(a.inset(0.5), 15.5, 1., w(0.09));
                         thumb(c, f, r(a.x + 14., a.y + 14., 64., 64.));
                         let (x, tw) = (a.x + 92., a.w - 92. - 12.);
-                        c.text(if j == 0 { "New" } else { "Already here" }, r(x, a.y + 13., tw, 18.), 12., 600, FAINT, Al::L);
+                        c.text(if j > 0 { "Already here" } else if bin::inside(&f.path) { "From the Bin" } else { "New" }, r(x, a.y + 13., tw, 18.), 12., 600, FAINT, Al::L);
                         let late = f.time > o.time + 20_000_000 && o.time > 0;
                         let tag = match (*twins && late, *twins && f.size > o.size) { (true, true) => "newer, larger", (true, _) => "newer", (_, true) => "larger", _ => "" };
                         if !tag.is_empty() { c.text(tag, r(x, a.y + 13., tw, 18.), 12., 600, ACC, Al::R) }
@@ -174,14 +187,17 @@ impl Dlg {
                     }
                 }
                 Quiz::Kill { face, n: of, why } => {
-                    let a = r(24., 26., 56., 56.);
-                    if let Some(f) = face { thumb(c, f, a) } else { c.fill(a, 28., rgb(0xff9a8e, 0.16)); c.icon('\u{E74D}', a, 22., rgb(0xffb0a6, 1.)) }
                     let tw = wd - 98. - 24.;
                     let t = match face { Some(f) if f.dir => "Delete this folder forever?".to_string(), Some(_) => "Delete this file forever?".into(), None => format!("Delete {of} items forever?") };
-                    c.text(&t, r(98., 23., tw, 26.), 17., 600, INK, Al::L);
                     let (a, b) = match face { Some(f) => (short(g, &f.name, 13.5, 400, tw), why.map_or("You can't undo this.".into(), |y| format!("{y} You can't undo this."))), None => (why.unwrap_or("They won't go to the Recycle Bin.").into(), "You can't undo this.".into()) };
-                    c.text(&a, r(98., 51., tw, 20.), 13.5, 400, w(0.88), Al::L);
-                    c.text(&b, r(98., 73., tw, 20.), 12.5, 400, FAINT, Al::L);
+                    plea(c, face.as_ref(), '\u{E74D}', rgb(0xffb0a6, 1.), tw, [&t, &a, &b]);
+                }
+                Quiz::Empty { n, size } => plea(c, None, '\u{E74D}', rgb(0xffb0a6, 1.), wd - 122., ["Empty the Recycle Bin?", &format!("{} will be deleted forever{}.", view::many(*n), if *size > 0 { format!(", {}", bytes(*size)) } else { String::new() }), "You can't undo this."]),
+                Quiz::Back { face, n, to } => {
+                    let t = match face { Some(f) if f.dir => "Restore this folder?".to_string(), Some(_) => "Restore this file?".into(), None => format!("Restore {n} items?") };
+                    let to = match (to, face) { (Some(d), Some(_)) => format!("It goes back to {d}."), (Some(d), None) => format!("They go back to {d}."), _ => "They go back where they were.".into() };
+                    let (a, b) = match face { Some(f) => (short(g, &f.name, 13.5, 400, wd - 122.), to), None => (to, String::new()) };
+                    plea(c, face.as_ref(), '\u{E7A7}', ACC, wd - 122., [&t, &a, &b]);
                 }
                 Quiz::Fail { verb, list, n: of, .. } => {
                     c.text(&if *of == 1 { format!("This wasn't {verb}") } else { format!("{of} items weren't {verb}") }, r(24., 22., wd - 48., 26.), 17., 600, INK, Al::L);
@@ -542,7 +558,7 @@ impl Files {
         };
         if let Some(d) = &self.dlg { put("INTREBARE", &d.gl) }
         if let Some(c) = &self.card { put("CARTONAS", &c.gl) }
-        if let Some(d) = &self.dlg { t += &match &d.q { Quiz::Clash { new, old, at, i, n, twins, bin } => format!("  acelasi nume: {} in {at}, {} din {n}, fisiere={twins} cos={bin}, {} / {}\n", new.name, i + 1, new.size, old.size), Quiz::Kill { n, why, .. } => format!("  sters de tot: {n}, {why:?}\n"), Quiz::Fail { verb, list, n, admin } => format!("  n-a mers ({verb}) {n}, admin={admin}: {list:?}\n") } }
+        if let Some(d) = &self.dlg { t += &match &d.q { Quiz::Clash { new, old, at, i, n, twins, bin } => format!("  acelasi nume: {} in {at}, {} din {n}, fisiere={twins} cos={bin}, {} / {}\n", new.name, i + 1, new.size, old.size), Quiz::Kill { n, why, .. } => format!("  sters de tot: {n}, {why:?}\n"), Quiz::Empty { n, size } => format!("  goleste: {n}, {size}\n"), Quiz::Back { n, to, .. } => format!("  la loc: {n}, {to:?}\n"), Quiz::Fail { verb, list, n, admin } => format!("  n-a mers ({verb}) {n}, admin={admin}: {list:?}\n") } }
         for k in &self.tasks { t += &format!("  lucreaza {} {} vazut={} {:.3} {:?}\n", k.live.verb, k.live.what, k.shown.is_some(), k.seen, k.text) }
         t
     }

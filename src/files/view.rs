@@ -41,13 +41,14 @@ fn group(t: u64, n: u64) -> String {
     match d { ..=0 => "Today".into(), 1 => "Yesterday".into(), 2..=6 => "Last 7 days".into(), 7..=29 => "Last 30 days".into(), _ if y == this => "This year".into(), _ => y.to_string() }
 }
 /// Folderele intai, apoi dupa ce ai ales; numele cu cifre vin in ordinea cifrelor (2 inainte de 10).
-pub fn sort(v: &mut Vec<Ent>, k: Look) {
-    let mut a: Vec<(Vec<u16>, String, Ent)> = v.drain(..).map(|e| (sys::wide(&e.name), if k.by == 2 { load::ext(&e.name) } else { String::new() }, e)).collect();
+/// In Cos tipul lasa locul folderului de unde vine, iar in lista nu mai conteaza ce e folder: ultimul sters e primul.
+pub fn sort(v: &mut Vec<Ent>, k: Look, bin: bool) {
+    let mut a: Vec<(Vec<u16>, String, Ent)> = v.drain(..).map(|e| (sys::wide(&e.name), if k.by == 2 { if bin { e.sub.to_lowercase() } else { load::ext(&e.name) } } else { String::new() }, e)).collect();
     a.sort_by(|a, b| {
         let name = || unsafe { StrCmpLogicalW(PCWSTR(a.0.as_ptr()), PCWSTR(b.0.as_ptr())) }.cmp(&0);
         let o = match k.by { 1 => a.2.time.cmp(&b.2.time), 2 => a.1.cmp(&b.1), 3 => a.2.size.cmp(&b.2.size), _ => name() };
         let o = if k.down { o.reverse() } else { o };
-        b.2.dir.cmp(&a.2.dir).then(if a.2.disk.is_some() { a.2.path.cmp(&b.2.path) } else { o }).then_with(name)
+        if bin && k.list { std::cmp::Ordering::Equal } else { b.2.dir.cmp(&a.2.dir) }.then(if a.2.disk.is_some() { a.2.path.cmp(&b.2.path) } else { o }).then_with(name)
     });
     v.extend(a.into_iter().map(|x| x.2));
 }
@@ -181,7 +182,11 @@ impl Files {
     pub fn paint(&mut self, n: usize) { self.stale.insert(n); }
     pub fn paint_now(&mut self, n: usize) {
         let (Some(t), Some(x)) = (self.tiles.get(&n), self.lines.get(n)) else { return };
-        t.draw(&self.g, OUT, OUT - x.y, |c| match x.kind {
+        t.draw(&self.g, OUT, OUT - x.y, |c| self.v_part(c, n));
+    }
+    fn v_part(&self, c: &Ctx, n: usize) {
+        let x = &self.lines[n];
+        match x.kind {
             Kind::Head => {
                 let (a, b) = x.text.split_once('\u{1}').unwrap_or((&x.text, ""));
                 let y = x.y + x.h - 30.;
@@ -191,7 +196,7 @@ impl Files {
             Kind::Card => for i in x.a..x.b { self.v_card(c, i, self.cell(n, i)) },
             Kind::Cell => for i in x.a..x.b { self.v_cell(c, i, self.cell(n, i)) },
             Kind::Row => self.v_row(c, x.a, self.cell(n, x.a)),
-        });
+        }
     }
     fn icon_of(&self, e: &Ent, dip: f32) -> Option<&Pix> { self.icons.get(&(load::icon_key(e), (dip * self.gl.s) as u32))?.as_ref() }
     fn naming(&self, e: &Ent) -> bool { matches!(&self.focus, Focus::Name(p) if *p == e.path) }
@@ -211,7 +216,7 @@ impl Files {
             return c.text(&format!("{} free of {}", bytes(free), bytes(all)), r(x, b.y + 46., tw, 18.), 12., 400, FAINT, Al::L);
         }
         if !self.naming(e) { c.text(&e.name, r(x, b.y + 13., tw, 19.), 13.5, 600, Col { a: 0.95 * k, ..WHITE }, Al::L) }
-        let t = if self.seek.is_some() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { self.counts.get(&e.path).map_or(String::new(), |n| if *n == 0 { "empty".into() } else { many(*n as usize) }) };
+        let t = if self.seek.is_some() || self.bin() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { self.counts.get(&e.path).map_or(String::new(), |n| if *n == 0 { "empty".into() } else { many(*n as usize) }) };
         c.text(&t, r(x, b.y + 32., tw, 18.), 12.5, 400, FAINT, Al::L);
     }
     fn v_bar(&self, c: &Ctx, a: R, free: u64, all: u64) {
@@ -233,7 +238,7 @@ impl Files {
         if sel { c.line(p.inset(-1.), 15., 2., rgb(0x10131d, 1.)); c.line(p.inset(-3.25), 17.25, 2.5, ACC) }
         if self.naming(e) { return }
         c.text(show(e), r(b.x, p.y + p.h + 8., b.w, 18.), 13., 600, Col { a: 0.95 * k, ..WHITE }, Al::L);
-        let t = if self.seek.is_some() { if e.sub.is_empty() { bytes(e.size) } else { format!("{} · {}", bytes(e.size), e.sub) } } else { bytes(e.size) };
+        let t = if self.seek.is_some() || self.bin() { if e.sub.is_empty() { bytes(e.size) } else { format!("{} · {}", bytes(e.size), e.sub) } } else { bytes(e.size) };
         c.text(&t, r(b.x, p.y + p.h + 25., b.w, 17.), 12., 400, FAINT, Al::L);
     }
     /// Miniatura cu tot ce sta pe ea: semnul de redare si durata.
@@ -248,11 +253,12 @@ impl Files {
     }
     /// Coloanele listei: (unde incep, cat de late, titlu, dupa ce sorteaza).
     fn cols(&self) -> Vec<(f32, f32, &'static str, u8)> {
-        let t = self.lw;
+        let (t, bin) = (self.lw, self.bin());
         let mut v = vec![(t - 104., 92., "Size", 3)];
         let mut x = t - 104.;
-        if t >= 640. { x -= 176.; v.push((x, 164., if self.seek.is_some() { "Folder" } else { "Type" }, 2)) }
-        if t >= 480. { x -= 164.; v.push((x, 152., "Modified", 1)) }
+        // o cale are nevoie de mai mult loc decat un tip
+        if t >= 640. { let n = if bin { (t * 0.27).clamp(164., 300.) } else { 164. }; x -= n + 12.; v.push((x, n, if bin { "Original location" } else if self.seek.is_some() { "Folder" } else { "Type" }, 2)) }
+        if t >= 480. { x -= 164.; v.push((x, 152., if bin { "Deleted" } else { "Modified" }, 1)) }
         v.push((46., x - 46. - 16., "Name", 0));
         v
     }
@@ -268,8 +274,8 @@ impl Files {
             match by {
                 0 => if !self.naming(e) { c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
                 1 => c.text(&when(e.time), a, 12.5, 400, FAINT, Al::L),
-                2 => c.text(&if self.seek.is_some() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
-                _ => if !e.dir { c.text(&bytes(e.size), a, 12.5, 400, FAINT, Al::R) },
+                2 => c.text(&if self.seek.is_some() || self.bin() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
+                _ => if !e.dir || e.size > 0 { c.text(&bytes(e.size), a, 12.5, 400, FAINT, Al::R) },
             }
         }
     }
@@ -414,6 +420,18 @@ impl Files {
             x += 17.;
         }
         let b = self.path_box();
+        // in Cos, golirea sta la vedere; intr-o fereastra ingusta ramane doar iconita
+        let mut ex = tx;
+        if self.bin() && self.seek.is_none() && !self.ents.is_empty() && self.focus != Focus::Path {
+            let full = self.g.measure("Empty Recycle Bin", 13., 600) + 54.;
+            let wide = tx - l.x > full + 330.;
+            let a = r(tx - 12. - if wide { full } else { 42. }, 94., if wide { full } else { 42. }, 36.);
+            let h = c.hit(a, Act::F(F::Empty));
+            c.fill(a, 12., rgb(0xff9a8e, if h { 0.24 } else { 0.13 })); c.line(a.inset(0.5), 11.5, 1., rgb(0xffb0a6, if h { 0.34 } else { 0.18 }));
+            c.icon('\u{E74D}', if wide { r(a.x + 13., a.y, 18., a.h) } else { a }, 14., rgb(0xffb0a6, 1.));
+            if wide { c.text("Empty Recycle Bin", r(a.x + 39., a.y - 0.5, full - 39., a.h), 13., 600, rgb(0xffd3cc, 1.), Al::L) }
+            ex = a.x + 10.;
+        }
         if self.focus == Focus::Path {
             c.hit(b, Act::F(F::Path));
             c.fill(b, 12., rgb(0x000000, 0.3)); c.line(b.inset(0.75), 11.5, 1.5, Col { a: 0.8, ..ACC });
@@ -423,7 +441,7 @@ impl Files {
             let n = self.ents.len();
             let sub = if self.wait { "loading…".into() } else if self.seeking { format!("searching… {n}") } else if !self.err.is_empty() { String::new() } else if self.pc() { String::new() } else if self.seek.is_some() { match n { 0 => String::new(), 1 => "1 result".into(), 3000.. => "first 3,000".into(), _ => many(n).replace("items", "results") } } else { many(n) };
             let sw = self.g.measure(&sub, 13., 400);
-            let tw = self.g.measure(&t, 30., 600).min(tx - l.x - sw - 34.);
+            let tw = self.g.measure(&t, 30., 600).min(ex - l.x - sw - 34.);
             // clic pe titlu: scrii calea de mana
             let a = r(l.x - 8., 92., tw + 16., 40.);
             if c.hit(a, Act::F(F::Path)) { c.fill(a, 11., w(0.06)) }
@@ -451,7 +469,7 @@ impl Files {
             c.fill(r(l.x, TOP + 29., l.w, 1.), 0., w(0.08));
         }
         if self.ents.is_empty() && !self.wait && !self.seeking {
-            let (ch, t) = if !self.err.is_empty() { ('\u{E783}', self.err.clone()) } else if self.seek.is_some() { ('\u{E721}', "Nothing found with that name.".to_string()) } else { ('\u{E8B7}', "This folder is empty.".to_string()) };
+            let (ch, t) = if !self.err.is_empty() { ('\u{E783}', self.err.clone()) } else if self.seek.is_some() { ('\u{E721}', "Nothing found with that name.".to_string()) } else if self.bin() { ('\u{E74D}', "The Recycle Bin is empty.".into()) } else { ('\u{E8B7}', "This folder is empty.".to_string()) };
             let m = l.top + l.h * 0.4;
             c.icon(ch, r(l.x, m - 50., l.w, 44.), 34., w(0.4));
             c.text(&t, r(l.x, m + 4., l.w, 24.), 14., 450, FAINT, Al::C);
@@ -478,7 +496,7 @@ impl Files {
                 match pic {
                     Some(q) => {
                         c.cover(q, b, 14., 1.); c.line(b.inset(0.5), 13.5, 1., w(0.1));
-                        if load::is_video(&load::ext(&e.name)) {
+                        if load::is_video(&load::ext(&e.name)) && !self.bin() {
                             let o = r(b.x + b.w / 2. - 25., b.y + 61., 50., 50.);
                             let h = c.hit(o, Act::F(F::Open));
                             c.fill(o, 25., rgb(0x141622, if h { 0.8 } else { 0.56 })); c.line(o.inset(0.5), 24.5, 1., w(0.3));
@@ -489,8 +507,9 @@ impl Files {
                 }
                 if let Some(i) = i { rows.extend(i.rows.iter().cloned()) }
                 if let Some((f, a)) = e.disk { rows.extend([("Free", bytes(f)), ("Total", bytes(a))]) }
-                else if e.dir { if let Some(n) = self.counts.get(&e.path) { rows.push(("Contains", many(*n as usize))) } } else { rows.push(("Size", bytes(e.size))) }
-                if e.time > 0 { rows.push(("Modified", when(e.time))) }
+                else if e.dir && !self.bin() { if let Some(n) = self.counts.get(&e.path) { rows.push(("Contains", many(*n as usize))) } } else { rows.push(("Size", bytes(e.size))) }
+                if e.time > 0 { rows.push((if self.bin() { "Deleted" } else { "Modified" }, when(e.time))) }
+                if self.bin() { rows.push(("Was in", e.sub.clone())) }
                 (show(e).to_string(), load::kind(e))
             }
             None if n > 1 => {
@@ -511,7 +530,7 @@ impl Files {
                     if s > 0 { rows.push(("Size of files", bytes(s))) }
                     if let Some(k) = self.disks.iter().find(|k| d.starts_with(&k.root)) { rows.push(("Free on drive", bytes(k.free))) }
                 }
-                if let Some(q) = &self.seek { (format!("“{q}”"), format!("Search in {}", self.name_of(d))) } else { (self.name_of(d), if d.as_os_str().is_empty() { "Your drives".into() } else { "Open folder".into() }) }
+                if let Some(q) = &self.seek { (format!("“{q}”"), format!("Search in {}", self.name_of(d))) } else { (self.name_of(d), if d.as_os_str().is_empty() { "Your drives".into() } else if self.bin() { "Deleted files".into() } else { "Open folder".into() }) }
             }
         };
         let tw = b.w - 4.;
@@ -531,9 +550,10 @@ impl Files {
         if n > 0 {
             let y = p.y + p.h - 52.;
             let (a, q) = (r(b.x, y, b.w - 50., 38.), r(b.x + b.w - 42., y, 42., 38.));
-            let h = c.hit(a, Act::F(F::Open));
+            let (t, f) = if self.bin() { ("Restore", F::Restore) } else { ("Open", F::Open) };
+            let h = c.hit(a, Act::F(f));
             c.fill(a, 12., if h { rgb(0xa9d4ff, 1.) } else { ACC });
-            c.text("Open", r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C);
+            c.text(t, r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C);
             let h = c.hit(q, Act::F(F::More));
             c.fill(q, 12., w(if h { 0.17 } else { 0.1 })); c.line(q.inset(0.5), 11.5, 1., w(0.08));
             c.icon('\u{E712}', q, 14., WHITE);
@@ -551,6 +571,7 @@ impl Files {
     }
     fn bar_keys(&self) -> Vec<(char, F)> {
         if self.say.is_some() { return vec![] }
+        if self.bin() { return vec![('\u{E74D}', F::Trash)] }
         let (n, files) = (self.count(), self.ents.iter().zip(&self.sel).all(|x| !*x.1 || !x.0.dir));
         let mut v = vec![('\u{E8C8}', F::Copy), ('\u{E8C6}', F::Cut)];
         if n == 1 { v.push(('\u{E8AC}', F::Name)) }
@@ -558,11 +579,16 @@ impl Files {
         v.push(('\u{E74D}', F::Trash));
         v
     }
-    fn back_word(&self) -> bool { self.say.as_ref().is_some_and(|s| s.0.ends_with("Recycle Bin")) }
+    /// Butonul cu text din bara: (ce scrie, ce face, cat de lat e).
+    fn bar_word(&self) -> Option<(&'static str, F, f32)> {
+        let (t, f) = if self.say.is_some() { if !self.say_undo { return None } ("Undo", F::Undo) } else if self.bin() { ("Restore", F::Restore) } else { return None };
+        Some((t, f, self.g.measure(t, 13., 600) + 46.))
+    }
     fn bar_len(&self) -> f32 {
         let (a, b) = self.bar_words();
         let t = 20. + self.g.measure(&a, 13.5, 600).min(480.) + if b.is_empty() { 0. } else { self.g.measure(&b, 13., 400) + 9. };
-        if self.say.is_some() { t + if self.back_word() { 104. } else { 20. } } else { t + 22. + self.bar_keys().len() as f32 * 39. + 6. }
+        let p = self.bar_word().map_or(0., |p| p.2 + 12.);
+        if self.say.is_some() { t + if p > 0. { p + 8. } else { 20. } } else { t + p + 22. + self.bar_keys().len() as f32 * 39. + 6. }
     }
     pub fn bar_place(&self) { let p = self.bar_pos(); if self.act_on { self.act.at(p.0, p.1) } }
     /// Arata, ascunde sau reimprospateaza bara.
@@ -576,11 +602,31 @@ impl Files {
             self.wake();
         }
     }
+    /// Doar pentru probe: toata fereastra intr-un fisier, ca s-o pot vedea si fara ecran.
+    #[cfg(feature = "probe")]
+    pub fn photo(&self, path: &str) {
+        let (l, b) = (self.lay(), self.bar_pos());
+        self.gl.dump(&self.g, path, |c| {
+            self.v_chrome(c);
+            let go = |x: f32, y: f32| unsafe { c.dc.SetTransform(&windows_numerics::Matrix3x2::translation(x, y)) };
+            c.inside(r(l.x - 20., l.top, l.w + 40., l.h), || {
+                go(l.x, l.top - self.y);
+                for n in 0..self.lines.len() { let x = &self.lines[n]; if x.y + x.h > self.y && x.y < self.y + l.h { self.v_part(c, n) } }
+                go(0., 0.);
+            });
+            if self.act_on { go(b.0, b.1); self.v_act(c); go(0., 0.) }
+        });
+    }
     pub fn bar_draw(&mut self) {
+        let hits = RefCell::new(vec![]);
+        self.act.draw(&self.g, 0., 0., |c| *hits.borrow_mut() = self.v_act(c));
+        self.act_hits = hits.into_inner();
+    }
+    fn v_act(&self, c: &Ctx) -> Vec<(R, F)> {
         let b = self.bar_box();
         let ((t, u), keys) = (self.bar_words(), self.bar_keys());
-        let hits = RefCell::new(vec![]);
-        self.act.draw(&self.g, 0., 0., |c| {
+        let mut hits = vec![];
+        {
             c.shadow(b, 17., 26., 9., 0.55);
             c.fill(b, 17., rgb(0x3d3b52, 1.));
             c.grad(b.inset(0.5), 16.5, w(0.3), w(0.09), true);
@@ -589,13 +635,14 @@ impl Files {
             c.text(&t, r(x, b.y, tw + 2., b.h - 1.), 13.5, 600, WHITE, Al::L);
             x += tw;
             if !u.is_empty() { let w = self.g.measure(&u, 13., 400); c.text(&u, r(x + 9., b.y, w + 2., b.h - 1.), 13., 400, FAINT, Al::L); x += w + 9. }
-            if self.back_word() {
-                let a = r(x + 12., b.y + 8., 84., 32.);
-                c.fill(a, 11., w(if self.act_hot == Some(F::Undo) { 0.2 } else { 0.11 }));
-                c.text("Undo", r(a.x, a.y - 0.5, a.w, a.h), 13., 600, ACC, Al::C);
-                hits.borrow_mut().push((a, F::Undo));
+            if let Some((t, f, pw)) = self.bar_word() {
+                let a = r(x + 12., b.y + 8., pw, 32.);
+                c.fill(a, 11., w(if self.act_hot == Some(f) { 0.2 } else { 0.11 }));
+                c.text(t, r(a.x, a.y - 0.5, a.w, a.h), 13., 600, ACC, Al::C);
+                hits.push((a, f));
+                x += 12. + pw;
             }
-            if keys.is_empty() { return }
+            if keys.is_empty() { return hits }
             c.fill(r(x + 14., b.y + 14., 1., 20.), 0., w(0.16));
             x += 22.;
             for (ch, f) in &keys {
@@ -603,11 +650,11 @@ impl Files {
                 let h = self.act_hot == Some(*f);
                 if h { c.fill(a, 11., w(0.13)) }
                 c.icon(*ch, a, 15., if *f == F::Trash { rgb(0xffb0a6, 1.) } else { w(if h { 1. } else { 0.92 }) });
-                hits.borrow_mut().push((a, *f));
+                hits.push((a, *f));
                 x += 39.;
             }
-        });
-        self.act_hits = hits.into_inner();
+        }
+        hits
     }
 
     /// Ce tii sub mouse cand tragi: miniaturi ori iconite, cel mult trei, una peste alta.
@@ -647,7 +694,7 @@ impl Files {
     pub fn tip_text(&self) -> Option<(String, R)> {
         if self.press.is_some() || self.focus != Focus::List { return None }
         if let Some(f) = self.act_hot {
-            let t = match f { F::Copy => "Copy", F::Cut => "Cut", F::Name => "Rename", F::Share => "Share", F::Trash => "Delete", _ => return None };
+            let t = match f { F::Copy => "Copy", F::Cut => "Cut", F::Name => "Rename", F::Share => "Share", F::Trash => if self.bin() { "Delete forever" } else { "Delete" }, _ => return None };
             let (o, a) = (self.bar_pos(), self.act_hits.iter().find(|x| x.1 == f)?.0);
             return Some((t.into(), r(a.x + o.0, a.y + o.1 - 6., a.w, a.h)));
         }
@@ -655,7 +702,8 @@ impl Files {
             let t: String = match f {
                 F::Back => "Back".into(), F::Fwd => "Forward".into(), F::New => "New tab".into(), F::Grid => if self.cfg.same { "Icons in every folder" } else { "Icons" }.into(), F::List => if self.cfg.same { "List in every folder" } else { "List" }.into(), F::Sort => "Sort and view".into(), F::More => "More".into(),
                 F::Panel => if self.lay().panel.is_some() { "Hide details".into() } else if self.cfg.panel { "Widen the window to see details".into() } else { "Show details".into() },
-                F::Tab(i) => { let p = &self.tabs[i].at; if p.as_os_str().is_empty() { return None } p.to_string_lossy().into() }
+                F::Empty if self.gl.hits.iter().any(|x| x.1 == Act::F(f) && x.0.w < 50.) => "Empty Recycle Bin".into(),
+                F::Tab(i) => { let p = &self.tabs[i].at; if p.as_os_str().is_empty() || bin::is(p) { return None } p.to_string_lossy().into() }
                 F::Side(i) if self.places[i].pin => self.places[i].path.to_string_lossy().into(),
                 _ => return None,
             };
@@ -666,7 +714,7 @@ impl Files {
         let (c, l) = (self.cell(n, i), self.lay());
         let a = r(c.x + l.x, c.y + l.top - self.y, c.w, c.h);
         let (size, room) = match self.lines[n].kind { Kind::Card => (13.5, c.w - 81.), Kind::Cell => (13., c.w), _ => (13.5, self.name_w()) };
-        if self.seek.is_some() { return Some((e.path.to_string_lossy().into(), a)) }
+        if self.seek.is_some() || self.bin() { return Some((if self.bin() { &e.was } else { &e.path }.to_string_lossy().into(), a)) }
         (self.g.measure(&e.name, size, 600) > room).then(|| (e.name.clone(), a))
     }
     pub fn tip_show(&mut self) {

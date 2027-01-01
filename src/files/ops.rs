@@ -1,5 +1,5 @@
 //! Legatura cu restul Windows-ului: clipboard, tras cu mouse-ul si meniul de click dreapta.
-use super::work::Do;
+use super::{bin, work::Do};
 use crate::gfx::Pix;
 use crate::menu::{self, Row};
 use crate::sys;
@@ -35,8 +35,24 @@ pub fn new_dir(d: &Path) -> std::io::Result<PathBuf> {
 }
 
 // ---------- clipboard si tras cu mouse-ul ----------
+/// Cele din Cos, asa cum le stie Windows: cu numele lor adevarat, nu cu cel de pe disc. Asa ajung bine si in alte programe.
+unsafe fn binned(v: &[PathBuf]) -> Result<Vec<*const ITEMIDLIST>> {
+    let all: IEnumShellItems = shell_item(Path::new(bin::BIN))?.BindToHandler(None, &BHID_EnumItems)?;
+    let mut out = vec![];
+    while out.len() < v.len() {
+        let (mut one, mut n) = ([None], 0);
+        if all.Next(&mut one, Some(&mut n)).is_err() || n == 0 { break }
+        let Some(i) = one[0].take() else { break };
+        let Ok(s) = i.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+        let p = PathBuf::from(s.to_string().unwrap_or_default());
+        CoTaskMemFree(Some(s.0 as _));
+        if v.iter().any(|x| same(x, &p)) { if let Ok(id) = SHGetIDListFromObject(&i) { out.push(id as *const _) } }
+    }
+    if out.is_empty() { Err(E_FAIL.into()) } else { Ok(out) }
+}
 unsafe fn array(v: &[PathBuf]) -> Result<IShellItemArray> {
-    let ids: Vec<*const ITEMIDLIST> = v.iter().map(|p| { let u = sys::wide(&p.to_string_lossy()); ILCreateFromPathW(PCWSTR(u.as_ptr())) as *const _ }).filter(|p: &*const ITEMIDLIST| !p.is_null()).collect();
+    let old = if v.iter().any(|p| bin::inside(p)) { binned(v).ok() } else { None };
+    let ids: Vec<*const ITEMIDLIST> = if let Some(v) = old { v } else { v.iter().map(|p| { let u = sys::wide(&p.to_string_lossy()); ILCreateFromPathW(PCWSTR(u.as_ptr())) as *const _ }).filter(|p: &*const ITEMIDLIST| !p.is_null()).collect() };
     if ids.is_empty() { return Err(E_FAIL.into()) }
     let a = SHCreateShellItemArrayFromIDLists(&ids);
     for i in ids { ILFree(Some(i)) }
@@ -84,6 +100,9 @@ pub fn can_paste() -> bool { unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u
 
 /// Tras dintr-un folder in altul: pe acelasi disc se muta, pe altul se copiaza; Ctrl si Shift schimba asta.
 pub fn effect(from: &[PathBuf], to: &Path, k: MODIFIERKEYS_FLAGS, can: DROPEFFECT) -> DROPEFFECT {
+    // in Cos numai se muta, iar de acolo nimeni nu vrea sa ramana o copie
+    if bin::is(to) { return if can.0 & DROPEFFECT_MOVE.0 != 0 && !from.iter().any(|f| bin::holds(f)) { DROPEFFECT_MOVE } else { DROPEFFECT_NONE } }
+    if can.0 & DROPEFFECT_MOVE.0 != 0 && k.0 & MK_CONTROL.0 == 0 && from.iter().any(|f| bin::inside(f)) { return DROPEFFECT_MOVE }
     let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
     let in_it = from.iter().any(|f| to.starts_with(f));
     let e = if in_it { DROPEFFECT_NONE } else if k.0 & MK_CONTROL.0 != 0 { DROPEFFECT_COPY } else if k.0 & MK_SHIFT.0 != 0 { DROPEFFECT_MOVE }
@@ -113,7 +132,7 @@ impl Catch_Impl {
         let mut g = self.d.borrow_mut();
         let Some((d, a)) = g.as_mut() else { *e = DROPEFFECT_NONE; return };
         let Some(to) = to else { *e = DROPEFFECT_NONE; if let Some((_, o)) = a.other.take() { let _ = o.DragLeave(); } return };
-        if !a.v.is_empty() && !a.right && k.0 & 0x20 == 0 { *e = effect(&a.v, &to, k, *e); return }
+        if !a.v.is_empty() && (!a.right && k.0 & 0x20 == 0 || bin::is(&to)) { *e = effect(&a.v, &to, k, *e); return }
         // restul le stie Windows
         if a.other.as_ref().is_none_or(|o| o.0 != to) {
             if let Some((_, o)) = a.other.take() { let _ = o.DragLeave(); }
@@ -154,7 +173,7 @@ impl IDropTarget_Impl for Catch_Impl {
             if let Some((_, t)) = a.other { return t.Drop(d, k, *pt, e) }
             let Some(to) = to else { return Ok(()) };
             // mutarea o facem noi pana la capat; cui a tras ii spunem ca nu mai are nimic de sters
-            if *e == DROPEFFECT_MOVE { super::act(self.h, Do::Move(a.v, to)) } else if *e == DROPEFFECT_COPY { super::act(self.h, Do::Copy(a.v, to)); return Ok(()) }
+            if *e == DROPEFFECT_MOVE { super::act(self.h, if bin::is(&to) { Do::Trash(a.v) } else { Do::Move(a.v, to) }) } else if *e == DROPEFFECT_COPY { super::act(self.h, Do::Copy(a.v, to)); return Ok(()) }
             *e = DROPEFFECT_NONE;
             Ok(())
         }

@@ -370,6 +370,7 @@ fn mmss(ms: i64) -> String { format!("{}:{:02}", ms / 60000, ms / 1000 % 60) }
 impl App {
     unsafe fn begin(&mut self) {
         let _ = sys::me(&["--guard".into(), std::process::id().to_string()]).spawn();
+        sys::bin_ours(true);
         shell();
         self.watch_bar();
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -1499,7 +1500,7 @@ impl App {
         if self.city {
             let c = self.q.s.trim().to_string();
             if c.is_empty() { return }
-            self.city_msg = "Caut…";
+            self.city_msg = "Searching…";
             self.draw(K::Search);
             std::thread::spawn(move || post(Ui::Place(net::place(&c))));
             return;

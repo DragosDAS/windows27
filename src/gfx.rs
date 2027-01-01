@@ -369,6 +369,9 @@ impl Glass {
     /// Din coordonatele mesajului de mouse in cele de desen.
     pub fn pt(&self, l: isize) -> (f32, f32) { (((l as i16) as i32 - self.ox) as f32 / self.s, ((l >> 16) as i16) as f32 / self.s - self.pad) }
     pub fn draw(&mut self, g: &Gfx, f: impl FnOnce(&Ctx)) {
+        // proba fara ecran: fiecare fereastra, meniu sau intrebare ajunge intr-un fisier
+        #[cfg(feature = "probe")]
+        if let Ok(p) = std::env::var("ABUR_POZE") { self.hits = self.dump(g, &format!("{p}{:x}", self.hwnd.0 as usize), f); return }
         let go = || -> Result<Vec<(R, Act)>> {
             unsafe {
                 let it: ICompositionDrawingSurfaceInterop = self.surf.cast()?;
@@ -426,7 +429,7 @@ impl Glass {
     }
     /// Doar pentru probe: deseneaza intr-un fisier brut BGRA.
     #[cfg(feature = "probe")]
-    pub fn dump(&self, g: &Gfx, path: &str, f: impl FnOnce(&Ctx)) {
+    pub fn dump(&self, g: &Gfx, path: &str, f: impl FnOnce(&Ctx)) -> Vec<(R, Act)> {
         unsafe {
             let dc = g.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
             let (w, h) = (self.w as u32 * 2, self.h as u32 * 2);
@@ -434,7 +437,7 @@ impl Glass {
             let t = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &pr).unwrap();
             dc.SetTarget(&t); dc.SetDpi(192., 192.); dc.BeginDraw(); dc.Clear(None);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            self.paint(g, dc.clone(), f);
+            let hits = self.paint(g, dc.clone(), f);
             dc.EndDraw(None, None).unwrap();
             pr.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let c = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &pr).unwrap();
@@ -444,6 +447,7 @@ impl Glass {
             o.extend(w.to_le_bytes()); o.extend(h.to_le_bytes());
             for y in 0..h { o.extend_from_slice(std::slice::from_raw_parts(m.bits.add((y * m.pitch) as usize), w as usize * 4)) }
             let _ = std::fs::write(path, o);
+            hits
         }
     }
     pub fn at(&self, p: (f32, f32)) -> Option<(R, Act)> { self.hits.iter().rev().find(|(a, _)| a.has(p)).copied() }

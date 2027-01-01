@@ -3,7 +3,7 @@
 //! (`ask.rs`). Ce s-a facut se noteaza, ca sa putem da inapoi cu Ctrl+Z.
 use super::ask::{Face, Pick, Quiz, Reply};
 use super::ops::shell_item;
-use super::{load, load::Msg, post};
+use super::{bin, load, load::Msg, post};
 use crate::sys;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -23,12 +23,12 @@ use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Debug)]
-pub enum Do { Copy(Vec<PathBuf>, PathBuf), Move(Vec<PathBuf>, PathBuf), Trash(Vec<PathBuf>), Kill(Vec<PathBuf>), Name(PathBuf, String), Undo(Vec<Back>) }
+pub enum Do { Copy(Vec<PathBuf>, PathBuf), Move(Vec<PathBuf>, PathBuf), Trash(Vec<PathBuf>), Kill(Vec<PathBuf>), Name(PathBuf, String), Undo(Vec<Back>), /** din Cos la locul lor; `true`: intreaba intai */ Restore(Vec<PathBuf>, bool), /** goleste Cosul */ Empty }
 /// Un pas inapoi: il stergem, il punem la locul lui, sau refacem folderul golit.
 #[derive(Clone, Debug)]
 pub enum Back { Drop(PathBuf), Put(PathBuf, PathBuf, String), Dir(PathBuf) }
 #[derive(Default)]
-pub struct Out { pub made: Vec<PathBuf>, pub back: Vec<Back>, pub fail: Option<String>, pub undo: bool }
+pub struct Out { pub made: Vec<PathBuf>, pub back: Vec<Back>, pub fail: Option<String>, pub undo: bool, /** ce se spune la sfarsit, cu Undo langa */ pub say: Option<String> }
 
 /// Ce se vede din afara despre o operatie in curs, si ce ii cere omul.
 pub struct Live {
@@ -44,11 +44,12 @@ pub struct Live {
 impl Live {
     fn new(d: &Do) -> Live {
         let what = |v: &[PathBuf]| if let [p] = v { format!("“{}”", name(p)) } else { super::view::many(v.len()) };
-        let (verb, what) = match d { Do::Copy(v, _) => ("Copying", what(v)), Do::Move(v, _) => ("Moving", what(v)), Do::Trash(v) | Do::Kill(v) => ("Deleting", what(v)), Do::Name(p, _) => ("Renaming", what(std::slice::from_ref(p))), Do::Undo(v) => ("Undoing", if v.len() == 1 { "the last change".into() } else { format!("{} changes", v.len()) }) };
+        let (verb, what) = match d { Do::Copy(v, _) => ("Copying", what(v)), Do::Move(v, _) => ("Moving", what(v)), Do::Trash(v) | Do::Kill(v) => ("Deleting", what(v)), Do::Name(p, _) => ("Renaming", what(std::slice::from_ref(p))), Do::Undo(v) => ("Undoing", if v.len() == 1 { "the last change".into() } else { format!("{} changes", v.len()) }), Do::Restore(v, _) => ("Restoring", what(v)), Do::Empty => ("Emptying", "the Recycle Bin".into()) };
         Live { verb, what, born: Instant::now(), cur: 0.into(), all: 0.into(), done: 0.into(), items: 0.into(), part: 0.into(), turn: 0.into(), mute: false.into(), name: Mutex::new(String::new()), hold: false.into(), stop: false.into(), end: false.into(), asks: false.into() }
     }
 }
-pub fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.to_string_lossy().into(), |n| n.to_string_lossy().into()) }
+/// In Cos numele e altul; il spunem pe cel stiut de om.
+pub fn name(p: &Path) -> String { bin::was(p).as_deref().unwrap_or(p).file_name().map_or_else(|| p.to_string_lossy().into(), |n| n.to_string_lossy().into()) }
 fn same(a: &Path, b: &Path) -> bool { sys::same(&a.to_string_lossy(), &b.to_string_lossy()) }
 fn key(p: &Path) -> String { p.to_string_lossy().to_lowercase() }
 fn up(p: &Path) -> PathBuf { p.parent().unwrap_or(p).into() }
@@ -229,14 +230,20 @@ impl Run {
 
     fn go(&self, d: Do) -> Out {
         match d {
-            Do::Copy(v, to) => self.carry(v, to, false),
-            Do::Move(v, to) => self.carry(v, to, true),
+            Do::Copy(v, to) => self.carry(v.into_iter().map(|f| (f, to.clone())).collect(), "copied"),
+            Do::Move(v, to) => self.carry(v.into_iter().map(|f| (f, to.clone())).collect(), "moved"),
             Do::Trash(v) => self.trash(v),
-            Do::Kill(v) => if self.sure(&v, None) { self.kill(v) } else { Out::default() },
+            Do::Kill(v) => if self.sure(&v, (v.len() > 1 && v.iter().any(|p| bin::inside(p))).then_some(GONE)) { self.kill(v) } else { Out::default() },
+            Do::Restore(v, ask) => self.restore(v, ask),
+            Do::Empty => {
+                let v = bin::read();
+                if v.is_empty() || self.ask(Quiz::Empty { n: v.len(), size: v.iter().map(|e| e.size).sum() }).pick != Pick::Over { return Out::default() }
+                self.kill(v.into_iter().map(|e| e.path).collect())
+            }
             Do::Name(p, n) => {
                 let g = self.pass(&[Bit::Name(p, n)], QUIET | FOF_ALLOWUNDO.0, false);
                 let fail = g.bad.first().map(|b| format!("Couldn't rename it. {}", why(b))).or_else(|| g.err.filter(|h| g.made.is_empty() && !gave_up(*h)).map(plain));
-                Out { made: g.made, back: g.back, fail, undo: false }
+                Out { made: g.made, back: g.back, fail, ..Default::default() }
             }
             Do::Undo(v) => self.undo(v),
         }
@@ -285,21 +292,44 @@ impl Run {
         o
     }
     fn kill(&self, v: Vec<PathBuf>) -> Out {
-        let (mut left, mut f, mut o) = (v, QUIET | FOF_NOCONFIRMATION.0, Out::default());
+        let (all, mut f, mut o) = (v, QUIET | FOF_NOCONFIRMATION.0, Out::default());
+        let mut left = all.clone();
         while !left.is_empty() && !self.stopped() {
             let bits: Vec<Bit> = left.into_iter().map(Bit::Del).collect();
             let g = self.pass(&bits, f, false);
             if g.bad.is_empty() { if let Some(h) = g.err.filter(|h| !gave_up(*h)) { o.fail = Some(plain(h)) } }
             match self.again("deleted", &g.bad) { Some(a) => { if a { f |= ADMIN } left = g.bad.into_iter().map(|b| b.from).collect() } None => break }
         }
+        bin::tidy(all.iter());
         o
     }
-    fn carry(&self, v: Vec<PathBuf>, to: PathBuf, mv: bool) -> Out {
+    /// Din Cos, fiecare la locul lui. Folderul in care era se face la loc, daca intre timp a disparut.
+    fn restore(&self, v: Vec<PathBuf>, ask: bool) -> Out {
+        let v: Vec<(PathBuf, PathBuf)> = v.into_iter().filter_map(|p| { let d = up(&bin::was(&p)?); Some((p, d)) }).collect();
+        let Some((one, to)) = v.first().cloned() else { return Out::default() };
+        let place = v.iter().all(|x| same(&x.1, &to)).then(|| { let p = bin::place(&to); if p.chars().count() > 34 { to.file_name().map_or(p, |n| n.to_string_lossy().into()) } else { p } });
+        if ask && self.ask(Quiz::Back { face: (v.len() == 1).then(|| Face::of(&one)), n: v.len(), to: place.clone() }).pick != Pick::Over { return Out::default() }
+        let what = if v.len() == 1 { format!("“{}” is", name(&one)) } else { format!("{} are", super::view::many(v.len())) };
+        let all = v.len();
+        let made: Vec<PathBuf> = v.iter().map(|x| x.1.clone()).filter(|d| !d.exists() && std::fs::create_dir_all(d).is_ok()).collect();
+        let left = |v: &[PathBuf]| v.iter().filter(|p| p.symlink_metadata().is_ok()).count();
+        let from: Vec<PathBuf> = v.iter().map(|x| x.0.clone()).collect();
+        let mut o = self.carry(v, "restored");
+        // un folder facut degeaba nu ramane
+        for d in made { let _ = std::fs::remove_dir(d); }
+        // doar cand chiar au ajuns toate
+        if left(&from) == 0 && o.fail.is_none() && !o.back.is_empty() { o.say = Some(match place { Some(d) => format!("{what} back in {d}"), None if all > 1 => format!("{what} back where they were"), None => format!("{what} back") }) }
+        o
+    }
+    /// Fiecare cu folderul in care ajunge. `verb`: „copied”, „moved” sau „restored”.
+    fn carry(&self, v: Vec<(PathBuf, PathBuf)>, verb: &'static str) -> Out {
+        let mv = verb != "copied";
+        let Some(to) = v.first().map(|x| x.1.clone()) else { return Out::default() };
         let mut p = Plan { mv, ..Default::default() };
-        for f in &v { p.add(f, &to, &self.live); if self.stopped() { return Out::default() } }
+        for (f, d) in &v { p.add(f, d, &self.live); if self.stopped() { return Out::default() } }
         // ce se suprapune
         let n = p.clash.len();
-        let room = space(&to).is_none_or(|free| free > p.steps.iter().map(|s| &s.from).chain(p.clash.iter().map(|c| &c.0)).filter_map(|f| f.symlink_metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum::<u64>());
+        let room = verb == "restored" || space(&to).is_none_or(|free| free > p.steps.iter().map(|s| &s.from).chain(p.clash.iter().map(|c| &c.0)).filter_map(|f| f.symlink_metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum::<u64>());
         let (mut cap, mut sum) = (Cap::default(), 0u64);
         let mut every: Option<(Pick, bool)> = None;
         for (i, (from, at)) in std::mem::take(&mut p.clash).into_iter().enumerate() {
@@ -316,21 +346,26 @@ impl Run {
                 Pick::Stop => return Out::default(),
                 Pick::Skip => {}
                 Pick::Both => { let s = free(&up(&at), &name(&at), false, &p.taken); p.take(from, up(&at), Some(s)) }
-                Pick::Over => { sum += old.unwrap_or(0); p.steps.push(Step { from, to: up(&at), name: None, over: Some(at), bin }) }
+                Pick::Over => { sum += old.unwrap_or(0); p.steps.push(Step { name: bin::inside(&from).then(|| name(&at)), from, to: up(&at), over: Some(at), bin }) }
             }
         }
         let mut o = Out::default();
         let (mut steps, mut admin) = (std::mem::take(&mut p.steps), false);
         loop {
             let bad = self.round(&steps, mv, admin, &mut o);
-            match self.again(if mv { "moved" } else { "copied" }, &bad) {
-                Some(a) => { admin = a; steps = bad.into_iter().map(|b| { let old = steps.iter().find(|s| same(&s.from, &b.from)).cloned(); if mv { p.shells.extend(b.from.ancestors().skip(1).take_while(|a| v.iter().any(|t| a.starts_with(t))).map(PathBuf::from)) } old.unwrap_or(Step { to: b.to.unwrap_or_else(|| to.clone()), from: b.from, name: None, over: None, bin: false }) }).collect() }
+            match self.again(verb, &bad) {
+                Some(a) => { admin = a; steps = bad.into_iter().map(|b| { let old = steps.iter().find(|s| same(&s.from, &b.from)).cloned(); if mv { p.shells.extend(b.from.ancestors().skip(1).take_while(|a| v.iter().any(|t| a.starts_with(&t.0))).map(PathBuf::from)) } old.unwrap_or(Step { to: b.to.unwrap_or_else(|| to.clone()), from: b.from, name: None, over: None, bin: false }) }).collect() }
                 None => break,
             }
         }
         // folderele unite raman goale in urma; cele in care ai sarit ceva raman
         if mv && !self.stopped() { for d in &p.shells { if std::fs::remove_dir(d).is_ok() { o.back.push(Back::Dir(d.clone())) } } }
         o.made.extend(p.tops);
+        if v.iter().any(|x| bin::inside(&x.0)) {
+            // inapoi inseamna din nou in Cos, nu sub numele pe care il avea acolo
+            o.back = o.back.into_iter().filter_map(|b| match b { Back::Put(new, d, _) if bin::holds(&d) => Some(Back::Drop(new)), Back::Dir(d) if bin::holds(&d) => None, b => Some(b) }).collect();
+            bin::tidy(v.iter().map(|x| &x.0));
+        }
         o
     }
     /// O incercare: intai fisierele vechi merg in Cos, apoi vin cele noi. Ce n-a mai ajuns la loc se pune inapoi.
@@ -384,10 +419,9 @@ impl Run {
         }).collect();
         let g = self.pass(&bits, QUIET | FOF_NOCONFIRMATION.0, false);
         let fail = g.bad.first().map(|b| format!("Couldn't undo “{}”. {}", name(&b.from), why(b))).or_else(|| g.err.filter(|h| !gave_up(*h)).map(plain));
-        // perechea $I a unui fisier scos din Cos ramane uneori in urma; fara fisierul ei, e un rand gol in Cos
-        for b in &v { if let Back::Put(from, ..) = b { if let Some(x) = name(from).strip_prefix("$R") { if !from.exists() { let _ = std::fs::remove_file(up(from).join(format!("$I{x}"))); } } } }
+        bin::tidy(v.iter().filter_map(|b| if let Back::Put(from, ..) = b { Some(from) } else { None }));
         // ce s-a intors la locul lui ramane ales
-        Out { made: made.into_iter().filter(|p| p.exists()).collect(), back: vec![], fail, undo: true }
+        Out { made: made.into_iter().filter(|p| p.exists()).collect(), back: vec![], fail, undo: true, say: None }
     }
 }
 pub fn start(own: HWND, d: Do) {
@@ -420,7 +454,7 @@ impl Plan {
         if f.parent().is_some_and(|q| same(q, to)) { if !self.mv { let s = free(to, &n, true, &self.taken); self.take(f.into(), to.into(), Some(s)) } return }
         // doua fisiere cu acelasi nume, aduse din foldere diferite
         if self.taken.contains(&key(&at)) { let s = free(to, &n, false, &self.taken); return self.take(f.into(), to.into(), Some(s)) }
-        let Ok(old) = at.symlink_metadata() else { return self.take(f.into(), to.into(), None) };
+        let Ok(old) = at.symlink_metadata() else { return self.take(f.into(), to.into(), bin::inside(f).then_some(n)) };
         if old.is_dir() && f.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             if let Ok(d) = std::fs::read_dir(f) {
                 for c in d.flatten() { self.add(&c.path(), &at, live) }
@@ -428,13 +462,14 @@ impl Plan {
                 self.tops.push(at);
                 return;
             }
-            return self.take(f.into(), to.into(), None);
+            return self.take(f.into(), to.into(), bin::inside(f).then_some(n));
         }
         self.taken.insert(key(&at));
         self.clash.push((f.into(), at))
     }
 }
 fn disk_of(p: &Path) -> String { p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).unwrap_or_default() }
+const GONE: &str = "They'll be gone from the Recycle Bin.";
 const BIG: &str = "It's too big for the Recycle Bin.";
 /// Cat incape in Cosul fiecarui disc. Ce nu incape, Windows sterge de tot fara sa spuna, asa ca aflam noi dinainte.
 #[derive(Default)]
@@ -504,6 +539,7 @@ fn why(b: &Bad) -> String {
         0x8027_0032 | 0x8027_0033 | 0x8027_000E | 0x8007_0070 => "There isn't enough space on the drive.".into(),
         0x8027_000D | 0x8007_00DF => "It's too big for this drive.".into(),
         0x8027_001D | 0x8027_001E | 0x8007_00CE | 0x8007_006F => "The path would be too long.".into(),
+        0x8007_0002 | 0x8007_0003 if b.from.symlink_metadata().is_ok() => "The folder it should go to isn't there.".into(),
         0x8027_0023 | 0x8007_0002 | 0x8007_0003 => "It isn't there anymore.".into(),
         0x8027_0024 => "The folder isn't there anymore.".into(),
         0x8027_000F | 0x8027_0015 | 0x8007_0013 => "The drive is write-protected.".into(),
