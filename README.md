@@ -66,6 +66,16 @@ memory, apps with a window first, finds one as you type, marks the ones that sto
 mode, its file location or its properties. The Startup page turns off programs that start with Windows (the ones from
 the Store stay in Windows Settings). It runs on its own, so it still works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
 
+Click a tile at the top to open its page:
+
+- **CPU**: every core with its own graph, speed and threads, then cache, socket, motherboard and BIOS.
+- **GPU** and **VRAM**: memory, each engine (3D, video, copy), clocks, temperature, fan and driver. NVIDIA cards also show watts, CUDA cores and the PCI Express link.
+- **RAM**: every stick in its slot, with size, speed, voltage, maker and part number, empty slots too, and what the memory holds right now.
+- **Disk**: every disk by itself, with its drives and free space, active time, read and write speed, response time and temperature where the disk reports it.
+- **Network**: every adapter, with what it receives and sends.
+
+CPU temperature is missing on purpose: Windows gives it only to drivers, and Abur installs none.
+
 ### The top panel
 
 <img src="docs/panel.jpg" alt="The Music and PC tabs of the top panel" width="100%">

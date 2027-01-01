@@ -1,5 +1,7 @@
 //! Fereastra de sarcini: ce programe merg acum, cat procesor si cata memorie iau, si cum le opresti.
 //! Are procesul ei, ca fereastra de fisiere: merge si cand dock-ul s-a blocat.
+mod pages;
+mod parts;
 #[cfg(feature = "probe")]
 use crate::app::tick;
 use crate::app::Act;
@@ -9,17 +11,18 @@ use crate::gfx::*;
 use crate::menu::{self, gap, row};
 use crate::stats::Stats;
 use crate::sys;
-use std::cell::RefCell;
+use parts::{Live, Look, Meter};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicIsize, Ordering::*};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering::*};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::*;
@@ -53,57 +56,18 @@ const PARTS: [&str; 3] = ["Apps", "Background processes", "Windows processes"];
 
 // ---------- ce merge acum ----------
 #[derive(Clone)]
-struct Proc { pid: u32, born: i64, busy: i64, mem: u64, moved: i64, cpu: f32, io: f32, /// nimic cand Windows nu ne lasa sa aflam
+struct Proc { pid: u32, born: i64, busy: i64, mem: u64, /// cu tot cu ce imparte cu altii
+    all: u64, moved: i64, cpu: f32, io: f32, /// nimic cand Windows nu ne lasa sa aflam
     gpu: Option<f32>, hung: bool, image: String, path: String }
 /// Procesele aceluiasi program, la un loc.
 struct Group { key: String, name: String, path: String, cpu: f32, gpu: Option<f32>, io: f32, mem: u64, hung: bool, /// 0 are fereastra, 1 merge in fundal, 2 e al Windows
     part: usize, ps: Vec<Proc> }
 #[derive(Default)]
-struct Snap { gs: Vec<Group>, n: usize, st: Stats, fl: Flow }
-enum Msg { Now(Snap), Boot(Vec<Boot>), Pics(Vec<(String, Option<Pix>)>) }
+struct Snap { gs: Vec<Group>, n: usize, st: Stats, live: Live }
+enum Msg { Now(Snap), More(Live), Boot(Vec<Boot>), Pics(Vec<(String, Option<Pix>)>) }
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" { fn NtQuerySystemInformation(class: i32, out: *mut core::ffi::c_void, n: u32, need: *mut u32) -> i32; }
-#[link(name = "kernel32", kind = "raw-dylib")]
-extern "system" { fn DeviceIoControl(h: HANDLE, code: u32, i: *const core::ffi::c_void, n: u32, o: *mut core::ffi::c_void, m: u32, got: *mut u32, late: *mut core::ffi::c_void) -> BOOL; }
-#[link(name = "iphlpapi", kind = "raw-dylib")]
-extern "system" { fn GetIfTable2(t: *mut *mut u8) -> u32; fn FreeMibTable(t: *const u8); }
-/// Cat lucreaza discul si cat trece prin retea.
-#[derive(Default, Clone)]
-struct Flow { busy: f32, disk: f32, down: f32, up: f32, hdisk: Vec<f32>, hnet: Vec<f32>, disks: Vec<(isize, [i64; 3])>, net: (u64, u64), at: Option<std::time::Instant>, tried: bool }
-impl Flow {
-    fn sample(&mut self) {
-        unsafe {
-            if !std::mem::replace(&mut self.tried, true) {
-                // fara drept de citire: cerem doar contoarele, si asta are voie oricine
-                for i in 0..8 { let p = sys::wide(&format!("\\\\.\\PhysicalDrive{i}")); if let Ok(h) = CreateFileW(PCWSTR(p.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None) { self.disks.push((h.0 as isize, [0; 3])) } }
-            }
-            let dt = self.at.replace(std::time::Instant::now()).map_or(0., |t| t.elapsed().as_secs_f32());
-            let per = |a: f32| if dt > 0. { a / dt } else { 0. };
-            (self.busy, self.disk) = (0., 0.);
-            for (h, was) in &mut self.disks {
-                // DISK_PERFORMANCE: 0 citit, 8 scris, 32 timp liber, 56 ora
-                let (mut b, mut n) = ([0i64; 11], 0);
-                if !DeviceIoControl(HANDLE(*h as _), 0x70020, std::ptr::null(), 0, b.as_mut_ptr() as _, 88, &mut n, std::ptr::null_mut()).as_bool() { continue }
-                let now = [b[0] + b[1], b[4], b[7]];
-                if was[2] != 0 && now[2] > was[2] { self.busy = self.busy.max((1. - (now[1] - was[1]) as f32 / (now[2] - was[2]) as f32).clamp(0., 1.)); self.disk += per((now[0] - was[0]).max(0) as f32) }
-                *was = now;
-            }
-            let (mut t, mut net) = (std::ptr::null_mut(), (0, 0));
-            if GetIfTable2(&mut t) == 0 {
-                for i in 0..(t as *const u32).read() as usize {
-                    // MIB_IF_ROW2, cate 1352 de octeti: 1152 ce fel e (placa adevarata), 1156 daca merge, 1208 primit, 1280 trimis
-                    let p = t.add(8 + i * 1352);
-                    if *p.add(1152) & 1 != 0 && (p.add(1156) as *const u32).read() == 1 { net.0 += (p.add(1208) as *const u64).read(); net.1 += (p.add(1280) as *const u64).read() }
-                }
-                FreeMibTable(t);
-            }
-            (self.down, self.up) = if self.net.0 == 0 { (0., 0.) } else { (per(net.0.saturating_sub(self.net.0) as f32), per(net.1.saturating_sub(self.net.1) as f32)) };
-            self.net = net;
-        }
-        for (h, v) in [(&mut self.hdisk, self.busy), (&mut self.hnet, self.down + self.up)] { if h.len() >= 45 { h.remove(0); } h.push(v) }
-    }
-}
 /// Toate procesele dintr-o singura intrebare, fara sa le deschidem pe rand.
 fn read(buf: &mut Vec<u64>) -> Vec<Proc> {
     let mut out = vec![];
@@ -121,7 +85,7 @@ fn read(buf: &mut Vec<u64>) -> Vec<Proc> {
             let at = |o: usize| (p.add(o) as *const i64).read_unaligned();
             let (pid, len, name) = (at(80) as u32, (at(56) & 0xFFFF) as usize / 2, at(64) as *const u16);
             if pid != 0 && !name.is_null() {
-                out.push(Proc { pid, born: at(32), busy: at(40) + at(48), mem: at(8) as u64, moved: at(232) + at(240), cpu: 0., io: 0., gpu: None, hung: false, image: String::from_utf16_lossy(std::slice::from_raw_parts(name, len)), path: String::new() })
+                out.push(Proc { pid, born: at(32), busy: at(40) + at(48), mem: at(8) as u64, all: at(144) as u64, moved: at(232) + at(240), cpu: 0., io: 0., gpu: None, hung: false, image: String::from_utf16_lossy(std::slice::from_raw_parts(name, len)), path: String::new() })
             }
             let next = (p as *const u32).read_unaligned() as usize;
             if next == 0 { return out }
@@ -203,27 +167,44 @@ impl Watch {
 }
 static BOX: Mutex<Vec<Msg>> = Mutex::new(vec![]);
 static WND: AtomicIsize = AtomicIsize::new(0);
+/// pagina deschisa; firul care numara citeste in plus doar ce arata ea
+static PAGE: AtomicU8 = AtomicU8::new(0);
 fn wnd() -> HWND { HWND(WND.load(SeqCst) as _) }
 fn post(m: Msg) { BOX.lock().unwrap().push(m); unsafe { let _ = PostMessageW(Some(wnd()), A_BOX, WPARAM(0), LPARAM(0)); } }
 /// Un fir numara o data pe secunda, sau imediat cand e chemat. Cat fereastra e minimizata, sta.
 fn watch() -> Sender<()> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let (mut w, mut st, mut fl, mut first) = (Watch::default(), Stats::default(), Flow::default(), true);
+        let (mut w, mut st, mut m, mut first) = (Watch::default(), Stats::default(), Meter::default(), true);
+        let look = || match PAGE.load(SeqCst) { _ if unsafe { IsIconic(wnd()).as_bool() } => Look::Else, pages::CPU => Look::Cpu, pages::GPU => Look::Gpu, pages::DISK => Look::Disk, _ => Look::Else };
         loop {
+            let at = Instant::now();
             if !unsafe { IsIconic(wnd()).as_bool() } {
                 st.sample(false);
-                fl.sample();
+                m.sample(&st);
+                m.more(&st, look());
                 #[cfg(feature = "probe")]
                 let t = std::time::Instant::now();
                 let (gs, n) = w.look(&st);
                 #[cfg(feature = "probe")]
                 crate::log(&format!("{} numarat in {:?}", tick(), t.elapsed()));
-                post(Msg::Now(Snap { gs, n, st: st.copy(), fl: fl.clone() }));
-            }
+                post(Msg::Now(Snap { gs, n, st: st.copy(), live: m.now.clone() }));
+            } else { m.more(&st, Look::Else) }
             // procentele au nevoie de doua numaratori; prima pereche vine repede
-            let t = if std::mem::take(&mut first) { 300 } else { 1000 };
-            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_millis(t)) { return }
+            let mut next = at + Duration::from_millis(if std::mem::take(&mut first) { 300 } else { 1000 });
+            loop {
+                match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(_) => break,
+                    Ok(_) => while rx.try_recv().is_ok() {},
+                }
+                // chemat prea devreme: pagina noua isi primeste datele pe loc, dar procentele au nevoie de un pic de timp
+                let soon = at + Duration::from_millis(400);
+                if Instant::now() >= soon { break }
+                m.more(&st, look());
+                post(Msg::More(m.now.clone()));
+                next = soon;
+            }
         }
     });
     tx
@@ -270,7 +251,10 @@ struct Tasks {
     /// ceva s-a schimbat; se deseneaza o singura data, cand nu mai e niciun mesaj de citit
     stale: bool,
     /// 0 programele, 1 ce porneste cu Windows; cat e deschis un meniu, desenam pe loc
-    page: u8, boot: Vec<Boot>, rows: Vec<usize>, modal: bool, hot: Option<usize>,
+    page: u8, /// cat de inalta e pagina, si cat a aparut din ea
+    tall: Cell<f32>, /// cat s-au inaltat graficele ca sa umple fereastra
+    grown: Cell<f32>, turn: f32, /// ce soseste mai tarziu (viteza procesorului) apare lin
+    late: f32, boot: Vec<Boot>, rows: Vec<usize>, modal: bool, hot: Option<usize>,
     #[cfg(feature = "probe")]
     seen: u32,
 }
@@ -317,7 +301,7 @@ fn run() -> Result<()> {
         APP.set(Some(Box::new(Tasks {
             g, h, gl, shade, snap: Snap::default(), me: std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase(),
             pics: HashMap::new(), asked: HashSet::new(), want: painter((20. * s).round() as i32), again: watch(),
-            lines: vec![], open: HashSet::new(), sel: None, by: 2, down: true, ed: Field::default(), y: 0., to: 0., live: false, then: std::time::Instant::now(), grab: None, say: String::new(), at: (-1., -1.), inside: false, stale: true, page: 0, boot: vec![], rows: vec![], modal: false, hot: None,
+            lines: vec![], open: HashSet::new(), sel: None, by: 2, down: true, ed: Field::default(), y: 0., to: 0., live: false, then: std::time::Instant::now(), grab: None, say: String::new(), at: (-1., -1.), inside: false, stale: true, page: 0, tall: Cell::new(0.), grown: Cell::new(0.), turn: 1., late: 0., boot: vec![], rows: vec![], modal: false, hot: None,
             #[cfg(feature = "probe")]
             seen: 0,
         })));
@@ -502,9 +486,11 @@ impl Tasks {
     fn msg(&mut self, m: Msg) {
         match m {
             Msg::Pics(v) => { for (k, p) in v { if let Some(p) = p { self.pics.insert(k, p); } } self.tidy() }
+            Msg::More(l) => { self.snap.live = l; self.came() }
             Msg::Boot(v) => { self.boot = v; self.sort() }
             Msg::Now(s) => {
                 self.snap = s;
+                self.came();
                 self.sort();
                 #[cfg(feature = "probe")]
                 { self.seen += 1; if self.seen == 6 && std::env::var_os("ABUR_POZA").is_some() { self.photo() } }
@@ -548,8 +534,12 @@ impl Tasks {
                 A::Row(n) => if let Some(k) = self.pick_of(n) { self.sel = Some(k) },
                 A::Fold(n) => if let Some(k) = self.pick_of(n) { self.sel = Some(k.clone()); if k.1.is_none() { if !self.open.remove(&k.0) { self.open.insert(k.0); } self.sort() } },
                 A::Sort(b) => { if self.by == b { self.down = !self.down } else { self.by = b; self.down = b != 0 } self.to = 0.; self.y = 0.; self.sort() }
-                A::Page(p) => if self.page != p {
-                    (self.page, self.to, self.y) = (p, 0., 0.);
+                // a doua apasare pe acelasi cartonas te duce inapoi
+                A::Page(p) => if p >= pages::CPU && self.page == p { return self.act(A::Page(0)) } else if self.page != p {
+                    (self.page, self.to, self.y, self.turn) = (p, 0., 0., if p >= pages::CPU { 0. } else { 1. });
+                    self.tall.set(0.); self.grown.set(0.);
+                    PAGE.store(p, SeqCst);
+                    if p >= pages::CPU { let _ = self.again.send(()); if !self.live { self.live = true; self.then = Instant::now() } }
                     // numele programelor se citesc de pe disc, deci nu aici
                     if p == 1 { std::thread::spawn(|| post(Msg::Boot(boot::list()))); }
                 },
@@ -582,11 +572,17 @@ impl Tasks {
         self.tell(if v.is_empty() { "That one is this window or Abur's guard, so it stays.".into() } else if bad > 0 { format!("Windows did not let Abur end {name}.") } else { format!("Ended {name}.") });
         let _ = self.again.send(());
     }
-    fn sought(&mut self) { self.to = 0.; self.y = 0.; self.sort(); self.draw() }
+    fn came(&mut self) { if self.snap.live.speed <= 0. { self.late = 0. } else if self.late < 1. && !self.live { self.live = true; self.then = Instant::now() } }
+    fn sought(&mut self) { if self.page >= pages::CPU { self.act(A::Page(0)) } self.to = 0.; self.y = 0.; self.sort(); self.draw() }
     fn key(&mut self, v: VIRTUAL_KEY) -> bool {
         let (c, s, text) = (held(VK_CONTROL), held(VK_SHIFT), !self.ed.s.is_empty());
         let go = |l, w| if c { w } else { l };
-        if v == VK_TAB && c { self.act(A::Page(1 - self.page)); return true }
+        if v == VK_TAB && c { self.act(A::Page((self.page == 0) as u8)); return true }
+        if self.page >= pages::CPU && !text {
+            let h = self.list().h;
+            let d = match v { VK_UP => -60., VK_DOWN => 60., VK_PRIOR => -h, VK_NEXT => h, VK_HOME => -1e6, VK_END => 1e6, VK_ESCAPE => { self.act(A::Page(0)); return true } VK_LEFT | VK_RIGHT | VK_RETURN | VK_DELETE => return true, _ => 0. };
+            if d != 0. { self.to = (self.to + d).clamp(0., self.most()); self.wake(); return true }
+        }
         if self.page == 1 && !text && matches!(v, VK_HOME | VK_END | VK_LEFT | VK_RIGHT | VK_DELETE) || self.page == 1 && matches!(v, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_RETURN) { return true }
         match v {
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => self.step(match v { VK_UP => -1, VK_DOWN => 1, VK_PRIOR => -((self.list().h / RH) as i32), _ => (self.list().h / RH) as i32 }),
@@ -619,9 +615,9 @@ impl Tasks {
     }
 
     // ---------- derulare ----------
-    fn list(&self) -> R { r(14., 194., self.gl.w - 28., self.gl.h - 194. - 60.) }
+    fn list(&self) -> R { if self.page >= pages::CPU { return r(14., 160., self.gl.w - 28., self.gl.h - 160. - 56.) } r(14., 194., self.gl.w - 28., self.gl.h - 194. - 60.) }
     fn count(&self) -> usize { if self.page == 1 { self.rows.len() } else { self.lines.len() } }
-    fn most(&self) -> f32 { (self.count() as f32 * RH - self.list().h).max(0.) }
+    fn most(&self) -> f32 { if self.page >= pages::CPU { return (self.tall.get() - self.list().h).max(0.) } (self.count() as f32 * RH - self.list().h).max(0.) }
     /// (cat se poate derula, manerul barei)
     fn thumb(&self) -> (f32, R) {
         let (l, m) = (self.list(), self.most());
@@ -632,7 +628,9 @@ impl Tasks {
     fn frame(&mut self) {
         let dt = self.then.elapsed().as_secs_f32().min(0.05);
         self.then = std::time::Instant::now();
-        if (self.to - self.y).abs() < 0.4 { self.y = self.to; self.live = false; self.tidy() } else { self.y += (self.to - self.y) * (1. - (-dt / 0.055).exp()) }
+        self.turn = (self.turn + dt / 0.2).min(1.);
+        if self.snap.live.speed > 0. { self.late = (self.late + dt / 0.25).min(1.) }
+        if (self.to - self.y).abs() < 0.4 { self.y = self.to; self.live = self.turn < 1. || self.late < 1. && self.snap.live.speed > 0.; if !self.live { self.tidy() } } else { self.y += (self.to - self.y) * (1. - (-dt / 0.055).exp()) }
         self.draw();
         if !self.live { self.hover() }
         self.flush();
@@ -650,7 +648,7 @@ impl Tasks {
         // cerem iconite doar pentru ce se vede, plus cateva randuri mai jos
         let n = (self.y / RH) as usize;
         let k = (self.list().h / RH) as usize + 8;
-        let v: Vec<&String> = if self.page == 1 { self.rows.iter().skip(n).take(k).map(|i| &self.boot[*i].path).collect() } else { self.lines.iter().skip(n).take(k).filter_map(|l| self.snap.gs.get(l.0)).map(|g| &g.path).collect() };
+        let v: Vec<&String> = if self.page >= pages::CPU { vec![] } else if self.page == 1 { self.rows.iter().skip(n).take(k).map(|i| &self.boot[*i].path).collect() } else { self.lines.iter().skip(n).take(k).filter_map(|l| self.snap.gs.get(l.0)).map(|g| &g.path).collect() };
         let v: Vec<String> = v.into_iter().filter(|p| !p.is_empty()).cloned().collect();
         let v: Vec<String> = v.into_iter().filter(|p| self.asked.insert(p.clone())).collect();
         if !v.is_empty() { let _ = self.want.send(v); }
@@ -673,7 +671,7 @@ impl Tasks {
     }
     fn find(&self) -> R { r(164., 13., (self.gl.w - 164. - 324.).min(300.), 34.) }
     fn view(&self, c: &Ctx) {
-        let (w, h) = (self.gl.w, self.gl.h);
+        let w = self.gl.w;
         let act = |a| Act::T(a);
         c.text("Task Manager", r(26., 13., 130., 34.), 15., 650, WHITE, Al::L);
         // cautarea: orice scrii ajunge aici
@@ -697,6 +695,11 @@ impl Tasks {
             c.icon(ch, b, 10., WHITE);
         }
         self.v_sums(c);
+        if self.page >= pages::CPU { self.v_page(c) } else { self.v_rows(c) }
+        self.v_foot(c)
+    }
+    fn v_rows(&self, c: &Ctx) {
+        let act = |a| Act::T(a);
         // capul de tabel
         let l = self.list();
         let xs = |i: usize| l.x + l.w - 112. - 100. * i as f32;
@@ -716,6 +719,9 @@ impl Tasks {
             let n0 = (self.y / RH) as usize;
             for n in n0..self.count().min(n0 + (l.h / RH) as usize + 2) { let a = r(l.x, l.y + n as f32 * RH - self.y, l.w - 12., RH - 2.); if self.page == 1 { self.v_boot(c, n, a) } else { self.v_line(c, n, a, &xs, sel == Some(n)) } }
         });
+    }
+    fn v_foot(&self, c: &Ctx) {
+        let (act, l, w, h) = (|a| Act::T(a), self.list(), self.gl.w, self.gl.h);
         if self.most() > 0. {
             let h = c.hit(r(l.x + l.w - 11., l.y, 14., l.h), act(A::Roll)) || self.grab.is_some();
             c.fill(self.thumb().1, 2.5, rgb(0xffffff, if h { 0.5 } else { 0.25 }));
@@ -724,15 +730,15 @@ impl Tasks {
         let y = h - 46.;
         let can = self.can();
         let s = self.verb();
-        if self.page == 1 {} else if can { c.pill(r(w - 134., y, 116., 32.), s, act(A::End), true) } else { c.fill(r(w - 134., y, 116., 32.), 16., rgb(0xffffff, 0.05)); c.text(s, r(w - 134., y, 116., 31.), 12.5, 600, rgb(0xffffff, 0.38), Al::C) }
-        let x = if self.page == 1 { w - 184. } else { w - 308. };
+        if self.page > 0 {} else if can { c.pill(r(w - 134., y, 116., 32.), s, act(A::End), true) } else { c.fill(r(w - 134., y, 116., 32.), 16., rgb(0xffffff, 0.05)); c.text(s, r(w - 134., y, 116., 31.), 12.5, 600, rgb(0xffffff, 0.38), Al::C) }
+        let x = if self.page > 0 { w - 184. } else { w - 308. };
         c.pill(r(x, y, 166., 32.), "Windows Task Manager", act(A::Old), false);
         c.pill(r(x - 124., y, 116., 32.), "Run new task", act(A::New), false);
-        let s = if !self.say.is_empty() { self.say.clone() } else if self.page == 1 { format!("{} of {} start with Windows", self.boot.iter().filter(|b| b.on).count(), self.boot.len()) } else if self.sel.is_some() && !can { "Windows needs this one, so it stays.".into() } else { format!("{} programs, {} processes", self.snap.gs.len(), self.snap.n) };
+        let s = if !self.say.is_empty() { self.say.clone() } else if self.page == 1 { format!("{} of {} start with Windows", self.boot.iter().filter(|b| b.on).count(), self.boot.len()) } else if self.page == 0 && self.sel.is_some() && !can { "Windows needs this one, so it stays.".into() } else { format!("{} programs, {} processes", self.snap.gs.len(), self.snap.n) };
         c.text(&s, r(26., y, x - 124. - 36., 31.), 12.5, 500, FAINT, Al::L);
     }
     fn v_sums(&self, c: &Ctx) {
-        let (s, f) = (&self.snap.st, &self.snap.fl);
+        let (s, f) = (&self.snap.st, &self.snap.live);
         let w = (self.gl.w - 28. - 50.) / 6.;
         // reteaua nu are un "plin": o masuram fata de cel mai mult cat a trecut de curand
         let top = f.hnet.iter().fold(131072f32, |a, b| a.max(*b));
@@ -747,7 +753,11 @@ impl Tasks {
         ];
         for (i, (n, v, sub, h, f)) in t.iter().enumerate() {
             let b = r(14. + i as f32 * (w + 10.), 58., w, 92.);
-            c.fill(b, 15., rgb(0xffffff, 0.07));
+            // fiecare se deschide cu toate amanuntele lui
+            let p = [pages::CPU, pages::GPU, pages::RAM, pages::GPU, pages::DISK, pages::NET][i];
+            let hot = c.hit(b, Act::T(A::Page(p)));
+            c.fill(b, 15., rgb(0xffffff, if self.page == p { 0.17 } else if hot { 0.12 } else { 0.07 }));
+            if self.page == p { c.line(b.inset(0.75), 14.25, 1.5, Col { a: 0.75, ..ACC }) }
             c.text(n, r(b.x + 12., b.y + 8., 60., 18.), 12., 600, SOFT, Al::L);
             c.text(sub, r(b.x + w - 82., b.y + 8., 70., 18.), 12., 500, SOFT, Al::R);
             c.text(v, r(b.x + 12., b.y + 27., w - 16., 28.), 18., 600, WHITE, Al::L);
@@ -830,17 +840,12 @@ mod tests {
         assert_eq!((part("svchost.exe"), part("csrss.exe")), (Some(2), Some(2)));
         for g in gs.iter().filter(|g| g.part == 0) { println!("app {}", g.name) }
     }
-    #[test] fn measures_disk_net_and_gpu() {
-        let (mut f, mut st, mut w) = (Flow::default(), Stats::default(), Watch::default());
-        st.sample(false); f.sample(); w.look(&st);
-        assert!(f.net.0 > 0 && f.disks.iter().any(|d| d.1[2] > 0));
+    #[test] fn measures_gpu_per_program() {
+        let (mut st, mut w) = (Stats::default(), Watch::default());
+        st.sample(false); w.look(&st);
         std::thread::sleep(Duration::from_millis(300));
-        st.sample(false); f.sample();
-        let t = std::time::Instant::now();
+        st.sample(false);
         let (gs, _) = w.look(&st);
-        println!("disk {:.3} {}, net {} {}, look {:?}", f.busy, rate(f.disk), rate(f.down), rate(f.up), t.elapsed());
-        for g in gs.iter().filter(|g| g.gpu.unwrap_or(0.) > 0.001) { println!("gpu {:.1}% {}", g.gpu.unwrap() * 100., g.name) }
-        assert!((0. ..=1.).contains(&f.busy) && f.down < 2e9);
         if st.has_gpu() { assert!(gs.iter().flat_map(|g| &g.ps).any(|p| p.pid == std::process::id() && p.gpu.is_some())) }
     }
     #[test] fn efficiency_mode_goes_on_and_off() {

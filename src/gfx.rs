@@ -57,6 +57,7 @@ pub struct Gfx {
     dxgi: IDXGIDevice3,
     dw: IDWriteFactory,
     fmt: RefCell<HashMap<(u32, u32, Al, u8), IDWriteTextFormat>>,
+    line: RefCell<Option<ID2D1StrokeStyle>>,
     _q: DispatcherQueueController,
 }
 
@@ -84,7 +85,7 @@ impl Gfx {
             let dev = comp.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2d)?;
             let _ = SetProcessAffinityMask(GetCurrentProcess(), mine);
             let dw = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Gfx { comp, dev, d2d, dxgi, dw, fmt: Default::default(), _q: q })
+            Ok(Gfx { comp, dev, d2d, dxgi, dw, fmt: Default::default(), line: Default::default(), _q: q })
         }
     }
     /// Arunca memoria de lucru; se reface singura la urmatorul desen.
@@ -138,6 +139,7 @@ pub struct Ctx<'a> {
     pub dc: ID2D1DeviceContext,
     pub hover: Option<Act>,
     pub hits: RefCell<Vec<(R, Act)>>,
+    tint: RefCell<Vec<(u32, ID2D1LinearGradientBrush)>>,
 }
 impl Ctx<'_> {
     fn brush(&self, c: Col) -> ID2D1SolidColorBrush { unsafe { self.dc.CreateSolidColorBrush(&c, None).unwrap() } }
@@ -228,6 +230,56 @@ impl Ctx<'_> {
         let Some(b) = self.bitmap(p) else { return };
         let a = r(a.x + a.w * (1. - q) / 2., a.y + a.h * (1. - q) / 2., a.w * q, a.h * q);
         unsafe { self.dc.DrawBitmap(&b, Some(&a.d2d()), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+    }
+    /// Grafic care curge spre stanga: ce e acum sta in dreapta. `keep`: cate valori incap; `top`: cat inseamna plin.
+    pub fn graph(&self, v: &[f32], keep: usize, a: R, top: f32, c: Col) {
+        self.fill(a, 6., rgb(0xffffff, 0.035));
+        for i in 1..4 { self.fill(r(a.x, (a.y + a.h * i as f32 / 4.).round(), a.w, 1.), 0., rgb(0xffffff, 0.04)) }
+        let Some(p) = self.path(v, keep, a, top, true) else { return };
+        unsafe {
+            // aceeasi pensula pentru toate graficele de o culoare: fiecare degrade nou ar fi o imagine in plus
+            let mut m = self.tint.borrow_mut();
+            let k = (c.r * 255.) as u32;
+            if !m.iter().any(|x| x.0 == k) {
+                let st = [D2D1_GRADIENT_STOP { position: 0., color: Col { a: 0.42, ..c } }, D2D1_GRADIENT_STOP { position: 1., color: Col { a: 0.05, ..c } }];
+                let rt: ID2D1RenderTarget = self.dc.cast().unwrap();
+                let Ok(b) = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).and_then(|s| rt.CreateLinearGradientBrush(&Default::default(), None, &s)) else { return };
+                m.push((k, b));
+            }
+            if let Some((_, b)) = m.iter().find(|x| x.0 == k) {
+                b.SetStartPoint(Vector2 { X: a.x, Y: a.y });
+                b.SetEndPoint(Vector2 { X: a.x, Y: a.y + a.h });
+                self.dc.FillGeometry(&p, b, None)
+            }
+        }
+        self.trace(v, keep, a, top, c);
+    }
+    /// Doar linia, ca sa incapa doua in acelasi loc.
+    pub fn trace(&self, v: &[f32], keep: usize, a: R, top: f32, c: Col) {
+        let Some(p) = self.path(v, keep, a, top, false) else { return };
+        unsafe {
+            // colturi rotunjite: un varf ascutit ar iesi din chenar
+            let mut m = self.g.line.borrow_mut();
+            let s = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+            if m.is_none() { *m = self.dc.GetFactory().and_then(|f| f.CreateStrokeStyle(&s, None)).ok() }
+            self.dc.DrawGeometry(&p, &self.brush(c), 1.5, m.as_ref())
+        }
+    }
+    fn path(&self, v: &[f32], keep: usize, a: R, top: f32, full: bool) -> Option<ID2D1PathGeometry> {
+        let v = &v[v.len().saturating_sub(keep)..];
+        if v.len() < 2 { return None }
+        let pt = |i: usize| Vector2 { X: a.x + a.w * (keep - v.len() + i) as f32 / (keep - 1) as f32, Y: a.y + 1. + (a.h - 2.) * (1. - (v[i] / top).clamp(0., 1.)) };
+        unsafe {
+            let p = self.dc.GetFactory().ok()?.CreatePathGeometry().ok()?;
+            let s = p.Open().ok()?;
+            let foot = |i: usize| Vector2 { X: pt(i).X, Y: a.y + a.h };
+            s.BeginFigure(if full { foot(0) } else { pt(0) }, if full { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+            for i in !full as usize..v.len() { s.AddLine(pt(i)) }
+            if full { s.AddLine(foot(v.len() - 1)) }
+            s.EndFigure(if full { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            s.Close().ok()?;
+            Some(p)
+        }
     }
     pub fn spark(&self, v: &[f32], a: R, c: Col) {
         let b = self.brush(c);
@@ -416,7 +468,7 @@ impl Glass {
         self.cap = 0.; self.w = 0.; self.h = 0.;
     }
     fn paint(&self, g: &Gfx, dc: ID2D1DeviceContext, f: impl FnOnce(&Ctx)) -> Vec<(R, Act)> {
-                let c = Ctx { g, dc, hover: self.hover, hits: Default::default() };
+                let c = Ctx { g, dc, hover: self.hover, hits: Default::default(), tint: Default::default() };
                 let all = r(0., 0., self.w, self.h);
                 // voal inchis pentru lizibilitate, apoi lumina de sus si muchia sticlei
                 let veil = (self.veil * [1., 0.6, 1.5][GLASS.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]).min(0.92);
@@ -519,7 +571,7 @@ impl Tile {
                 dc.SetTransform(&Matrix3x2::translation(off.x as f32 / self.s + dx, off.y as f32 / self.s + dy));
                 dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 dc.Clear(None);
-                f(&Ctx { g, dc, hover: None, hits: Default::default() });
+                f(&Ctx { g, dc, hover: None, hits: Default::default(), tint: Default::default() });
                 it.EndDraw()
             }
         };

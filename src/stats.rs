@@ -6,11 +6,22 @@ use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::ProcessStatus::*;
+use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 
 /// Placa video, citita direct din nucleul Windows, ca in Task Manager. Nu incarcam driverul.
-struct Gpu { h: u32, luid: LUID, segs: u32, nodes: u32, run: Vec<i64>, at: u64 }
+struct Gpu { h: u32, luid: LUID, segs: u32, nodes: u32, run: Vec<i64>, at: u64, /// cat a lucrat fiecare parte
+    each: Vec<f32> }
+/// Ce scrie pe placa si in driver.
+#[derive(Default, Debug)]
+pub struct Card { pub name: String, pub bios: String, pub driver: String, pub date: String, pub bus: u32, /// folderul driverului
+    pub dir: String, /// numele partilor, in aceeasi ordine ca `Stats::engines`
+    pub parts: Vec<String> }
+#[derive(Default, Clone, Debug)]
+pub struct CardNow { /// in MHz
+    pub core: u32, pub mem: u32, pub fan: u32, /// la suta din cat are voie
+    pub power: f32 }
 impl Gpu {
     unsafe fn ask(luid: LUID, t: D3DKMT_QUERYSTATISTICS_TYPE, id: u32) -> Option<D3DKMT_QUERYSTATISTICS> {
         let mut q = D3DKMT_QUERYSTATISTICS { Type: t, AdapterLuid: luid, ..Default::default() };
@@ -18,12 +29,15 @@ impl Gpu {
         let p: *mut D3DKMT_QUERYSTATISTICS = &mut q;
         D3DKMTQueryStatistics(p).is_ok().then(|| std::ptr::read_volatile(p))
     }
-    unsafe fn mem(luid: LUID, segs: u32) -> (f32, f32) {
+    unsafe fn mem(luid: LUID, segs: u32) -> (f32, f32) { Self::space(luid, segs, false) }
+    /// `shared`: cat imprumuta din memoria PC-ului.
+    unsafe fn space(luid: LUID, segs: u32, shared: bool) -> (f32, f32) {
         let (mut used, mut all) = (0, 0);
         for i in 0..segs {
             if let Some(q) = Self::ask(luid, D3DKMT_QUERYSTATISTICS_SEGMENT, i) {
                 let s = q.QueryResult.SegmentInformation;
-                if s.Aperture == 0 { used += s.BytesResident; all += s.CommitLimit }
+                // unele zone nu au limita, deci nu spun nimic
+                if (s.Aperture != 0) == shared && s.CommitLimit < 1 << 46 { used += s.BytesResident; all += s.CommitLimit }
             }
         }
         (used as f32 / G, all as f32 / G)
@@ -35,7 +49,7 @@ impl Gpu {
             if D3DKMTEnumAdapters2(&mut e).is_err() { return None }
             a[..e.NumAdapters as usize].iter().filter_map(|a| {
                 let i = Self::ask(a.AdapterLuid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.QueryResult.AdapterInformation;
-                Some((Self::mem(a.AdapterLuid, i.NbSegments).1, Gpu { h: a.hAdapter, luid: a.AdapterLuid, segs: i.NbSegments, nodes: i.NodeCount, run: vec![], at: 0 }))
+                Some((Self::mem(a.AdapterLuid, i.NbSegments).1, Gpu { h: a.hAdapter, luid: a.AdapterLuid, segs: i.NbSegments, nodes: i.NodeCount, run: vec![], at: 0, each: vec![] }))
             }).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|x| x.0 > 0.4).map(|x| x.1)
         }
     }
@@ -48,17 +62,43 @@ impl Gpu {
             if D3DKMTQueryStatistics(p).is_ok() { std::ptr::read_volatile(p).QueryResult.ProcessNodeInformation.RunningTime } else { 0 }
         }).collect()
     }
+    unsafe fn info<T>(&self, t: KMTQUERYADAPTERINFOTYPE, mut p: T) -> Option<T> {
+        let mut q = D3DKMT_QUERYADAPTERINFO { hAdapter: self.h, Type: t, pPrivateDriverData: &mut p as *mut _ as _, PrivateDriverDataSize: size_of::<T>() as u32 };
+        D3DKMTQueryAdapterInfo(&mut q).is_ok().then_some(p)
+    }
+    fn card(&self) -> Card {
+        let s = |w: &[u16]| String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]).trim().to_string();
+        unsafe {
+            let i = self.info(KMTQAITYPE_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERREGISTRYINFO { AdapterString: [0; 260], BiosString: [0; 260], DacType: [0; 260], ChipType: [0; 260] });
+            let (name, bios) = i.map_or_else(Default::default, |i| (s(&i.AdapterString), s(&i.BiosString)));
+            let parts = (0..self.nodes).map(|n| {
+                let Some(m) = self.info(KMTQAITYPE_NODEMETADATA, D3DKMT_NODEMETADATA { NodeOrdinalAndAdapterIndex: n, ..Default::default() }) else { return String::new() };
+                let (k, f) = (m.NodeData.EngineType, m.NodeData.FriendlyName);
+                let f = s(&f);
+                if !f.is_empty() { return f }
+                match k { DXGK_ENGINE_TYPE_3D => "3D", DXGK_ENGINE_TYPE_COPY => "Copy", DXGK_ENGINE_TYPE_VIDEO_DECODE => "Video decode", DXGK_ENGINE_TYPE_VIDEO_ENCODE => "Video encode", DXGK_ENGINE_TYPE_VIDEO_PROCESSING => "Video processing", _ => "Other" }.into()
+            }).collect();
+            let (driver, date, dir) = driver(&name);
+            Card { name, bios, driver, date, dir, bus: self.info(KMTQAITYPE_ADAPTERADDRESS, D3DKMT_ADAPTERADDRESS::default()).map_or(u32::MAX, |a| a.BusNumber), parts }
+        }
+    }
+    fn now(&self) -> CardNow {
+        unsafe {
+            let p = self.info(KMTQAITYPE_ADAPTERPERFDATA, D3DKMT_ADAPTER_PERFDATA::default()).unwrap_or_default();
+            let n = self.info(KMTQAITYPE_NODEPERFDATA, D3DKMT_NODE_PERFDATA::default()).unwrap_or_default();
+            CardNow { core: (n.Frequency / 1_000_000) as u32, mem: (p.MemoryFrequency / 1_000_000) as u32, fan: p.FanRPM, power: p.Power as f32 / 1000. }
+        }
+    }
     /// (ocupare, temperatura, memorie)
     fn read(&mut self) -> (f32, u32, (f32, f32)) {
         unsafe {
             let now = crate::app::tick();
             let run: Vec<i64> = (0..self.nodes).map(|i| Self::ask(self.luid, D3DKMT_QUERYSTATISTICS_NODE, i).map_or(0, |q| q.QueryResult.NodeInformation.GlobalInformation.RunningTime)).collect();
             let dt = (now - self.at).max(1) as f32 * 10_000.;
-            let busy = run.iter().zip(&self.run).map(|(a, b)| (a - b) as f32 / dt).fold(0., f32::max).clamp(0., 1.);
+            self.each = run.iter().enumerate().map(|(i, a)| self.run.get(i).map_or(0., |b| ((a - b) as f32 / dt).clamp(0., 1.))).collect();
+            let busy = self.each.iter().copied().fold(0., f32::max);
             self.run = run; self.at = now;
-            let mut p = D3DKMT_ADAPTER_PERFDATA::default();
-            let mut q = D3DKMT_QUERYADAPTERINFO { hAdapter: self.h, Type: KMTQAITYPE_ADAPTERPERFDATA, pPrivateDriverData: &mut p as *mut _ as _, PrivateDriverDataSize: size_of_val(&p) as u32 };
-            let _ = D3DKMTQueryAdapterInfo(&mut q);
+            let p = self.info(KMTQAITYPE_ADAPTERPERFDATA, D3DKMT_ADAPTER_PERFDATA::default()).unwrap_or_default();
             (busy, p.Temperature / 10, Self::mem(self.luid, self.segs))
         }
     }
@@ -84,6 +124,11 @@ impl Stats {
         }
     }
     pub fn has_gpu(&self) -> bool { self.nv.is_some() }
+    pub fn engines(&self) -> &[f32] { self.nv.as_ref().map_or(&[], |n| &n.each) }
+    /// Cat imprumuta placa video din memoria PC-ului, si cat are voie.
+    pub fn shared(&self) -> (f32, f32) { self.nv.as_ref().map_or((0., 0.), |n| unsafe { Gpu::space(n.luid, n.segs, true) }) }
+    pub fn card(&self) -> Option<Card> { self.nv.as_ref().map(|n| n.card()) }
+    pub fn card_now(&self) -> CardNow { self.nv.as_ref().map(|n| n.now()).unwrap_or_default() }
     pub fn sample(&mut self, top: bool) {
         if !self.tried { self.tried = true; self.nv = Gpu::best() }
         unsafe {
@@ -107,6 +152,32 @@ impl Stats {
         }
         if top { self.top = busiest() }
     }
+}
+/// "3-22-2024" sau "03/22/2024", scris pe intelesul tuturor.
+pub fn day(s: &str) -> String {
+    let p: Vec<usize> = s.split(['-', '/']).filter_map(|x| x.parse().ok()).collect();
+    let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    if let [a, b, c] = p[..] { if let Some(m) = m.get(a.wrapping_sub(1)) { return format!("{b} {m} {c}") } }
+    s.into()
+}
+/// (versiunea driverului, de cand e, folderul lui), din registru.
+fn driver(name: &str) -> (String, String, String) {
+    for i in 0..32 {
+        let k = sys::wide(&format!("SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{i:04}"));
+        let get = |v: PCWSTR| {
+            let (mut b, mut n) = ([0u16; 1024], 2048);
+            unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), v, RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).is_ok().then(|| PCWSTR(b.as_ptr()).to_string().unwrap_or_default()) }
+        };
+        if get(w!("DriverDesc")).as_deref() != Some(name) { continue }
+        let v = get(w!("DriverVersion")).unwrap_or_default();
+        // NVIDIA isi scrie numarul in ultimele cinci cifre: 32.0.15.6094 e 560.94
+        let d: String = v.chars().filter(|c| c.is_ascii_digit()).collect();
+        let v = if name.contains("NVIDIA") && d.len() > 5 { let d = &d[d.len() - 5..]; format!("{}.{}", &d[..3], &d[3..]) } else { v };
+        let date = get(w!("DriverDate")).unwrap_or_default();
+        let dir = get(w!("UserModeDriverName")).and_then(|p| p.rsplit_once('\\').map(|p| p.0.to_string())).unwrap_or_default();
+        return (v, day(&date), dir);
+    }
+    Default::default()
 }
 fn busiest() -> Vec<(String, f32)> {
     let mut ids = [0u32; 2048];
