@@ -824,7 +824,8 @@ impl App {
             Act::F(_) | Act::T(_) => {}
             Act::News(n) => self.news_act(n),
             Act::Shut(i) => self.switch_shut(i),
-            Act::Find => self.search_open(false),
+            // a doua apasare o inchide, ca la panourile din dock; cea pentru oras se schimba in cautare
+            Act::Find => if self.search.shown.get() && !self.city && self.pop == self.here() { self.search_close() } else { self.search_open(false) },
             Act::City => self.search_open(true),
             Act::Clock => self.fly_open(K::Cal),
             // 0 = inapoi la luna de azi
