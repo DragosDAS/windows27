@@ -1,6 +1,7 @@
 //! Locuri care nu sunt pe discurile tale: servere din retea si folderele tinute de Dropbox, OneDrive si altii.
 use super::load::Ent;
 use crate::sys;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
@@ -76,6 +77,36 @@ fn clouds_in(list: &str, ids: &str) -> Vec<(PathBuf, String)> {
     }
     v.sort_by_key(|x| x.1.to_lowercase());
     v
+}
+/// Ce e doar in cloud pe discul Google Drive. El nu pune marcajul Windows pe fisiere, dar are un semn pentru
+/// iconitele din Explorer: il intrebam pe acela. `go`: mai intereseaza pe cineva?
+pub fn online(v: &[(PathBuf, u32)], go: impl Fn() -> bool) -> HashSet<PathBuf> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::IShellIconOverlayIdentifier;
+    let mut out = HashSet::new();
+    unsafe {
+        let (list, mut k, mut id) = (w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers"), HKEY::default(), [0u16; 64]);
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, list, None, KEY_READ, &mut k).is_err() { return out }
+        for i in 0.. {
+            let (mut n, mut l, mut z) = ([0u16; 256], 256, size_of_val(&id) as u32);
+            if RegEnumKeyExW(k, i, Some(PWSTR(n.as_mut_ptr())), &mut l, None, None, None, None).is_err() { break }
+            // numele incepe cu spatii, ca sa fie primul in lista Windows
+            if String::from_utf16_lossy(&n[..l as usize]).trim() == "GoogleDriveCloudOverlayIconHandler" { let _ = RegGetValueW(k, PCWSTR(n.as_ptr()), None, RRF_RT_REG_SZ, None, Some(id.as_mut_ptr() as _), Some(&mut z)); break }
+        }
+        let _ = RegCloseKey(k);
+        let Ok(c) = CLSIDFromString(PCWSTR(id.as_ptr())) else { return out };
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        if let Ok(o) = CoCreateInstance::<_, IShellIconOverlayIdentifier>(&c, None, CLSCTX_INPROC_SERVER) {
+            for (p, a) in v {
+                if !go() { break }
+                let u = sys::wide(&p.to_string_lossy());
+                // „nu” e tot un raspuns bun (S_FALSE), deci ne uitam la codul intreg
+                if (Interface::vtable(&o).IsMemberOf)(o.as_raw(), PCWSTR(u.as_ptr()), *a).0 == 0 { out.insert(p.clone()); }
+            }
+        }
+        if com { CoUninitialize() }
+    }
+    out
 }
 
 #[cfg(test)]

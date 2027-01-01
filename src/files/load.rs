@@ -1,7 +1,7 @@
 //! Tot ce dureaza: citit foldere, iconite, miniaturi, cautare. Ruleaza pe fire separate, ca fereastra sa nu astepte niciodata.
 use super::{ask, places, post, work};
 use crate::{apps, gfx::Pix, sys};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::*};
@@ -36,7 +36,7 @@ pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), Go(PathBuf),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), Go(PathBuf), Online(u32, HashSet<PathBuf>),
     Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
@@ -106,8 +106,11 @@ pub fn list(d: PathBuf, quick: u64) -> (u32, Option<std::result::Result<Vec<Ent>
     let (tx, rx) = std::sync::mpsc::sync_channel(0);
     bg(move || {
         let v = read(&d);
+        let all: Vec<(PathBuf, u32)> = if !d.as_os_str().is_empty() && cloud(&d) { v.iter().flatten().map(|e| (e.path.clone(), e.attr)).collect() } else { vec![] };
         // nu mai asteapta nimeni: trimitem prin posta
         if let Err(std::sync::mpsc::SendError(v)) = tx.send(v) { if GEN.load(SeqCst) == my { post(Msg::List(my, v)) } }
+        // Google Drive raspunde pe rand: lista nu asteapta dupa el
+        if !all.is_empty() { let s = places::online(&all, || GEN.load(SeqCst) == my); if GEN.load(SeqCst) == my { post(Msg::Online(my, s)) } }
     });
     (my, rx.recv_timeout(std::time::Duration::from_millis(quick)).ok())
 }

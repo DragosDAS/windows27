@@ -114,7 +114,7 @@ pub struct Files {
     /// ce s-a schimbat si se redeseneaza o singura data, inainte de urmatorul cadru
     stale: HashSet<usize>, rects: Vec<R>,
     tabs: Vec<Tab>, tab: usize, gen: u32, wait: bool, err: String, watch: Option<load::Watch>,
-    places: Vec<Place>, disks: Vec<Disk>, clouds: Vec<(PathBuf, String)>, sy: f32, known: Vec<(PathBuf, &'static str)>,
+    places: Vec<Place>, disks: Vec<Disk>, clouds: Vec<(PathBuf, String)>, /** doar in cloud, dupa Google Drive */ online: HashSet<PathBuf>, sy: f32, known: Vec<(PathBuf, &'static str)>,
     ents: Vec<Ent>, sel: Vec<bool>, cur: Option<usize>, anc: usize, hot: Option<usize>, aim: Option<(PathBuf, Option<usize>)>, lines: Vec<Line>, tall: f32, wide: bool, lw: f32,
     y: f32, to: f32, live: bool, then: std::time::Instant, want: Vec<PathBuf>, show_want: bool,
     look: Look, seek: Option<String>, seek_id: u32, seeking: bool,
@@ -198,7 +198,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         let mut f = Box::new(Files {
             g, h, gl, shade, cfg, stage, flow, over, view, tiles: HashMap::new(), roll: None, roll_hot: false, act, act_on: false, melt_k: 0., act_hits: vec![], act_hot: None, tip: None, pen: None, band,
             stale: HashSet::new(), rects: vec![],
-            tabs: vec![Tab::default()], tab: 0, gen: 0, wait: false, err: String::new(), watch: None, places: vec![], disks: vec![], clouds: vec![], sy: 0., known,
+            tabs: vec![Tab::default()], tab: 0, gen: 0, wait: false, err: String::new(), watch: None, places: vec![], disks: vec![], clouds: vec![], online: HashSet::new(), sy: 0., known,
             ents: vec![], sel: vec![], cur: None, anc: 0, hot: None, aim: None, lines: vec![], tall: 0., wide: false, lw: 0., y: 0., to: 0., live: false, then: std::time::Instant::now(), want: vec![], show_want: false,
             look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
@@ -591,6 +591,7 @@ impl Files {
             Msg::Info(p, i) => if p == self.info_ask { self.info = Some((p, i)); self.chrome_panel() },
             Msg::Disks(v, c) => { self.disks = v; self.clouds = c; self.fill_places(); if self.pc() { self.refresh() } self.chrome(None) }
             Msg::Go(p) => self.open_dir(p),
+            Msg::Online(id, s) => if id == self.gen && s != self.online { self.online = s; self.repaint(); self.chrome_panel() },
             Msg::Job(l) => self.task(l),
             Msg::Ask(q, tx) => self.quiz(q, tx),
             Msg::Done(o) => {

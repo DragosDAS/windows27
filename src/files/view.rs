@@ -194,6 +194,7 @@ impl Files {
         });
     }
     fn icon_of(&self, e: &Ent, dip: f32) -> Option<&Pix> { self.icons.get(&(load::icon_key(e), (dip * self.gl.s) as u32))?.as_ref() }
+    fn away(&self, e: &Ent) -> bool { e.away() || self.online.contains(&e.path) }
     fn naming(&self, e: &Ent) -> bool { matches!(&self.focus, Focus::Name(p) if *p == e.path) }
     /// Ce e decupat sau ascuns se vede mai sters.
     fn strength(&self, e: &Ent) -> f32 { if self.cut.contains(&e.path) { 0.42 } else if e.attr & 2 != 0 { 0.6 } else { 1. } }
@@ -238,7 +239,7 @@ impl Files {
     }
     /// Randul mic de sub nume; cu un nor in fata daca e doar in cloud.
     fn v_away(&self, c: &Ctx, e: &Ent, t: &str, a: R, size: f32) {
-        let d = if e.away() { c.icon('\u{E753}', r(a.x, a.y + 0.5, 15., a.h), 12., FAINT); 20. } else { 0. };
+        let d = if self.away(e) { c.icon('\u{E753}', r(a.x, a.y + 0.5, 15., a.h), 12., FAINT); 20. } else { 0. };
         c.text(t, r(a.x + d, a.y, a.w - d, a.h), size, 400, FAINT, Al::L);
     }
     /// Miniatura cu tot ce sta pe ea: semnul de redare si durata.
@@ -271,7 +272,7 @@ impl Files {
         for (x, tw, _, by) in self.cols() {
             let a = r(b.x + x, b.y, tw, b.h - 1.);
             match by {
-                0 => if !self.naming(e) { let a = if e.away() { c.icon('\u{E753}', r(a.x + a.w - 16., a.y, 16., a.h), 12.5, FAINT); r(a.x, a.y, a.w - 24., a.h) } else { a }; c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
+                0 => if !self.naming(e) { let a = if self.away(e) { c.icon('\u{E753}', r(a.x + a.w - 16., a.y, 16., a.h), 12.5, FAINT); r(a.x, a.y, a.w - 24., a.h) } else { a }; c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
                 1 => c.text(&when(e.time), a, 12.5, 400, FAINT, Al::L),
                 2 => c.text(&if self.seek.is_some() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
                 _ => if !e.dir { c.text(&bytes(e.size), a, 12.5, 400, FAINT, Al::R) },
@@ -496,7 +497,7 @@ impl Files {
                 if let Some((f, a)) = e.disk { rows.extend([("Free", bytes(f)), ("Total", bytes(a))]) }
                 else if e.dir { if let Some(n) = self.counts.get(&e.path) { rows.push(("Contains", many(*n as usize))) } } else { rows.push(("Size", bytes(e.size))) }
                 if e.time > 0 { rows.push(("Modified", when(e.time))) }
-                if e.away() { rows.push(("Kept", "Only in the cloud".into())) }
+                if self.away(e) { rows.push(("Kept", "Only in the cloud".into())) }
                 (show(e).to_string(), load::kind(e))
             }
             None if n > 1 => {
