@@ -14,7 +14,7 @@ use windows::Win32::UI::HiDpi::*;
 pub static RTSSHooksCompatibility: u32 = 0;
 
 pub fn log(s: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(sys::here().join("abur.log")) { let _ = writeln!(f, "{s}"); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var_os("ABUR_JURNAL").map_or_else(|| sys::here().join("abur.log"), Into::into)) { let _ = writeln!(f, "{s}"); }
 }
 /// Numai in varianta de probe: date inventate, pentru capturi de ecran.
 pub fn demo() -> bool { cfg!(feature = "probe") && std::env::var_os("ABUR_DEMO").is_some() }
@@ -46,6 +46,7 @@ fn main() {
     if a.len() == 4 && a[1] == "--guard" {
         unsafe {
             if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, a[2].parse().unwrap_or(0)) { sys::trim(); WaitForSingleObject(p, INFINITE); }
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         sys::restore();
         return;
@@ -53,7 +54,7 @@ fn main() {
     mem("intrare");
     unsafe {
         let _ = CreateMutexW(None, true, w!("Abur.unic"));
-        if GetLastError() == ERROR_ALREADY_EXISTS { return }
+        if GetLastError() == ERROR_ALREADY_EXISTS && !demo() { return }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         mem("dpi");
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

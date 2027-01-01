@@ -18,10 +18,15 @@ impl App {
             self.lift_end();
             if !IsIconic(h).as_bool() { return sys::activate(h) }
             let Some((to, full)) = sys::landing(h) else { return sys::activate(h) };
-            let from = HOME.lock().unwrap().iter().find(|x| x.0 == h.0 as isize).map(|x| x.1);
-            let from = from.unwrap_or(RECT { left: (to.left + to.right) / 2 - 20, top: to.bottom - 40, right: (to.left + to.right) / 2 + 20, bottom: to.bottom });
+            let from = home(h).unwrap_or(RECT { left: (to.left + to.right) / 2 - 20, top: to.bottom - 40, right: (to.left + to.right) / 2 + 20, bottom: to.bottom });
+            // Minimizata, fereastra noastra de fisiere are in Windows doar o imagine de 160x28. Creste singura.
+            if sys::class_of(h) == "AburFisiere" {
+                let mut ok = 0;
+                SendMessageTimeoutW(h, crate::files::A_RISE, WPARAM(mid(from).x as i16 as u16 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 250, Some(&mut ok));
+                return sys::activate(h);
+            }
             let all = RECT { left: to.left.min(from.left), top: to.top.min(from.top), right: to.right.max(from.right), bottom: to.bottom.max(from.bottom) };
-            let _ = SetWindowPos(self.air, Some(self.dock.hwnd), all.left, all.top, all.right - all.left, all.bottom - all.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.air, Some(self.bays[self.bay_at(mid(to))].dock.hwnd), all.left, all.top, all.right - all.left, all.bottom - all.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let px = |a: RECT| r((a.left - all.left) as f32, (a.top - all.top) as f32, (a.right - a.left) as f32, (a.bottom - a.top) as f32);
             match Flight::new(self.air, h, px(from), px(to), full, GROW) {
                 Ok(p) => { self.lift = Some(Lift { h, _pic: p }); timer(self.ctl, T::Lift, KEEP) }

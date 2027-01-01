@@ -75,7 +75,7 @@ enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Ico
 const KS: [K; 18] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal];
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out }
 
 struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
 thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
@@ -84,17 +84,22 @@ fn push(k: K, h: HWND, m: u32, w: usize, l: isize) {
     if first { unsafe { let _ = PostMessageW(Some(HWND(CTL.load(SeqCst) as _)), WM_NULL, WPARAM(0), LPARAM(0)); } }
 }
 
-/// Unde e iconita fiecarei ferestre, pe ecran.
-static HOME: Mutex<Vec<(isize, RECT)>> = Mutex::new(vec![]);
+/// Unde e iconita fiecarei ferestre: (fereastra, monitorul, locul pe ecran).
+static HOME: Mutex<Vec<(isize, isize, RECT)>> = Mutex::new(vec![]);
+/// Iconita ei de pe monitorul pe care sta.
+fn home(h: HWND) -> Option<RECT> {
+    let m = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    let v = HOME.lock().unwrap();
+    v.iter().find(|x| x.0 == h.0 as isize && x.1 == m).or_else(|| v.iter().find(|x| x.0 == h.0 as isize)).map(|x| x.2)
+}
+fn mid(r: RECT) -> POINT { POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 } }
+fn under(h: HWND) -> bool { let mut w = RECT::default(); unsafe { GetWindowRect(h, &mut w).is_ok() && PtInRect(&w, sys::cursor()).as_bool() } }
 static SHELL: AtomicU32 = AtomicU32::new(0);
 static ASK: AtomicIsize = AtomicIsize::new(0);
 /// Windows intreaba "unde se duce fereastra asta cand o minimizez?". Raspundem cu iconita ei din dock.
 unsafe fn homing(l: LPARAM) -> bool {
     let i = &mut *(l.0 as *mut SHELLHOOKINFO);
-    let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-    // pe celalalt monitor raspunde bara Windows de acolo, daca exista
-    if MonitorFromWindow(i.hwnd, MONITOR_DEFAULTTONEAREST) != main && FindWindowW(w!("Shell_SecondaryTrayWnd"), None).is_ok_and(|t| IsWindowVisible(t).as_bool()) { return false }
-    let Some(rc) = HOME.lock().unwrap().iter().find(|x| x.0 == i.hwnd.0 as isize).map(|x| x.1) else { return false };
+    let Some(rc) = home(i.hwnd) else { return false };
     // in ciuda documentatiei, dreptunghiul e pe numere de 16 biti: stanga, sus, dreapta, jos
     *(&mut i.rc as *mut RECT as *mut [i16; 4]) = [rc.left as i16, rc.top as i16, rc.right as i16, rc.bottom as i16];
     #[cfg(feature = "probe")]
@@ -155,7 +160,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             push(k, h, m, w.0, (d(VK_CONTROL) & !d(VK_MENU)) | d(VK_SHIFT) << 1);
         }
         WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_HOTKEY | WM_ACTIVATE
-        | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_TIMECHANGE | WM_POWERBROADCAST | WM_CLOSE | A_BOX | A_BAR | A_TRAY | A_FG | A_MOVE | A_MIN | A_KEY => {
+        | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_TIMECHANGE | WM_POWERBROADCAST | WM_CLOSE | A_BOX | A_BAR | A_TRAY | A_FG | A_MOVE | A_MIN | A_KEY => {
             push(k, h, m, w.0, l.0);
             if m == WM_CLOSE { return LRESULT(0) }
         }
@@ -175,7 +180,7 @@ unsafe fn over_field(h: HWND) -> bool {
 unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != 0 { return }
     match ev {
-        EVENT_OBJECT_SHOW => if Some(h) == sys::taskbar() { push(K::Ctl, h, A_TRAY, 0, 0) },
+        EVENT_OBJECT_SHOW => if sys::is_bar(h) { push(K::Ctl, h, A_TRAY, 0, 0) },
         EVENT_SYSTEM_FOREGROUND => push(K::Ctl, h, A_FG, 0, 0),
         EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => push(K::Ctl, h, A_MIN, (ev == EVENT_SYSTEM_MINIMIZESTART) as usize, 0),
         EVENT_SYSTEM_MOVESIZEEND => push(K::Ctl, h, A_MOVE, 0, 0),
@@ -228,14 +233,38 @@ enum Res { App(usize), File(PathBuf), Web }
 /// Sub ce nume tinem o iconita ceruta la alta marime decat cea din dock.
 fn sized(key: &str, dip: u8) -> String { if dip == 32 { key.into() } else { format!("{dip}\u{1}{key}") } }
 
+/// Un monitor cu dockul lui si cu fasiile de la margini. `on`: dockul se vede; `peek`: l-ai chemat tu peste o
+/// fereastra; `cov`: ce e acoperit acolo; `win`: latimea ferestrei dockului, mai lata decat sticla.
+struct Bay { mon: sys::Mon, dock: Glass, trig: HWND, foot: HWND, on: bool, peek: bool, cov: Cover, win: i32 }
+impl Bay {
+    fn new(g: &Gfx, mon: sys::Mon) -> Result<Bay> {
+        let edge = |k| -> Result<HWND> { let h = window(k, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?; unsafe { SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA)?; } Ok(h) };
+        let mut dock = Glass::new(g, window(K::Dock, WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST)?, 400., DOCK_H, mon.s, 17.)?;
+        dock.foot = GAP;
+        dock.veil = 0.34;
+        dock.set_blur(sys::transparency());
+        Ok(Bay { mon, dock, trig: edge(K::Trig)?, foot: edge(K::Foot)?, on: false, peek: false, cov: Cover::None, win: 0 })
+    }
+    /// Locul dockului pe ecran, cand sticla are latimea `tw`.
+    fn zone(&self, tw: f32) -> RECT {
+        let (m, s) = (self.mon.m, self.dock.s);
+        let (w, x) = ((tw * s) as i32, (m.left + m.right) / 2);
+        RECT { left: x - w / 2, right: x + w / 2, top: m.bottom - ((DOCK_H + GAP) * s) as i32, bottom: m.bottom }
+    }
+    fn close(self) { unsafe { let v = [self.dock.hwnd, self.trig, self.foot]; drop(self); for h in v { let _ = DestroyWindow(h); } } }
+}
+const DESK: [K; 3] = [K::Clock, K::Stats, K::Music];
+
+/// `cur`: monitorul al carui dock e sub mouse; `pop`: cel pe care se deschid meniul Start, cautarea si panourile de
+/// deasupra dockului; `top`: cel cu panoul de sus.
 struct App {
-    g: Gfx, cfg: Cfg, ctl: HWND, trig: HWND, foot: HWND, dock_on: bool, peek: bool, loc: HWINEVENTHOOK,
-    dock: Glass, tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, cal: Glass, month: i32, pics: HWND, air: HWND, lift: Option<lift::Lift>,
+    g: Gfx, cfg: Cfg, ctl: HWND, bays: Vec<Bay>, cur: usize, pop: usize, top: usize, dw: f32, loc: HWINEVENTHOOK, bar: HWINEVENTHOOK,
+    tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, cal: Glass, month: i32, out: [bool; 3], pics: HWND, air: HWND, lift: Option<lift::Lift>,
     menu: start::Menu, sw: switch::Switch, host: K, listed: u64,
     fly: Option<K>, away: u8, ico: Vec<tray::Shown>, last: (usize, u64), end: Option<sound::End>, mic: Option<sound::End>, devs: Vec<sound::Dev>, radio: sound::Radios, lvl: (f32, bool, bool),
-    apps: Vec<apps::App>, items: Vec<Item>, mv: Vec<Mv>, gone: Vec<(Item, Mv)>, tw: f32, win: i32, moving: bool, dirty: bool, then: std::time::Instant, press: Option<usize>, drag: Option<Drag>, icons: HashMap<String, Option<Pix>>, asked: HashSet<String>,
+    apps: Vec<apps::App>, items: Vec<Item>, mv: Vec<Mv>, gone: Vec<(Item, Mv)>, tw: f32, moving: bool, dirty: bool, then: std::time::Instant, press: Option<usize>, drag: Option<Drag>, icons: HashMap<String, Option<Pix>>, asked: HashSet<String>,
     now: Option<media::Now>, art: Option<Pix>, lyr: net::Lyrics, lyr_for: String, tx: Sender<media::Cmd>,
-    st: Stats, sky: Option<net::Weather>, mins: u32, cov: Cover,
+    st: Stats, sky: Option<net::Weather>, mins: u32,
     tab: u8, open: bool, active: HWND, down: Option<(K, Act)>,
     q: Field, off: f32, lit: bool, idle: u8, pull: bool, clicks: (u64, f32, u8), sel: usize, res: Vec<Res>, files: Vec<PathBuf>, city: bool, city_msg: &'static str,
     url: String, dl: Option<(f32, String)>, busy: bool, temp: Option<u64>, sure: bool, temp_msg: String,
@@ -247,6 +276,8 @@ struct App {
 pub fn run() -> Result<()> {
     unsafe {
         sys::dark_menus();
+        // pornit odata cu Windows, ecranul poate veni putin mai tarziu
+        while sys::monitors().is_empty() { std::thread::sleep(std::time::Duration::from_millis(500)) }
         let g = Gfx::new()?;
         crate::mem("gfx");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None)?.into(), lpszClassName: w!("Abur"), ..Default::default() };
@@ -255,17 +286,10 @@ pub fn run() -> Result<()> {
         CTL.store(ctl.0 as isize, SeqCst);
         let (_, s) = sys::primary();
         let na = WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
-        let trig = window(K::Trig, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?;
-        SetLayeredWindowAttributes(trig, COLORREF(0), 1, LWA_ALPHA)?;
-        let foot = window(K::Foot, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?;
-        SetLayeredWindowAttributes(foot, COLORREF(0), 1, LWA_ALPHA)?;
         let mk = |k, ex, w, h, rad| window(k, ex).and_then(|x| Glass::new(&g, x, w, h, s, rad));
-        let mut dock = mk(K::Dock, na | WS_EX_TOPMOST, 400., DOCK_H, 17.)?;
         let tip = mk(K::Tip, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED, 80., 28., 9.)?;
         let mut panel = mk(K::Panel, na | WS_EX_TOPMOST, PW, PH, 24.)?;
         panel.pad = 10.;
-        dock.foot = GAP;
-        dock.veil = 0.34;
         let search = mk(K::Search, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, SW_, 60., 20.)?;
         let mut clock = mk(K::Clock, na, 290., 124., 24.)?;
         let mut stats = mk(K::Stats, na, 290., 172., 24.)?;
@@ -280,12 +304,12 @@ pub fn run() -> Result<()> {
         switch_w.veil = 0.62;
         crate::mem("ferestre");
         let mut a = App {
-            g, cfg: Cfg::load(), ctl, trig, foot, dock_on: false, peek: false, loc: HWINEVENTHOOK::default(), dock, tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, cal, month: 0, pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
+            g, cfg: Cfg::load(), ctl, bays: vec![], cur: 0, pop: 0, top: 0, dw: 400., loc: HWINEVENTHOOK::default(), bar: HWINEVENTHOOK::default(), tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, cal, month: 0, out: [false; 3], pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
             menu: Default::default(), sw: Default::default(), host: K::Search, listed: 0,
             fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
-            apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 0., win: 0, moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
+            apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 400., moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
             now: None, art: None, lyr: vec![], lyr_for: String::new(), tx: media::start(),
-            st: Stats::default(), sky: None, mins: 0, cov: Cover::None,
+            st: Stats::default(), sky: None, mins: 0,
             tab: 0, open: false, active: HWND::default(), down: None,
             q: Field::default(), off: 0., lit: true, idle: 0, pull: false, clicks: (0, 0., 0), sel: 0, res: vec![], files: vec![], city: false, city_msg: "",
             url: String::new(), dl: None, busy: false, temp: None, sure: false, temp_msg: String::new(),
@@ -326,6 +350,8 @@ const FX: f32 = 60.;
 const VX: f32 = 62.;
 const VW: f32 = 188.;
 fn vol_at(x: f32) -> f32 { ((x - VX) / VW).clamp(0., 1.) }
+#[cfg(feature = "probe")]
+static MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Se vede desktopul, deci si widgeturile?
 fn desk(c: Cover) -> bool { matches!(c, Cover::None | Cover::Touch) }
 /// Luna de peste `by` luni: (an, luna, in ce zi a saptamanii incepe, cate zile are). Luni e 0.
@@ -343,9 +369,7 @@ impl App {
     unsafe fn begin(&mut self) {
         let _ = sys::me(&["--guard".into(), std::process::id().to_string()]).spawn();
         shell();
-        let mut pid = 0;
-        let tid = sys::taskbar().map_or(0, |h| GetWindowThreadProcessId(h, Some(&mut pid)));
-        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(hook), pid, tid, WINEVENT_OUTOFCONTEXT);
+        self.watch_bar();
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         self.hot = [(MOD_ALT, "Alt + Space"), (MOD_ALT | MOD_SHIFT, "Alt + Shift + Space"), (MOD_ALT | MOD_CONTROL, "Ctrl + Alt + Space")].into_iter()
             .find(|k| RegisterHotKey(Some(self.ctl), 1, k.0 | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok()).map_or("", |k| k.1);
@@ -356,9 +380,9 @@ impl App {
         SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         sys::appbar(self.ctl, A_BAR, true);
+        self.layout();
         self.blur();
         self.follow(GetForegroundWindow());
-        self.layout();
         crate::mem("desen widgeturi");
         self.minute();
         self.refresh();
@@ -380,37 +404,105 @@ impl App {
         // intre timp raspundem la ce ne intreaba el, altfel ne-am astepta unul pe altul
         for _ in 0..100 { if rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok() { break } unsafe { let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE); } }
     }
-    /// Pozitiile tuturor ferestrelor, pe monitorul principal.
-    fn layout(&mut self) {
-        let (m, s) = sys::primary();
-        sys::taskbar_auto(true);
-        sys::taskbar_show(false);
-        unsafe {
-            let w = (m.right - m.left) / 4;
-            let _ = SetWindowPos(self.trig, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.top, w, 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            let w = (m.right - m.left) * 6 / 10;
-            let _ = SetWindowPos(self.foot, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.bottom - 2, w, 2, SWP_NOACTIVATE);
+    /// Explorer isi arata singur barele inapoi, de exemplu cand conectezi un monitor.
+    unsafe fn watch_bar(&mut self) {
+        if !self.bar.is_invalid() { let _ = UnhookWinEvent(self.bar); }
+        let mut pid = 0;
+        let tid = sys::taskbar().map_or(0, |h| GetWindowThreadProcessId(h, Some(&mut pid)));
+        self.bar = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(hook), pid, tid, WINEVENT_OUTOFCONTEXT);
+    }
+
+    // ---------- monitoarele ----------
+    fn dock(&self) -> &Glass { &self.bays[self.cur].dock }
+    fn bay_at(&self, p: POINT) -> usize { let m = unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) }; self.bays.iter().position(|b| b.mon.id == m).unwrap_or(0) }
+    /// Monitorul pe care e mouse-ul.
+    fn here(&self) -> usize { self.bay_at(sys::cursor()) }
+    /// Unde se deschid acum panourile: dreptunghiul monitorului si scara lui.
+    fn spot(&self) -> (RECT, f32) { let m = &self.bays[self.pop].mon; (m.m, m.s) }
+    fn big(&self) -> f32 { self.bays.iter().map(|b| b.mon.s).fold(1., f32::max) }
+    /// Se vede desktopul, deci si widgetul, pe monitorul pe care l-ai pus?
+    fn seen(&self, k: K) -> bool {
+        let g = match k { K::Clock => &self.clock, K::Stats => &self.stats, _ => &self.music };
+        desk(self.bays[self.bay_at(mid(g.rect()))].cov)
+    }
+    /// Cate un dock pentru fiecare monitor; cele ramase conectate isi pastreaza ferestrele.
+    fn screens(&mut self) {
+        let was = self.big();
+        let mut old = std::mem::take(&mut self.bays);
+        for m in sys::monitors() {
+            match old.iter().position(|b| b.mon.name == m.name) {
+                Some(i) => { let mut b = old.remove(i); b.mon = m; self.bays.push(b) }
+                None => match Bay::new(&self.g, m) { Ok(b) => self.bays.push(b), Err(e) => crate::log(&format!("monitor: {e}")) }
+            }
         }
-        let rest = self.resting();
+        // cat se schimba cablurile, Windows poate raspunde o clipa ca nu e niciunul
+        if self.bays.is_empty() { self.bays = old } else { for b in old { b.close() } }
+        (self.cur, self.pop, self.top) = (0, 0, 0);
+        if self.big() != was { self.icons.clear(); self.asked.clear() }
+        #[cfg(feature = "probe")]
+        for b in &self.bays { crate::log(&format!("monitor {},{} {}x{} scara {} dock {:x} jos {:x} sus {:x}", b.mon.m.left, b.mon.m.top, b.mon.m.right - b.mon.m.left, b.mon.m.bottom - b.mon.m.top, b.mon.s, b.dock.hwnd.0 as isize, b.foot.0 as isize, b.trig.0 as isize)) }
+    }
+    /// S-a conectat, s-a scos sau s-a mutat un monitor.
+    fn rescreen(&mut self) {
+        sys::taskbar_show(false);
+        sys::taskbar_auto(true);
+        let now = sys::monitors();
+        if now.is_empty() || now.len() == self.bays.len() && now.iter().zip(&self.bays).all(|(a, b)| *a == b.mon) { return self.recheck() }
+        if self.drag.is_some() { self.drag_end() }
+        self.switch_end(); self.start_close(false); self.search_close(); self.panel_close(); self.fly_close(); self.tip.show(false); self.vol_w.show(false);
+        self.layout();
+        self.want_icons(self.items.iter().map(|i| i.key.clone()).collect(), 32);
+        self.homes();
+        self.dirty = true;
+        self.go();
+        self.recheck();
+    }
+    /// Pozitiile tuturor ferestrelor, pe toate monitoarele.
+    fn layout(&mut self) {
+        self.screens();
+        sys::taskbar_show(false);
+        sys::taskbar_auto(true);
+        for b in &self.bays {
+            let (m, w) = (b.mon.m, b.mon.m.right - b.mon.m.left);
+            unsafe {
+                let _ = SetWindowPos(b.trig, Some(HWND_TOPMOST), m.left + w * 3 / 8, m.top, w / 4, 2, SWP_NOACTIVATE);
+                let _ = SetWindowPos(b.foot, Some(HWND_TOPMOST), m.left + w / 5, m.bottom - 2, w * 6 / 10, 2, SWP_NOACTIVATE);
+            }
+        }
+        self.dock_fit();
+        let (m, s) = (self.bays[0].mon.m, self.bays[0].mon.s);
         let x = m.right - ((290. + 24.) * s) as i32;
         let mut y = m.top + (24. * s) as i32;
-        for (k, h) in [(K::Clock, 124.), (K::Stats, 172.), (K::Music, 148.)] {
-            let sp = self.cfg.spots.entry(format!("{k:?}")).or_insert(Spot { x, y, on: true }).clone();
+        for (k, h) in DESK.into_iter().zip([124., 172., 148.]) {
+            let mut sp = self.cfg.spots.entry(format!("{k:?}")).or_insert(Spot { x, y, on: true }).clone();
+            // monitorul pe care l-ai pus poate fi scos: pana revine, sta pe cel principal
+            let r = RECT { left: sp.x + 20, top: sp.y + 10, right: sp.x + 200, bottom: sp.y + 80 };
+            if unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_invalid() { (sp.x, sp.y) = (x, y) }
             y += ((h + 12.) * s) as i32;
+            let s = self.bays[self.bay_at(POINT { x: sp.x + 145, y: sp.y + 60 })].mon.s;
             let g = self.glass(k).unwrap();
+            g.scale(s);
             g.place(sp.x, sp.y, HWND_BOTTOM);
-            g.show(sp.on && !(rest && k == K::Music));
         }
-        self.draw(K::Clock); self.draw(K::Stats); self.draw(K::Music);
+        for k in DESK { self.draw(k) }
+        self.widgets();
     }
     fn glass(&mut self, k: K) -> Option<&mut Glass> {
-        Some(match k { K::Dock => &mut self.dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Cal => &mut self.cal, _ => return None })
+        Some(match k { K::Dock => &mut self.bays[self.cur].dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Cal => &mut self.cal, _ => return None })
     }
     fn on_widget(&self, k: K) -> bool { self.cfg.spots.get(&format!("{k:?}")).is_some_and(|s| s.on) }
 
     // ---------- evenimente ----------
     fn on(&mut self, e: Ev) {
+        if e.k == K::Dock {
+            let Some(i) = self.bays.iter().position(|b| b.dock.hwnd == e.h) else { return };
+            let mouse = (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&e.m) || e.m == WM_MOUSELEAVE;
+            // mouse-ul a trecut pe dockul altui monitor: lumina si apasarea nu se muta dupa el
+            if mouse && self.cur != i { self.cur = i; for m in &mut self.mv { m.lit = 0.; m.p = 1.; m.pv = 0. } self.dirty = true; self.go() }
+        }
         match (e.k, e.m) {
+            (K::Ctl, WM_DISPLAYCHANGE) | (K::Dock, WM_DPICHANGED) => timer(self.ctl, T::Screen, 300),
+            (_, WM_DISPLAYCHANGE | WM_DPICHANGED) => {}
             // panoul Start se stinge; ce mai ajunge la el nu conteaza
             (K::Start, _) if !self.menu.on => {}
             (K::Pics | K::Sky, _) => {}
@@ -421,12 +513,30 @@ impl App {
             (K::Ctl, A_FG) => self.foreground(e.h),
             (K::Ctl, WM_HOTKEY) if e.w > 1 => self.nudge([0.02, -0.02, 0.][e.w - 2]),
             (K::Ctl, WM_HOTKEY) => if self.search.shown.get() { self.search_close() } else { self.search_open(false) },
-            (K::Ctl, WM_DISPLAYCHANGE) => { self.layout(); self.items.clear(); self.refresh() }
             (K::Ctl, WM_TIMECHANGE | WM_POWERBROADCAST) => self.minute(),
             #[cfg(feature = "probe")]
             (K::Ctl, A_TEST) if e.w == 20 => self.dump_all(),
             #[cfg(feature = "probe")]
             (K::Ctl, A_TEST) if e.w == 30 => self.raise(HWND(e.l as _)),
+            // doar citeste: unde e fiecare fereastra si fiecare buton, in pixeli de ecran
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 40 => {
+                let mut s = format!("HARTA canta={} cur={} pop={} top={} deschis={} fly={:?} gazda={:?}\n", self.on_air(), self.cur, self.pop, self.top, self.open, self.fly, self.host);
+                let mut put = |n: String, g: &Glass| {
+                    let w = g.rect();
+                    s += &format!("{n} vizibil={} {},{} {}x{}\n", unsafe { IsWindowVisible(g.hwnd).as_bool() }, w.left, w.top, w.right - w.left, w.bottom - w.top);
+                    if unsafe { IsWindowVisible(g.hwnd).as_bool() } { for (r, a) in &g.hits { s += &format!("  {a:?} {},{}\n", w.left + ((r.x + r.w / 2.) * g.s) as i32, w.top + ((r.y + r.h / 2.) * g.s) as i32) } }
+                };
+                for (i, b) in self.bays.iter().enumerate() { put(format!("dock{i} on={} peek={} acoperit={:?}", b.on, b.peek, b.cov), &b.dock) }
+                for (n, g) in [("panou", &self.panel), ("cautare", &self.search), ("start", &self.start), ("icoane", &self.icons_w), ("sunet", &self.sound_w), ("volum", &self.vol_w), ("alttab", &self.switch_w), ("eticheta", &self.tip), ("ceas", &self.clock), ("stare", &self.stats), ("muzica", &self.music), ("calendar", &self.cal)] { put(n.into(), g) }
+                crate::log(&(s + "GATA"));
+            }
+            // ca si cum n-ar mai fi cantat nimic de atatea secunde
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 42 => { MUTE.store(e.l != 0, SeqCst); self.quiet = tick().saturating_sub(e.l as u64 * 1000); self.media_tick() }
+            // ca si cum ai scoate (1) sau ai mari la 125% (2) al doilea monitor; 0 il pune la loc
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 41 => { sys::FAKE.store(e.l as usize, SeqCst); self.rescreen() }
             #[cfg(feature = "probe")]
             (K::Ctl, A_TEST) => match e.w { n @ 0..=2 => { self.panel_close(); self.panel_open(); self.act(Act::Tab(n as u8), 0.); stop(self.ctl, T::Leave) } 3 => { self.panel_close(); self.search_open(false); self.q.paste("disc"); tools::find("disc".into()); self.results() } _ => { self.panel_close(); self.search_close() } },
             (K::Ctl, WM_CLOSE) => self.quit = true,
@@ -436,24 +546,24 @@ impl App {
                 4 | 5 => timer(self.ctl, T::Check, 320),
                 _ => {}
             },
-            (K::Ctl, m) if m == self.m_tb => { self.layout(); let h = ASK.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
-            (K::Trig, WM_MOUSEMOVE) => if !self.open { timer(self.ctl, T::Dwell, 160) },
+            (K::Ctl, m) if m == self.m_tb => { unsafe { self.watch_bar() } self.rescreen(); let h = ASK.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
+            (K::Trig, WM_MOUSEMOVE) => if !self.open || self.bays[self.top].trig != e.h { timer(self.ctl, T::Dwell, 160) },
             (K::Trig, WM_MOUSELEAVE) => stop(self.ctl, T::Dwell),
             (K::Trig, WM_LBUTTONDOWN) => unsafe {
                 // clicul era pentru fereastra de dedesubt, i-l dam ei
                 stop(self.ctl, T::Dwell);
-                let _ = ShowWindow(self.trig, SW_HIDE);
+                let _ = ShowWindow(e.h, SW_HIDE);
                 sys::mouse_down_again();
                 timer(self.ctl, T::Trig, 900);
             },
             (K::Ctl, A_MIN) => { if e.w == 1 { self.put_away(e.h) } if e.w == 1 && e.h == self.active { self.active = HWND::default(); self.go() } timer(self.ctl, T::Check, 60) }
             (K::Ctl, A_MOVE) => timer(self.ctl, T::Check, 60),
             (K::Ctl, WM_SETTINGCHANGE) => { if e.w == 0 { self.blur() } }
-            (K::Foot, WM_MOUSEMOVE) => if !self.peek { timer(self.ctl, T::Foot, if self.cov == Cover::Fullscreen { 320 } else { 90 }) },
+            (K::Foot, WM_MOUSEMOVE) => if let Some(b) = self.bays.iter().find(|b| b.foot == e.h && !b.peek) { timer(self.ctl, T::Foot, if b.cov == Cover::Fullscreen { 320 } else { 90 }) },
             (K::Foot, WM_MOUSELEAVE) => stop(self.ctl, T::Foot),
-            (K::Foot, WM_LBUTTONDOWN) => self.peek_open(),
+            (K::Foot, WM_LBUTTONDOWN) => if let Some(i) = self.bays.iter().position(|b| b.foot == e.h) { self.peek_open(i) },
             (K::Trig | K::Foot, _) => {}
-            (K::Dock, WM_MOUSEMOVE) if self.drag.is_some() => self.drag_move(self.dock.pt(e.l).0, e.w & 1 != 0),
+            (K::Dock, WM_MOUSEMOVE) if self.drag.is_some() => self.drag_move(self.dock().pt(e.l).0, e.w & 1 != 0),
             // tragem de volum
             (K::Sound, WM_MOUSEMOVE) if self.down == Some((K::Sound, Act::Vol)) && e.w & 1 != 0 => self.volume(vol_at(self.sound_w.pt(e.l).0)),
             (K::Search | K::Start, WM_MOUSEMOVE) if self.pull => if e.w & 1 != 0 { let i = self.under(e.l); self.q.set(i, true); self.edited(false) } else { self.let_go() },
@@ -487,7 +597,7 @@ impl App {
             (k, WM_MOUSELEAVE) => {
                 if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } } }
                 if k == K::Icons { self.tip.show(false) }
-                if k == K::Dock { self.tip.show(false); if self.peek { timer(self.ctl, T::Peek, 380) } }
+                if k == K::Dock { self.tip.show(false); if self.bays[self.cur].peek { timer(self.ctl, T::Peek, 380) } }
                 if k == K::Panel { timer(self.ctl, T::Leave, 260) }
             }
             (k, WM_LBUTTONDOWN) => {
@@ -528,10 +638,13 @@ impl App {
                 let mut w = RECT::default();
                 let _ = GetWindowRect(e.h, &mut w);
                 if let Some(sp) = self.cfg.spots.get_mut(&format!("{k:?}")) { sp.x = w.left; sp.y = w.top; self.cfg.save() }
-                let _ = SetWindowPos(e.h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                // pe un monitor cu alta scara ia marimea potrivita acolo
+                let s = self.bays[self.bay_at(mid(w))].mon.s;
+                if let Some(g) = self.glass(k) { let new = g.s != s; g.scale(s); g.place(w.left, w.top, HWND_BOTTOM); if new { self.draw(k) } }
+                self.stat_arm(); self.media_tick();
             },
-            (K::Dock, WM_RBUTTONUP) => match self.dock.hover { Some(Act::Item(i)) => self.item_menu(i), _ => self.main_menu() },
-            (K::Dock, WM_MBUTTONUP) => if let Some(Act::Item(i)) = self.dock.hover { self.launch(i) },
+            (K::Dock, WM_RBUTTONUP) => match self.dock().hover { Some(Act::Item(i)) => self.item_menu(i), _ => self.main_menu() },
+            (K::Dock, WM_MBUTTONUP) => if let Some(Act::Item(i)) = self.dock().hover { self.launch(i) },
             (K::Icons, WM_RBUTTONUP) => if let Some(Act::Ico(i)) = self.icons_w.hover { self.tip.show(false); if let Some(x) = self.ico.get(i) { tray::click(x, tray::Click::Right) } },
             // rotita schimba volumul direct, fara indicatorul Windows
             (K::Dock | K::Panel | K::Music | K::Sound, WM_MOUSEWHEEL) => self.nudge(if ((e.w >> 16) as i16) > 0 { 0.02 } else { -0.02 }),
@@ -570,12 +683,7 @@ impl App {
         match t {
             x if x == T::Minute as usize => self.minute(),
             x if x == T::Stats as usize => self.stat_tick(),
-            x if x == T::Dwell as usize => unsafe {
-                let p = sys::cursor();
-                let mut w = RECT::default();
-                let _ = GetWindowRect(self.trig, &mut w);
-                if PtInRect(&w, p).as_bool() && !sys::button_down() && self.cov != Cover::Fullscreen { self.panel_open() }
-            },
+            x if x == T::Dwell as usize => if !sys::button_down() && self.bays.iter().any(|b| b.cov != Cover::Fullscreen && under(b.trig)) { self.panel_open() },
             x if x == T::Blink as usize => if self.field().shown.get() {
                 self.lit = !self.lit;
                 self.idle += 1;
@@ -599,28 +707,35 @@ impl App {
             x if x == T::Switch as usize => self.switch_show(),
             x if x == T::Hold as usize => self.switch_hold(),
             x if x == T::Gone as usize => self.start_gone(),
+            x if x == T::Out as usize => for (i, g) in [&self.clock, &self.stats, &self.music].into_iter().enumerate() { if std::mem::take(&mut self.out[i]) { g.show(false) } },
             x if x == T::Lift as usize => self.lift_end(),
-            x if x == T::Trig as usize => unsafe { if self.cov != Cover::Fullscreen { let _ = ShowWindow(self.trig, SW_SHOWNOACTIVATE); } },
-            x if x == T::Foot as usize => unsafe {
-                let mut w = RECT::default();
-                let _ = GetWindowRect(self.foot, &mut w);
-                if PtInRect(&w, sys::cursor()).as_bool() && !sys::button_down() && !(self.cov == Cover::Fullscreen && sys::playing()) { self.peek_open() }
+            x if x == T::Trig as usize => self.recheck(),
+            x if x == T::Screen as usize => self.rescreen(),
+            x if x == T::Foot as usize => if let Some(i) = self.bays.iter().position(|b| under(b.foot)) {
+                if !sys::button_down() && !(self.bays[i].cov == Cover::Fullscreen && sys::playing()) { self.peek_open(i) }
             },
-            x if x == T::Peek as usize => unsafe {
-                let mut w = self.dock.rect();
-                w.top -= 14;
-                if PtInRect(&w, sys::cursor()).as_bool() || sys::button_down() || self.fly.is_some() || self.menu.on { timer(self.ctl, T::Peek, 300) } else { self.peek = false; self.recheck() }
-            },
+            x if x == T::Peek as usize => {
+                let (c, held, busy) = (sys::cursor(), sys::button_down(), (self.fly.is_some() || self.menu.on).then_some(self.pop));
+                let (mut wait, mut gone) = (false, false);
+                for (i, b) in self.bays.iter_mut().enumerate().filter(|b| b.1.peek) {
+                    let mut w = b.dock.rect();
+                    w.top -= 14;
+                    if held || busy == Some(i) || unsafe { PtInRect(&w, c) }.as_bool() { wait = true } else { b.peek = false; gone = true }
+                }
+                if wait { timer(self.ctl, T::Peek, 300) }
+                if gone { self.recheck() }
+            }
             x if x == T::Osd as usize => { self.vol_w.show(false); if self.fly != Some(K::Sound) { self.end = None } }
             x if x == T::Fly as usize => if let Some(k) = self.fly {
-                let m = (16. * self.dock.s) as i32;
+                let d = &self.bays[self.pop].dock;
+                let (m, d) = ((16. * d.s) as i32, d.rect());
                 let c = sys::cursor();
-                let near = [self.glass(k).unwrap().rect(), self.dock.rect()].into_iter().any(|mut w| unsafe { let _ = InflateRect(&mut w, m, m); PtInRect(&w, c).as_bool() });
+                let near = [self.glass(k).unwrap().rect(), d].into_iter().any(|mut w| unsafe { let _ = InflateRect(&mut w, m, m); PtInRect(&w, c).as_bool() });
                 self.away = if near || (self.down.is_some() && sys::button_down()) { 0 } else { self.away + 1 };
                 // iese singur cand pleci cu mouse-ul, sau imediat ce dai clic in alta parte
                 if self.away >= 4 || (self.away > 0 && sys::button_down()) { self.fly_close() } else { if k == K::Sound { self.level() } timer(self.ctl, T::Fly, 200) }
             },
-            x if x == T::DockHide as usize => if !self.dock_on { self.dock.show(false) },
+            x if x == T::DockHide as usize => for b in self.bays.iter().filter(|b| !b.on) { b.dock.show(false) },
             x if x == T::Arm as usize => { self.sure = false; self.draw(K::Panel) }
             x if x == T::Trim as usize => { self.g.tidy(); crate::mem("curatat"); sys::trim() }
             _ => {}
@@ -751,7 +866,7 @@ impl App {
             }
             Act::Prem => { self.cfg.premiere = !self.cfg.premiere; self.cfg.save(); self.draw(K::Panel) }
             Act::Download => if !self.busy && !self.url.is_empty() {
-                self.busy = true; self.dl = Some((0., "Pornesc…".into()));
+                self.busy = true; self.dl = Some((0., "Starting…".into()));
                 tools::download(self.url.clone(), self.cfg.fmt, self.cfg.premiere);
                 self.draw(K::Panel);
             },
@@ -768,14 +883,15 @@ impl App {
     }
 
     // ---------- ce e pe ecran ----------
-    fn peek_open(&mut self) {
+    fn peek_open(&mut self, i: usize) {
         stop(self.ctl, T::Foot);
-        self.peek = true;
+        self.bays[i].peek = true;
         self.recheck();
         timer(self.ctl, T::Peek, 900);
     }
     fn blur(&mut self) {
         let on = sys::transparency();
+        for b in &mut self.bays { b.dock.set_blur(on) }
         for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal) { self.draw(k) } }
     }
     /// Ascultam miscarile doar pentru fereastra activa.
@@ -787,26 +903,26 @@ impl App {
             self.loc = if tid == 0 { HWINEVENTHOOK::default() } else { SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(hook), pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
         }
     }
-    fn dock_zone(&self) -> RECT {
-        let (m, s) = sys::primary();
-        let (w, x) = ((self.tw * s) as i32, (m.left + m.right) / 2);
-        RECT { left: x - w / 2, right: x + w / 2, top: m.bottom - ((DOCK_H + GAP) * s) as i32, bottom: m.bottom }
-    }
-    fn dock_show(&mut self, on: bool) {
-        let veil = if self.cov == Cover::None { 0.38 } else { 0.60 };
-        let same = self.dock.veil == veil;
-        self.dock.veil = veil;
-        if self.dock_on == on { if on && !same { self.draw(K::Dock) } return }
-        self.dock_on = on;
-        if !self.moving { self.dock.trim(self.win, self.tw) }
+    fn dock_zone(&self) -> RECT { self.bays[self.pop].zone(self.tw) }
+    fn dock_show(&mut self, i: usize, on: bool) {
+        let (tw, still) = (self.tw, !self.moving);
+        let b = &mut self.bays[i];
+        let veil = if b.cov == Cover::None { 0.38 } else { 0.60 };
+        let same = b.dock.veil == veil;
+        b.dock.veil = veil;
+        if b.on == on { if on && !same { self.dock_draw(i) } return }
+        b.on = on;
+        if still { b.dock.trim(b.win, tw) }
         let far = DOCK_H + GAP + 4.;
         if on {
-            self.draw(K::Dock);
-            let _ = self.dock.slide(&self.g, far, 0., 340);
-            self.dock.show(true);
+            self.dock_draw(i);
+            let d = &self.bays[i].dock;
+            let _ = d.slide(&self.g, far, 0., 340);
+            d.show(true);
+            self.strip(d.hwnd, true, true);
         } else {
-            self.tip.show(false);
-            let _ = self.dock.slide(&self.g, 0., far, 240);
+            if i == self.cur { self.tip.show(false) }
+            let _ = self.bays[i].dock.slide(&self.g, 0., far, 240);
             timer(self.ctl, T::DockHide, 260);
         }
     }
@@ -819,48 +935,64 @@ impl App {
         unsafe {
             if sys::is_desktop(h) {
                 // dupa Win+D desktopul vine in fata: punem widgeturile inapoi peste el
-                for k in [K::Clock, K::Stats, K::Music] {
+                for k in DESK {
                     let w = self.glass(k).unwrap().hwnd;
                     let (mut c, mut above) = (GetTopWindow(None).unwrap_or_default(), false);
                     while !c.is_invalid() && c != w { if c == h { above = true; break } c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default() }
                     if above { let _ = SetWindowPos(w, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
                 }
             } else {
-                for k in [K::Clock, K::Stats, K::Music] { let w = self.glass(k).unwrap().hwnd; let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+                for k in DESK { let w = self.glass(k).unwrap().hwnd; let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
             }
         }
         timer(self.ctl, T::Check, 60);
     }
-    fn recheck(&mut self) {
-        let c = sys::cover(self.dock_zone());
-        let was = self.cov;
-        self.cov = c;
-        let full = c == Cover::Fullscreen;
-        if full { self.panel_close() }
-        let up = c == Cover::None || self.peek || (self.cfg.stay && !full);
-        self.dock_show(up);
-        unsafe { let _ = ShowWindow(self.foot, if !up { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
-        unsafe { let _ = ShowWindow(self.trig, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
-        let (a, b) = (desk(was), desk(c));
-        if a != b { self.stat_arm(); if b { self.draw(K::Clock); self.stat_tick() } self.media_tick() }
+    /// Fasiile de la marginea ecranului. Windows le coboara uneori sub ferestrele obisnuite desi raman insemnate
+    /// „deasupra tuturor”, si atunci mouse-ul nu le mai gaseste; de aceea le ridicam de fiecare data.
+    fn strip(&self, h: HWND, on: bool, up: bool) {
+        unsafe {
+            if !on { let _ = ShowWindow(h, SW_HIDE); return }
+            if up { let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); } else { let _ = ShowWindow(h, SW_SHOWNOACTIVATE); }
+        }
     }
-    fn stat_wanted(&self) -> bool { self.cov != Cover::Fullscreen && ((desk(self.cov) && self.on_widget(K::Stats)) || (self.open && self.tab == 1)) }
+    fn recheck(&mut self) {
+        let z: Vec<_> = self.bays.iter().map(|b| (b.mon.id, b.mon.m, b.zone(self.tw))).collect();
+        let was = DESK.map(|k| self.seen(k));
+        for (b, c) in self.bays.iter_mut().zip(sys::covers(&z)) { b.cov = c }
+        if self.bays[self.top].cov == Cover::Fullscreen { self.panel_close() }
+        for i in 0..self.bays.len() {
+            let (c, peek) = (self.bays[i].cov, self.bays[i].peek);
+            let up = c == Cover::None || peek || (self.cfg.stay && c != Cover::Fullscreen);
+            self.dock_show(i, up);
+            self.strip(self.bays[i].foot, !up, true);
+            // sub panoul deschis ramane unde e, ca sa nu ii acopere marginea
+            self.strip(self.bays[i].trig, c != Cover::Fullscreen, !(self.open && self.top == i));
+        }
+        let now = DESK.map(|k| self.seen(k));
+        if was == now { return }
+        self.stat_arm();
+        if now[0] && !was[0] { self.draw(K::Clock) }
+        if now[1] && !was[1] { self.stat_tick() }
+        self.media_tick();
+    }
+    fn stat_wanted(&self) -> bool { (self.seen(K::Stats) && self.on_widget(K::Stats)) || (self.open && self.tab == 1) }
     fn stat_arm(&self) { if self.stat_wanted() { timer(self.ctl, T::Stats, 2000) } else { stop(self.ctl, T::Stats) } }
     fn stat_tick(&mut self) {
         if !self.stat_wanted() { return }
         let p = self.open && self.tab == 1;
         self.st.sample(p);
         crate::mem("stats");
-        if desk(self.cov) { self.draw(K::Stats) }
+        if self.seen(K::Stats) { self.draw(K::Stats) }
         if p { self.draw(K::Panel) }
         self.stat_arm();
     }
     fn minute(&mut self) {
         let t = unsafe { GetLocalTime() };
         timer(self.ctl, T::Minute, (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30);
-        if self.mins % 30 == 0 && self.cov != Cover::Fullscreen { self.weather() }
+        let free = self.bays.iter().any(|b| b.cov != Cover::Fullscreen);
+        if self.mins % 30 == 0 && free { self.weather() }
         self.mins += 1;
-        if self.cov != Cover::Fullscreen { self.draw(K::Dock); self.draw(K::Clock) }
+        if free { self.draw(K::Dock); self.draw(K::Clock); self.recheck() }
     }
     fn weather(&self) {
         if self.cfg.city.is_empty() { return }
@@ -869,17 +1001,31 @@ impl App {
     }
     fn pos(&self) -> i64 { self.now.as_ref().map_or(0, |n| { let p = n.pos + if n.playing { (tick() - n.at) as i64 } else { 0 }; if n.len > 0 { p.min(n.len) } else { p } }) }
     fn line(&self) -> Option<usize> { let p = self.pos() + 150; self.lyr.iter().rposition(|l| l.0 <= p) }
-    fn on_air(&self) -> bool { self.now.as_ref().is_some_and(|n| n.playing) }
+    fn on_air(&self) -> bool {
+        #[cfg(feature = "probe")]
+        if MUTE.load(SeqCst) { return false }
+        self.now.as_ref().is_some_and(|n| n.playing)
+    }
     /// Nu s-a mai auzit nimic de mult: Windows tine minte si un video oprit de ore intregi.
     fn resting(&self) -> bool { !self.cfg.keep && !self.on_air() && tick() - self.quiet >= REST }
+    /// Widgeturile care trebuie sa fie pe desktop; cele care vin sau pleaca o fac lin.
+    fn widgets(&mut self) {
+        for (i, k) in DESK.into_iter().enumerate() {
+            let want = self.on_widget(k) && !(k == K::Music && self.resting());
+            let g = [&self.clock, &self.stats, &self.music][i];
+            if want == (g.shown.get() && !self.out[i]) { continue }
+            let _ = g.zoom(&self.g, want, if want { 260 } else { 180 }, (0.5, 0.5), 0.95, 0.7);
+            self.out[i] = !want;
+            if want { g.show(true) } else { timer(self.ctl, T::Out, 200) }
+        }
+    }
     fn media_tick(&mut self) {
         let panel = self.open && self.tab == 0;
-        let widget = desk(self.cov) && self.on_widget(K::Music);
+        let widget = self.seen(K::Music) && self.on_widget(K::Music);
         stop(self.ctl, T::Media);
-        let rest = self.resting();
-        if self.on_widget(K::Music) { self.music.show(!rest) }
+        self.widgets();
         if !panel && !widget { return }
-        if !self.on_air() && !rest && !self.cfg.keep { timer(self.ctl, T::Media, (self.quiet + REST).saturating_sub(tick()) as u32 + 50) }
+        if !self.on_air() && !self.resting() && !self.cfg.keep { timer(self.ctl, T::Media, (self.quiet + REST).saturating_sub(tick()) as u32 + 50) }
         if panel { self.draw(K::Panel) }
         if widget { self.draw(K::Music) }
         let Some(n) = &self.now else { return };
@@ -925,27 +1071,32 @@ impl App {
     /// Latimea tinta a dock-ului; fereastra lui e mai lata si nu se misca niciodata.
     fn dock_fit(&mut self) {
         self.tw = 8. + 42. * 2. + 9. + CELL * self.items.len() as f32 + 9. + 30. + 30. + 76. + 8.;
-        let (m, s) = sys::primary();
-        self.win = ((m.right - m.left) * 6 / 10).max((self.tw * s) as i32 + 40) & !1;
-        let h = ((DOCK_H + GAP) * s) as i32;
-        unsafe { let _ = SetWindowPos(self.dock.hwnd, Some(HWND_TOPMOST), (m.left + m.right - self.win) / 2, m.bottom - h, self.win, h, SWP_NOACTIVATE); }
-        self.dock.center(self.win, !self.moving);
-        self.dock.trim(self.win, self.tw.max(self.dock.w));
+        for b in &mut self.bays {
+            let (m, wide) = (b.mon.m, b.mon.m.right - b.mon.m.left);
+            // pe un monitor ingust dockul se micsoreaza cat sa incapa
+            b.dock.scale(b.mon.s.min((wide - 16) as f32 / self.tw));
+            if b.dock.w != self.dw { let _ = b.dock.stretch(self.dw, DOCK_H); }
+            let s = b.dock.s;
+            b.win = (wide * 6 / 10).max((self.tw * s) as i32 + 40).min(wide) & !1;
+            let h = ((DOCK_H + GAP) * s) as i32;
+            unsafe { let _ = SetWindowPos(b.dock.hwnd, Some(HWND_TOPMOST), (m.left + m.right - b.win) / 2, m.bottom - h, b.win, h, SWP_NOACTIVATE); }
+            b.dock.center(b.win, !self.moving);
+            b.dock.trim(b.win, self.tw.max(self.dw));
+        }
     }
     fn homes(&self) {
-        let (z, s) = (self.dock_zone(), self.dock.s);
         let mut h = HOME.lock().unwrap();
         h.clear();
-        for (i, it) in self.items.iter().enumerate() {
+        for b in &self.bays { let (z, s) = (b.zone(self.tw), b.dock.s); for (i, it) in self.items.iter().enumerate() {
             let x = z.left + ((ITEMS_X + i as f32 * CELL + 6.) * s) as i32;
             let rc = RECT { left: x, top: z.top + (8. * s) as i32, right: x + (32. * s) as i32, bottom: z.top + (40. * s) as i32 };
-            h.extend(it.wins.iter().map(|w| (w.0 as isize, rc)));
-        }
+            h.extend(it.wins.iter().map(|w| (w.0 as isize, b.mon.id.0 as isize, rc)));
+        } }
     }
     /// S-a schimbat ceva in dock: porneste miscarea. Cat e ascuns, totul sare direct la loc.
     fn go(&mut self) {
         if !self.moving { self.moving = true; self.then = std::time::Instant::now() }
-        if !self.dock_on { self.step(10.); self.moving = false; self.rest() }
+        if !self.bays.iter().any(|b| b.on) { self.step(10.); self.moving = false; self.rest() }
     }
     fn frame(&mut self) {
         let dt = self.then.elapsed().as_secs_f32();
@@ -955,24 +1106,25 @@ impl App {
         self.then = std::time::Instant::now();
         if self.menu.live { self.start_step(dt.min(0.032)) }
         if !self.moving { return }
-        let w = self.dock.w;
+        let w = self.dw;
         let busy = self.step(dt.min(0.032));
-        if self.dock.w != w { self.dock.center(self.win, false) }
+        if self.dw != w { for b in &mut self.bays { b.dock.center(b.win, false) } }
         if !busy { self.moving = false; self.rest() }
         if busy || self.dirty { self.dirty = false; self.draw(K::Dock) }
     }
-    fn rest(&mut self) { self.dock.center(self.win, true); self.dock.trim(self.win, self.tw) }
+    fn rest(&mut self) { for b in &mut self.bays { b.dock.center(b.win, true); b.dock.trim(b.win, self.tw) } }
     /// Muta totul cu `dt` secunde; spune daca mai e ceva de miscat.
     fn step(&mut self, dt: f32) -> bool {
         let k = |t: f32| 1. - (-dt / t).exp();
         let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
         let snap = dt > 1.;
+        let hover = self.dock().hover;
         let mut busy = false;
         for i in 0..self.mv.len() {
             let it = &self.items[i];
             let ready = self.icons.contains_key(&it.key);
             let bar = if it.wins.is_empty() { 0. } else if it.wins.contains(&self.active) { 16. } else { 5. };
-            let lit = (held.is_none() && self.dock.hover == Some(Act::Item(i))) as i32 as f32;
+            let lit = (held.is_none() && hover == Some(Act::Item(i))) as i32 as f32;
             let p = if self.press == Some(i) && held.is_none() { 0.84 } else { 1. };
             let m = &mut self.mv[i];
             if Some(i) != held { busy |= ease(&mut m.x, i as f32 * CELL, k(0.055), 0.3) }
@@ -986,8 +1138,7 @@ impl App {
         }
         self.gone.retain_mut(|g| { ease(&mut g.1.s, 0., k(0.05), 0.03); g.1.s > 0. });
         busy |= !self.gone.is_empty();
-        let mut w = self.dock.w;
-        if w != self.tw { busy |= ease(&mut w, self.tw, k(0.07), 0.3); let _ = self.dock.stretch(w, DOCK_H); self.dirty = true }
+        if self.dw != self.tw { busy |= ease(&mut self.dw, self.tw, k(0.07), 0.3); for b in &mut self.bays { let _ = b.dock.stretch(self.dw, DOCK_H); } self.dirty = true }
         if busy { self.dirty = true }
         busy
     }
@@ -999,7 +1150,7 @@ impl App {
         if !d.on {
             if (x - d.x0).abs() < 6. { return }
             d.on = true;
-            self.dock.hover = None;
+            self.bays[self.cur].dock.hover = None;
             self.tip.show(false);
         }
         let to = ((x - d.grab - ITEMS_X) / CELL).round().clamp(0., n as f32 - 1.) as usize;
@@ -1031,7 +1182,7 @@ impl App {
     fn want_icons(&mut self, keys: Vec<String>, dip: u8) {
         let k: Vec<String> = keys.into_iter().filter(|k| self.asked.insert(sized(k, dip))).collect();
         if k.is_empty() { return }
-        let px = (dip as f32 * self.dock.s) as i32;
+        let px = (dip as f32 * self.big()) as i32;
         std::thread::spawn(move || for k in k.chunks(40) {
             let mut v = apps::ask_icons(k.to_vec(), px);
             // fara raspuns aratam litera, nu un loc gol
@@ -1054,13 +1205,14 @@ impl App {
     }
     fn tip_at(&mut self, k: K, a: Act, t: &str) {
         let g = self.glass(k).unwrap();
+        let s = g.s;
         let (b, rc) = (g.rect(), g.hits.iter().find(|h| h.1 == a).map(|h| h.0));
         let Some(rc) = rc else { return };
         let w = (self.g.measure(t, 12.5, 500) + 24.).ceil().min(420.);
+        self.tip.scale(s);
         let _ = self.tip.size(w, 28.);
         self.tip.draw(&self.g, |c| c.text(t, r(8., 0., w - 16., 27.), 12.5, 500, WHITE, Al::C));
-        let s = self.dock.s;
-        let (m, _) = sys::primary();
+        let m = self.bays[self.bay_at(mid(b))].mon.m;
         let x = (b.left + ((rc.x + rc.w / 2. - w / 2.) * s) as i32).clamp(m.left + 4, m.right - (w * s) as i32 - 4);
         self.tip.place(x, b.top + ((rc.y.max(0.) - if k == K::Dock { 36. } else { 30. }) * s) as i32, HWND_TOPMOST);
         self.tip.show(true);
@@ -1068,10 +1220,11 @@ impl App {
 
     // ---------- panourile de deasupra dock-ului ----------
     fn fly_open(&mut self, k: K) {
-        let was = self.fly;
+        let (was, i) = (self.fly, self.here());
         self.fly_close();
         self.start_close(true);
-        if was == Some(k) { return }
+        if was == Some(k) && self.pop == i { return }
+        self.pop = i;
         self.tip.show(false);
         self.fly = Some(k);
         self.away = 0;
@@ -1106,9 +1259,11 @@ impl App {
     /// Panoul sta centrat pe butonul lui, cu marginea de jos lipita de dock.
     fn fly_place(&mut self, k: K, a: Act) {
         let z = self.dock_zone();
-        let s = self.dock.s;
-        let c = self.dock.hits.iter().find(|h| h.1 == a).map_or(0., |h| h.0.x + h.0.w / 2.);
+        let d = &self.bays[self.pop].dock;
+        let (s, c) = (d.s, d.hits.iter().find(|h| h.1 == a).map_or(0., |h| h.0.x + h.0.w / 2.));
+        let big = self.spot().1;
         let g = self.glass(k).unwrap();
+        g.scale(big);
         let (w, h) = g.px();
         g.place(z.left + (c * s) as i32 - w / 2, z.top - h - (8. * s) as i32, HWND_TOPMOST);
         self.draw(k);
@@ -1131,9 +1286,11 @@ impl App {
         if d == 0. { x.set_mute(!x.mute()) } else { x.set(((x.vol() + d) * 50.).round() / 50.) }
         self.level();
         if self.fly == Some(K::Sound) { return }
-        let (m, s) = sys::primary();
+        let b = &self.bays[self.here()];
+        let (m, s, on) = (b.mon.m, b.mon.s, b.on);
+        self.vol_w.scale(s);
         let (w, h) = self.vol_w.px();
-        let up = if self.dock_on { DOCK_H + GAP + 8. } else { 28. };
+        let up = if on { DOCK_H + GAP + 8. } else { 28. };
         self.vol_w.place((m.left + m.right - w) / 2, m.bottom - h - (up * s) as i32, HWND_TOPMOST);
         self.draw(K::Vol);
         self.vol_w.show(true);
@@ -1215,15 +1372,16 @@ impl App {
         if k == K::Music { self.quiet = tick() }
         self.cfg.save();
         self.draw(k);
-        self.glass(k).unwrap().show(on);
         self.stat_arm(); self.media_tick();
     }
 
     // ---------- panoul de sus ----------
     fn panel_open(&mut self) {
-        if self.open { return }
-        self.open = true;
-        let (m, s) = sys::primary();
+        let i = self.here();
+        if self.open && self.top == i { return }
+        (self.open, self.top) = (true, i);
+        let (m, s) = (self.bays[i].mon.m, self.bays[i].mon.s);
+        self.panel.scale(s);
         if self.tab == 1 { self.st.sample(true); tools::clean(false) }
         self.draw(K::Panel);
         self.panel.place((m.left + m.right) / 2 - (PW * s / 2.) as i32, m.top, HWND_TOPMOST);
@@ -1245,10 +1403,12 @@ impl App {
     fn field(&self) -> &Glass { if self.host == K::Start { &self.start } else { &self.search } }
     fn leave(&mut self, back: bool) { if self.host == K::Start { self.start_close(back) } else { self.search_close() } }
     fn search_open(&mut self, city: bool) {
-        self.start_close(false);
+        self.start_close(false); self.fly_close();
+        self.pop = self.here();
         self.host = K::Search;
         self.city = city; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
         self.panel_close();
+        self.search.scale(self.spot().1);
         let _ = self.search.size(SW_, 60.);
         self.draw(K::Search);
         self.search_place();
@@ -1258,7 +1418,7 @@ impl App {
         sys::front(self.search.hwnd);
     }
     fn search_place(&self) {
-        let (m, s) = sys::primary();
+        let (m, s) = self.spot();
         self.search.place((m.left + m.right) / 2 - (SW_ * s / 2.) as i32, m.top + (m.bottom - m.top) / 4, HWND_TOPMOST);
     }
     fn search_close(&mut self) { stop(self.ctl, T::Blink); if self.pull { self.let_go() } tools::GEN.fetch_add(1, SeqCst); self.search.show(false); self.files.clear(); self.res.clear() }
@@ -1353,15 +1513,21 @@ impl App {
 
     // ---------- desen ----------
     fn draw(&mut self, k: K) {
-        if k == K::Dock && !self.dock_on { return }
+        if k == K::Dock { for i in 0..self.bays.len() { if self.bays[i].on { self.dock_draw(i) } } return }
         let Some(mut gl) = self.glass(k).map(|g| g as *mut Glass) else { return };
         // SAFETY: `views` citeste restul starii, niciodata fereastra pe care o desenam.
         let gl = unsafe { &mut *std::mem::replace(&mut gl, std::ptr::null_mut()) };
         let me = &*self;
         gl.draw(&me.g, |c| match k {
-            K::Dock => me.v_dock(c), K::Panel => me.v_panel(c), K::Search => me.v_search(c),
+            K::Panel => me.v_panel(c), K::Search => me.v_search(c),
             K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), _ => {}
         });
+    }
+    fn dock_draw(&mut self, i: usize) {
+        // SAFETY: la fel ca mai sus, `v_dock` nu se uita la sticla pe care o desenam.
+        let gl = unsafe { &mut *(&mut self.bays[i].dock as *mut Glass) };
+        let me = &*self;
+        gl.draw(&me.g, |c| me.v_dock(c, i == me.cur));
     }
     #[cfg(feature = "probe")]
     fn dump_all(&mut self) {
@@ -1389,16 +1555,18 @@ impl App {
         let keep: Vec<usize> = (0..n).filter(|i| ["File Explorer", "Google Chrome", "Discord"].contains(&self.items[*i].name.as_str())).collect();
         self.items = keep.iter().map(|i| self.items[*i].clone()).collect();
         self.mv = keep.iter().enumerate().map(|(j, i)| Mv { x: j as f32 * CELL, ..self.mv[*i].clone() }).collect();
-        let (w, h) = (self.dock.w - (n - keep.len()) as f32 * CELL, self.dock.h);
-        let _ = self.dock.stretch(w, h);
+        self.dw -= (n - keep.len()) as f32 * CELL;
+        let _ = self.bays[0].dock.stretch(self.dw, DOCK_H);
         let me = &*self;
-        me.dock.dump(&me.g, &(d.clone() + "dock"), |c| me.v_dock(c));
+        me.bays[0].dock.dump(&me.g, &(d.clone() + "dock"), |c| me.v_dock(c, true));
         me.clock.dump(&me.g, &(d.clone() + "clock"), |c| me.v_clock(c));
         me.stats.dump(&me.g, &(d.clone() + "stats"), |c| me.v_stats(c));
         me.music.dump(&me.g, &(d.clone() + "music"), |c| me.v_music(c));
         me.panel.dump(&me.g, &(d.clone() + "p0"), |c| me.p_dump(c, 0));
         me.panel.dump(&me.g, &(d.clone() + "p1"), |c| me.p_dump(c, 1));
-        me.panel.dump(&me.g, &(d + "p2"), |c| me.p_dump(c, 2));
+        me.panel.dump(&me.g, &(d.clone() + "p2"), |c| me.p_dump(c, 2));
+        me.panel.dump(&me.g, &(d.clone() + "p3"), |c| me.p_dump(c, 3));
+        me.cal.dump(&me.g, &(d + "cal"), |c| me.v_cal(c));
     }
     #[cfg(feature = "probe")]
     fn p_dump(&self, c: &Ctx, t: u8) { self.tabs(c, t) }
@@ -1409,7 +1577,7 @@ impl App {
             if c.hit(b, Act::Ico(i)) { c.fill(b.inset(1.), 10., rgb(0xffffff, 0.15)) }
             let Some(p) = &x.pix else { continue };
             // la marimea lor, ca sa nu se incetoseze
-            let d = (p.w as f32 / self.dock.s).clamp(16., 20.);
+            let d = (p.w as f32 / self.icons_w.s).clamp(16., 20.);
             c.image(p, r((b.x + (ICO - d) / 2.).round(), (b.y + (ICO - d) / 2.).round(), d, d), 0.);
         }
     }
@@ -1450,7 +1618,8 @@ impl App {
             c.text(t, r(b.x + 42., b.y, b.w - 48., 39.), 13., 500, WHITE, Al::L);
         }
     }
-    fn v_dock(&self, c: &Ctx) {
+    /// `here`: mouse-ul e pe dockul asta, deci aici se vad lumina si apasarea.
+    fn v_dock(&self, c: &Ctx, here: bool) {
         let y = 5.;
         let mut x = 8.;
         let cell = |x: f32, w: f32, a: Act| { let b = r(x, y, w, 42.); if c.hit(r(x, 0., w, DOCK_H + GAP), a) { c.fill(b.inset(1.), 11., rgb(0xffffff, 0.13)) } b };
@@ -1464,8 +1633,9 @@ impl App {
         let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
         let one = |it: &Item, m: &Mv, on: bool, up: bool| {
             let b = r(x + m.x, y, CELL, 42.);
-            if up { c.fill(b.inset(1.), 11., rgb(0xffffff, 0.24)) } else if m.lit > 0. { c.fill(r(b.x + 1., b.y + 1., 42., 40.), 11., rgb(0xffffff, 0.13 * m.lit)) }
-            let (q, al) = (m.p * (0.4 + 0.6 * m.s), m.s);
+            let (up, lit, p) = if here { (up, m.lit, m.p) } else { (false, 0., 1.) };
+            if up { c.fill(b.inset(1.), 11., rgb(0xffffff, 0.24)) } else if lit > 0. { c.fill(r(b.x + 1., b.y + 1., 42., 40.), 11., rgb(0xffffff, 0.13 * lit)) }
+            let (q, al) = (p * (0.4 + 0.6 * m.s), m.s);
             let ic = r(b.x + 6., b.y + 3. + m.hop, 32., 32.);
             if al > 0. {
                 match self.icons.get(&it.key) {
@@ -1482,7 +1652,7 @@ impl App {
         // cea trasa se deseneaza ultima, ca sa treaca peste celelalte
         for i in (0..self.items.len()).filter(|i| Some(*i) != held).chain(held) { one(&self.items[i], &self.mv[i], self.items[i].wins.contains(&self.active), Some(i) == held) }
         // partea din dreapta tine de marginea sticlei, deci merge odata cu ea
-        x = self.dock.w - 153.;
+        x = self.dw - 153.;
         x += 4.;
         c.fill(r(x, 15., 1., 22.), 0., rgb(0xffffff, 0.18));
         x += 5.;

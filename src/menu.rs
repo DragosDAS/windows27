@@ -152,16 +152,25 @@ impl Pop {
         let y: f32 = self.rows[..i].iter().map(step).sum();
         self.to = self.to.max(y + ROW + PAD * 2. - self.gl.h).min(y).clamp(0., self.end());
     }
-    fn close(self, g: &Gfx) {
-        unsafe {
-            let h = self.gl.hwnd;
-            let _ = self.gl.pop(g, false, 110, (0.5, 0.));
-            let _ = ShowWindow(self.sh.hwnd, SW_HIDE);
-            // cat se stinge nu mai primeste clicuri
-            SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize);
-            GHOSTS.with_borrow_mut(|v| v.push((self.gl, self.sh)));
-            SetTimer(Some(h), 9, 130, None);
-        }
+    fn close(self, g: &Gfx) { bury(g, self.gl, self.sh) }
+}
+/// Se stinge incet, apoi dispare; fereastra ei cheama `gone` la ceasul 9.
+pub fn bury(g: &Gfx, gl: Glass, sh: Shade) {
+    unsafe {
+        let h = gl.hwnd;
+        let _ = gl.pop(g, false, 110, (0.5, 0.));
+        let _ = ShowWindow(sh.hwnd, SW_HIDE);
+        // cat se stinge nu mai primeste clicuri
+        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize);
+        GHOSTS.with_borrow_mut(|v| v.push((gl, sh)));
+        SetTimer(Some(h), 9, 130, None);
+    }
+}
+pub fn gone(h: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(h), 9);
+        let g = GHOSTS.with_borrow_mut(|v| v.iter().position(|x| x.0.hwnd == h).map(|i| v.remove(i)));
+        if let Some((gl, sh)) = g { let s = sh.hwnd; drop(gl); drop(sh); let _ = DestroyWindow(s); let _ = DestroyWindow(h); }
     }
 }
 /// Iconitele mici raman la marimea lor, cele mari se micsoreaza.
@@ -172,12 +181,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => { let _ = ValidateRect(Some(h), None); return LRESULT(0) }
-        WM_TIMER if w.0 == 9 => {
-            let _ = KillTimer(Some(h), 9);
-            let gone = GHOSTS.with_borrow_mut(|v| v.iter().position(|x| x.0.hwnd == h).map(|i| v.remove(i)));
-            if let Some((gl, sh)) = gone { let s = sh.hwnd; drop(gl); drop(sh); let _ = DestroyWindow(s); let _ = DestroyWindow(h); }
-            return LRESULT(0);
-        }
+        WM_TIMER if w.0 == 9 => { gone(h); return LRESULT(0) }
         _ => {}
     }
     DefWindowProcW(h, m, w, l)

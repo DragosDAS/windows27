@@ -1,13 +1,10 @@
-//! Ce li se intampla fisierelor. Copiatul, mutatul si stersul le face motorul Windows (acelasi ca in Explorer):
-//! cu fereastra lui de progres, cu intrebari cand exista deja un fisier si cu Cosul de reciclare. Noi doar
-//! notam ce s-a facut, ca sa putem da inapoi cu Ctrl+Z.
-use super::{load::Msg, post};
+//! Legatura cu restul Windows-ului: clipboard, tras cu mouse-ul si meniul de click dreapta.
+use super::work::Do;
 use crate::gfx::Pix;
 use crate::menu::{self, Row};
 use crate::sys;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -25,127 +22,9 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Clone, Debug)]
-pub enum Do { Copy(Vec<PathBuf>, PathBuf), Move(Vec<PathBuf>, PathBuf), Trash(Vec<PathBuf>), Kill(Vec<PathBuf>), Name(PathBuf, String), Undo(Vec<Back>) }
-/// Un pas inapoi.
-#[derive(Clone, Debug)]
-pub enum Back { Drop(PathBuf), Put(PathBuf, PathBuf, String) }
-#[derive(Default)]
-pub struct Out { pub made: Vec<PathBuf>, pub back: Vec<Back>, pub fail: Option<String>, pub undo: bool }
-
 pub fn shell_item(p: &Path) -> Result<IShellItem> { let u = sys::wide(&p.to_string_lossy()); unsafe { SHCreateItemFromParsingName(PCWSTR(u.as_ptr()), None) } }
-fn path_of(i: &IShellItem) -> Option<PathBuf> {
-    unsafe { let p = i.GetDisplayName(SIGDN_FILESYSPATH).ok()?; let s = p.to_string().ok(); CoTaskMemFree(Some(p.0 as _)); s.map(PathBuf::from) }
-}
 fn same(a: &Path, b: &Path) -> bool { sys::same(&a.to_string_lossy(), &b.to_string_lossy()) }
 
-#[derive(Default)]
-struct Log { ask: Vec<PathBuf>, had: Vec<PathBuf>, made: RefCell<Vec<PathBuf>>, back: RefCell<Vec<Back>>, undo: bool, err: Cell<HRESULT> }
-#[implement(IFileOperationProgressSink)]
-struct Sink(Rc<Log>);
-impl Log {
-    /// Ne intereseaza doar ce am cerut noi, nu si fiecare fisier din interiorul unui folder.
-    fn mine(&self, i: Ref<IShellItem>, hr: HRESULT) -> Option<PathBuf> {
-        if hr.is_err() { if self.err.get().is_ok() { self.err.set(hr) } return None }
-        let p = path_of(i.as_ref()?)?;
-        self.ask.iter().any(|a| same(a, &p)).then_some(p)
-    }
-    fn new(&self, i: Ref<IShellItem>) -> Option<PathBuf> { let p = path_of(i.as_ref()?)?; self.made.borrow_mut().push(p.clone()); Some(p) }
-}
-fn split(p: &Path) -> (PathBuf, String) { (p.parent().unwrap_or(p).into(), p.file_name().unwrap_or_default().to_string_lossy().into()) }
-impl IFileOperationProgressSink_Impl for Sink_Impl {
-    fn StartOperations(&self) -> Result<()> { Ok(()) }
-    fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
-    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostRenameItem(&self, _: u32, i: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, n: Ref<IShellItem>) -> Result<()> {
-        if let Some(old) = self.0.mine(i, hr) { if let Some(new) = self.0.new(n) { let (d, n) = split(&old); self.0.back.borrow_mut().push(Back::Put(new, d, n)) } }
-        Ok(())
-    }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostMoveItem(&self, _: u32, i: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, n: Ref<IShellItem>) -> Result<()> {
-        if let Some(old) = self.0.mine(i, hr) { if let Some(new) = self.0.new(n) {
-            // doua foldere unite nu se mai pot desparti
-            if !self.0.had.iter().any(|h| same(h, &new)) { let (d, n) = split(&old); self.0.back.borrow_mut().push(Back::Put(new, d, n)) }
-        } }
-        Ok(())
-    }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostCopyItem(&self, _: u32, i: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, n: Ref<IShellItem>) -> Result<()> {
-        if self.0.mine(i, hr).is_some() { if let Some(new) = self.0.new(n) { if !self.0.had.iter().any(|h| same(h, &new)) { self.0.back.borrow_mut().push(Back::Drop(new)) } } }
-        Ok(())
-    }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn PostDeleteItem(&self, _: u32, i: Ref<IShellItem>, hr: HRESULT, n: Ref<IShellItem>) -> Result<()> {
-        if let Some(old) = self.0.mine(i, hr) { if let Some(bin) = n.as_ref().and_then(path_of) { let (d, n) = split(&old); self.0.back.borrow_mut().push(Back::Put(bin, d, n)) } }
-        Ok(())
-    }
-    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
-    fn ResetTimer(&self) -> Result<()> { Ok(()) }
-    fn PauseTimer(&self) -> Result<()> { Ok(()) }
-    fn ResumeTimer(&self) -> Result<()> { Ok(()) }
-}
-
-pub fn start(own: HWND, d: Do) {
-    let own = own.0 as isize;
-    super::load::shell(move || {
-        let (made, back, fail, undo) = match run(HWND(own as _), &d) { Ok(l) => (l.made.take(), l.back.take(), (l.err.get().is_err() && !gave_up(l.err.get())).then(|| why(l.err.get())), l.undo), Err(e) => (vec![], vec![], (!gave_up(e.code())).then(|| why(e.code())), false) };
-        post(Msg::Done(Out { made, back, fail, undo }))
-    });
-}
-/// Oprit de tine din fereastra Windows, nu o eroare.
-fn gave_up(h: HRESULT) -> bool { matches!(h.0 as u32, 0x8027_0000 | 0x8000_4004 | 0x8007_04C7) }
-fn why(h: HRESULT) -> String { format!("Didn't work: {}", h.message().trim().trim_end_matches('.')) }
-fn run(own: HWND, d: &Do) -> Result<Rc<Log>> {
-    unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        op.SetOwnerWindow(own)?;
-        let mut log = Log::default();
-        let into = |v: &[PathBuf], to: &Path| -> Vec<PathBuf> { v.iter().filter_map(|p| p.file_name()).map(|n| to.join(n)).filter(|p| p.exists()).collect() };
-        let mut f = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
-        match d {
-            Do::Copy(v, to) => {
-                log.ask = v.clone();
-                // copie langa original: Windows ii da singur alt nume
-                if v.iter().all(|p| p.parent().is_some_and(|q| same(q, to))) { f |= FOF_RENAMEONCOLLISION } else { log.had = into(v, to) }
-            }
-            Do::Move(v, to) => { log.ask = v.clone(); log.had = into(v, to) }
-            Do::Trash(v) => { log.ask = v.clone(); f |= FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING; op.SetOperationFlags(FILEOPERATION_FLAGS(f.0 as _))?; f |= FILEOPERATION_FLAGS(FOFX_RECYCLEONDELETE.0 as _) }
-            Do::Kill(v) => { log.ask = v.clone(); f = FILEOPERATION_FLAGS(FOF_WANTNUKEWARNING.0 as _) }
-            Do::Name(p, _) => log.ask = vec![p.clone()],
-            Do::Undo(_) => { log.undo = true; f |= FOF_NOCONFIRMATION | FILEOPERATION_FLAGS(FOFX_RECYCLEONDELETE.0 as _) }
-        }
-        op.SetOperationFlags(FILEOPERATION_FLAGS(f.0 as _))?;
-        let log = Rc::new(log);
-        let sink: IFileOperationProgressSink = Sink(log.clone()).into();
-        let id = op.Advise(&sink)?;
-        match d {
-            Do::Copy(v, to) => { let t = shell_item(to)?; for p in v { op.CopyItem(&shell_item(p)?, &t, None, None)? } }
-            Do::Move(v, to) => { let t = shell_item(to)?; for p in v { op.MoveItem(&shell_item(p)?, &t, None, None)? } }
-            Do::Trash(v) | Do::Kill(v) => for p in v { op.DeleteItem(&shell_item(p)?, None)? },
-            Do::Name(p, n) => { let n = sys::wide(n); op.RenameItem(&shell_item(p)?, PCWSTR(n.as_ptr()), None)? }
-            Do::Undo(v) => for b in v.iter().rev() {
-                match b {
-                    Back::Drop(p) => op.DeleteItem(&shell_item(p)?, None)?,
-                    Back::Put(from, d, n) => {
-                        let n = sys::wide(n);
-                        let i = shell_item(from)?;
-                        if from.parent().is_some_and(|q| same(q, d)) { op.RenameItem(&i, PCWSTR(n.as_ptr()), None)? } else { op.MoveItem(&i, &shell_item(d)?, PCWSTR(n.as_ptr()), None)? }
-                    }
-                }
-            },
-        }
-        let r = op.PerformOperations();
-        let _ = op.Unadvise(id);
-        if let Err(e) = r { if log.back.borrow().is_empty() { return Err(e) } }
-        // perechea $I a unui fisier scos din Cos ramane uneori in urma; fara fisierul ei, e un rand gol in Cos
-        // ce s-a intors la locul lui ramane ales
-        if let Do::Undo(v) = d { *log.made.borrow_mut() = v.iter().filter_map(|b| if let Back::Put(_, d, n) = b { Some(d.join(n)) } else { None }).filter(|p| p.exists()).collect() }
-        if let Do::Undo(v) = d { for b in v { if let Back::Put(from, ..) = b { let (q, n) = split(from); if let Some(x) = n.strip_prefix("$R") { if !from.exists() { let _ = std::fs::remove_file(q.join(format!("$I{x}"))); } } } } }
-        Ok(log)
-    }
-}
 /// Un nume liber pentru un folder nou.
 pub fn new_dir(d: &Path) -> std::io::Result<PathBuf> {
     for i in 1.. {
@@ -311,7 +190,6 @@ pub fn drag(v: &[PathBuf], pic: Option<Pix>) {
     }
 }
 
-// ---------- meniul de la clic dreapta ----------
 // ---------- meniul de click dreapta ----------
 enum Want { Sub(menu::Sub), Run(usize, POINT), End }
 /// Optiunile celorlalte programe se incarca pe un fir separat: meniul nostru e deja pe ecran pana raspund ele.
@@ -460,7 +338,7 @@ unsafe fn call(c: &IContextMenu, own: HWND, dir: &Path, a: PCSTR, w: PCWSTR, p: 
     let mut i = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE | CMIC_MASK_ASYNCOK, hwnd: own, lpVerb: a, lpVerbW: w, lpDirectoryW: PCWSTR(d.as_ptr()), nShow: SW_SHOWNORMAL.0, ptInvoke: p, ..Default::default() };
     if sys_down(0x10) { i.fMask |= CMIC_MASK_SHIFT_DOWN }
     if sys_down(0x11) { i.fMask |= CMIC_MASK_CONTROL_DOWN }
-    if let Err(e) = c.InvokeCommand(&i as *const _ as _) { if !gave_up(e.code()) { crate::log(&format!("meniu: {e}")) } }
+    if let Err(e) = c.InvokeCommand(&i as *const _ as _) { if !super::work::gave_up(e.code()) { crate::log(&format!("meniu: {e}")) } }
 }
 fn sys_down(v: i32) -> bool { unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(v) < 0 } }
 /// O comanda Windows dupa nume, fara meniu: proprietati, trimitere.

@@ -48,11 +48,13 @@ impl App {
         // ce s-a instalat intre timp apare singur, fara sa asteptam dupa lista
         if tick() - self.listed > 60_000 { self.listed = tick(); std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), vec![]))); }
         // dock-ul vine si el, chiar daca o aplicatie e pe tot ecranul
-        self.peek = true;
+        self.pop = self.here();
+        self.bays[self.pop].peek = true;
         self.recheck();
         timer(self.ctl, T::Peek, 900);
+        let (m, s) = self.spot();
+        self.start.scale(s);
         let _ = self.start.size(MW, MH);
-        let (m, s) = sys::primary();
         let (w, h) = self.start.px();
         self.start.hover = None;
         self.draw(K::Start);

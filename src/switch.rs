@@ -49,6 +49,12 @@ impl App {
         self.fly_close(); self.panel_close(); self.tip.show(false);
         if self.menu.on { self.start_close(false) }
         self.sw.on = true;
+        self.pop = self.here();
+        let s = self.spot().1;
+        if s != self.switch_w.s {
+            self.switch_w.scale(s);
+            if let (Some(d), Ok(c)) = (self.sw.ring.take(), self.switch_w.body.Children()) { let _ = c.Remove(&d.vis); }
+        }
         self.switch_fill();
         let n = self.sw.cards.len();
         if n == 0 { return self.switch_end() }
@@ -62,7 +68,7 @@ impl App {
     /// Alege cea mai mare dimensiune la care incap toate.
     fn switch_fill(&mut self) {
         let list = self.switch_list();
-        let (m, s) = sys::primary();
+        let (m, s) = self.spot();
         let (mw, mh) = ((m.right - m.left) as f32 / s * 0.88 - 2. * PAD, (m.bottom - m.top) as f32 / s * 0.84 - 2. * PAD);
         let (gap, asp): (f32, Vec<f32>) = (8., list.iter().map(|x| { let (w, h) = sys::full_size(x.0); w as f32 / h as f32 }).collect());
         let (mut rows, mut ph) = (vec![], 0.);
@@ -105,7 +111,7 @@ impl App {
         #[cfg(feature = "probe")]
         let t = std::time::Instant::now();
         let first = !self.switch_w.shown.get();
-        let (m, s) = sys::primary();
+        let (m, s) = self.spot();
         let (w, h) = self.switch_w.px();
         self.switch_w.hover = None;
         if self.sw.ring.is_none() {
@@ -115,7 +121,7 @@ impl App {
         let px = |a: R| R { x: (a.x * s).round(), y: (a.y * s).round(), w: (a.w * s).round(), h: (a.h * s).round() };
         self.sw.pics = None;
         match Pics::new(self.pics, if first { FADE } else { 0 }) {
-            Ok(mut p) => { for c in &mut self.sw.cards { c.seen = p.add(c.h, px(c.v), 7. * s) } p.done(); self.sw.pics = Some(p) }
+            Ok(mut p) => { for c in &mut self.sw.cards { c.seen = !(sys::class_of(c.h) == "AburFisiere" && unsafe { IsIconic(c.h).as_bool() }) && p.add(c.h, px(c.v), 7. * s) } p.done(); self.sw.pics = Some(p) }
             Err(e) => crate::log(&format!("alt+tab: {e}")),
         }
         self.switch_ring(false);

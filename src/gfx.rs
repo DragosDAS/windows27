@@ -149,6 +149,12 @@ impl Ctx<'_> {
     pub fn inside(&self, a: R, f: impl FnOnce()) {
         unsafe { self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED); f(); self.dc.PopAxisAlignedClip(); }
     }
+    /// Tot ce deseneaza `f`, cu opacitatea `k`.
+    pub fn ghost(&self, a: R, k: f32, f: impl FnOnce()) {
+        if k >= 1. { return f() }
+        let p = D2D1_LAYER_PARAMETERS1 { contentBounds: a.d2d(), maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED, maskTransform: Matrix3x2::identity(), opacity: k.max(0.), ..Default::default() };
+        unsafe { self.dc.PushLayer(&p, None); f(); self.dc.PopLayer(); }
+    }
     pub fn grad(&self, a: R, rad: f32, c0: Col, c1: Col, outline: bool) {
         unsafe {
             let st = [D2D1_GRADIENT_STOP { position: 0., color: c0 }, D2D1_GRADIENT_STOP { position: 1., color: c1 }];
@@ -334,6 +340,13 @@ impl Glass {
         self.clip.SetTopLeftRadius(q)?; self.clip.SetTopRightRadius(q)?; self.clip.SetBottomLeftRadius(q)?; self.clip.SetBottomRightRadius(q)?;
         Ok(())
     }
+    /// Pe un monitor cu alta scara.
+    pub fn scale(&mut self, s: f32) {
+        if self.s == s { return }
+        self.s = s; self.cap = 0.;
+        let (w, h) = (self.w, self.h);
+        if w > 0. { let _ = self.stretch(w, h); }
+    }
     /// Sticla sta la mijlocul unei ferestre mai late, care nu se misca.
     pub fn center(&mut self, win: i32, rest: bool) {
         self.ox = (win - self.px().0) / 2;
@@ -458,19 +471,21 @@ impl Glass {
         self.body.StartAnimation(h!("Opacity"), &a)
     }
     /// Apare crescand putin dintr-un punct (0..1 din latime si inaltime), sau dispare la fel.
-    pub fn pop(&self, g: &Gfx, open: bool, ms: i64, at: (f32, f32)) -> Result<()> {
+    pub fn pop(&self, g: &Gfx, open: bool, ms: i64, at: (f32, f32)) -> Result<()> { self.zoom(g, open, ms, at, if open { 0.94 } else { 0.96 }, 0.6) }
+    /// `k`: cat de mica e la capatul celalalt; `lit`: dupa ce parte din drum se vede de tot.
+    pub fn zoom(&self, g: &Gfx, open: bool, ms: i64, at: (f32, f32), k: f32, lit: f32) -> Result<()> {
         let (w, h) = self.px();
         self.body.SetCenterPoint(Vector3 { X: w as f32 * at.0, Y: h as f32 * at.1, Z: 0. })?;
         let e = g.comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1. }, Vector2 { X: 0.3, Y: 1. })?;
         let v = |k: f32| Vector3 { X: k, Y: k, Z: 1. };
         let t = windows::Foundation::TimeSpan { Duration: ms * 10_000 };
-        let (a, b) = if open { (0.94, 1.) } else { (1., 0.96) };
+        let (a, b) = if open { (k, 1.) } else { (1., k) };
         let s = g.comp.CreateVector3KeyFrameAnimation()?;
         s.InsertKeyFrame(0., v(a))?; s.InsertKeyFrameWithEasingFunction(1., v(b), &e)?; s.SetDuration(t)?;
         self.body.StartAnimation(h!("Scale"), &s)?;
         let o = g.comp.CreateScalarKeyFrameAnimation()?;
         let (a, b) = if open { (0., 1.) } else { (1., 0.) };
-        o.InsertKeyFrame(0., a)?; if open { o.InsertKeyFrame(0.6, 1.)? } o.InsertKeyFrame(1., b)?; o.SetDuration(t)?;
+        o.InsertKeyFrame(0., a)?; if open { o.InsertKeyFrame(lit, 1.)? } o.InsertKeyFrame(1., b)?; o.SetDuration(t)?;
         self.body.StartAnimation(h!("Opacity"), &o)
     }
 }

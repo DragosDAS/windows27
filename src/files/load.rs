@@ -1,5 +1,5 @@
 //! Tot ce dureaza: citit foldere, iconite, miniaturi, cautare. Ruleaza pe fire separate, ca fereastra sa nu astepte niciodata.
-use super::{ops, post};
+use super::{ask, post, work};
 use crate::{apps, gfx::Pix, sys};
 use std::collections::VecDeque;
 use std::os::windows::fs::MetadataExt;
@@ -30,7 +30,8 @@ pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>), Done(ops::Out), Changed(u32), Go(PathBuf),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>), Done(work::Out), Changed(u32), Go(PathBuf),
+    Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
 
@@ -49,7 +50,7 @@ pub fn start() {
     for _ in 0..3 {
         shell(|| loop {
             let j = { let mut q = JOBS.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j } q = BELL.wait(q).unwrap() } };
-            work(j);
+            toil(j);
         });
     }
 }
@@ -269,7 +270,12 @@ fn thumb(p: &Path, px: u32, z: (u32, u32)) -> Option<Pix> {
     let f = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | if away(p) || cloud(p) { SIIGBF_INCACHEONLY } else { SIIGBF(0) };
     unsafe { image(p, px, px, f).map(|i| cut(i, z)) }
 }
-fn work(j: Job) {
+/// Miniatura, sau iconita daca fisierul n-are asa ceva.
+pub fn face(p: &Path, px: u32) -> (Option<Pix>, bool) {
+    if let Some(i) = (!p.is_dir()).then(|| thumb(p, px, (px, px))).flatten() { return (Some(i), true) }
+    (unsafe { image(p, 96, 96, SIIGBF_ICONONLY) }, false)
+}
+fn toil(j: Job) {
     unsafe {
         match j {
             Job::Icon(k, p, px) => { let i = image(&p, px, px, SIIGBF_ICONONLY); post(Msg::Icon(k, px, i)) }

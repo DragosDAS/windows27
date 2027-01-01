@@ -1,15 +1,17 @@
 //! Fereastra de fisiere. Are procesul ei: cat e inchisa nu ocupa nimic, iar ce incarca Windows pentru
 //! miniaturi si meniuri (extensii ale altor programe) nu ajunge niciodata in dock.
+mod ask;
 mod load;
 mod ops;
 mod view;
+mod work;
 use crate::app::{tick, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
 use crate::sys;
 use load::{Disk, Ent, Info, Job, Msg};
 use crate::menu::{self, gap, row, Row};
-use ops::{Back, Do};
+use work::{Back, Do};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -36,6 +38,8 @@ const CLASS: PCWSTR = w!("AburFisiere");
 pub const AUMID: &str = "Abur.Fisiere";
 const A_BOX: u32 = WM_APP + 1;
 const A_FIT: u32 = WM_APP + 2;
+/// din dock: redeschide-te; `w` e mijlocul iconitei, pe orizontala
+pub const A_RISE: u32 = WM_APP + 6;
 #[cfg(feature = "probe")]
 const A_TEST: u32 = WM_APP + 9;
 const RAD: f32 = 26.;
@@ -50,6 +54,9 @@ const T_TIP: usize = 3;
 const T_HOLD: usize = 4;
 const T_LATE: usize = 5;
 const T_TIDY: usize = 6;
+const T_WORK: usize = 7;
+const T_BYE: usize = 8;
+const T_RISE: usize = 9;
 
 static BOX: Mutex<Vec<Msg>> = Mutex::new(vec![]);
 static WND: AtomicIsize = AtomicIsize::new(0);
@@ -114,6 +121,8 @@ pub struct Files {
     focus: Focus, ed: Field, off: f32, lit: bool, idle: u32, clicks: (u64, f32, u8), typed: (String, u64),
     press: Option<Press>, at: (f32, f32), inside: bool, tip_for: Option<(String, R)>, hold: Option<usize>,
     cut: HashSet<PathBuf>, cut_id: u32, undo: Vec<Vec<Back>>, busy: u32, say: Option<(String, bool)>,
+    /// operatiile in curs, intrebarea de pe ecran si cele care asteapta; `quit`: inchisa, dar mai are de lucru
+    tasks: Vec<ask::Task>, card: Option<ask::Card>, dlg: Option<ask::Dlg>, line: VecDeque<(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>)>, quit: bool,
 }
 
 /// „Acest PC”, ca argument: calea lui e goala.
@@ -193,7 +202,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
             look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
             focus: Focus::List, ed: Field::default(), off: 0., lit: false, idle: 0, clicks: (0, 0., 0), typed: (String::new(), 0),
-            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None,
+            press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false,
         });
         f.fill_places();
         if let Some(p) = pick { f.want = vec![p]; f.show_want = true }
@@ -205,8 +214,10 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         let _ = AddClipboardFormatListener(h);
         #[cfg(feature = "probe")]
         crate::log(&format!("fisiere: gata de afisat in {:?}", t0.elapsed()));
-        let _ = ShowWindow(h, if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
-        sys::front(h);
+        // in probe nu luam tastele omului
+        let test = cfg!(feature = "probe") && std::env::var_os("ABUR_PROBA").is_some();
+        let _ = ShowWindow(h, if test { SW_SHOWNOACTIVATE } else if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        if !test { sys::front(h) }
         with(|f| f.fit());
         crate::mem("fisiere deschis");
         let mut m = MSG::default();
@@ -226,6 +237,8 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         Ok(())
     }
 }
+/// Fara animatiile Windows, cat o facem noi.
+unsafe fn still(h: HWND, on: bool) { let v = BOOL::from(on); let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4); }
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 /// Unde se deschide: unde ai lasat-o ultima data, putin mutata daca mai e una deschisa acolo.
 fn place(c: &Cfg) -> ([i32; 4], f32) {
@@ -267,6 +280,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (760. * s) as i32, y: (440. * s) as i32 };
             return LRESULT(0);
         }
+        // Dockul ne redeschide: crestem singuri din iconita lui, cu sticla adevarata de la inceput. Animatia Windows
+        // ar avea in spate doar tapetul si la sfarsit s-ar schimba brusc.
+        A_RISE => {
+            still(h, true);
+            with(|f| { let _ = f.gl.body.StopAnimation(h!("Opacity")); let _ = f.gl.body.SetOpacity(0.); });
+            let _ = ShowWindow(h, SW_RESTORE);
+            with(|f| { f.fit(); f.rise(w.0 as u16 as i16 as i32) });
+            SetTimer(Some(h), T_RISE, 320, None);
+            return LRESULT(1);
+        }
         WM_NCACTIVATE => return LRESULT(1),
         WM_NCPAINT => return LRESULT(0),
         WM_ERASEBKGND => return LRESULT(1),
@@ -307,14 +330,14 @@ impl Files {
                 #[cfg(feature = "probe")]
                 A_TEST => { self.test(w.0, l.0); ok }
                 WM_SIZE => { if w.0 as u32 != SIZE_MINIMIZED { self.fit() } else { self.shade.show(&self.g, false) } ok }
-                WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h) } None }
+                WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h); self.small_follow() } None }
                 WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.rescale((w.0 & 0xFFFF) as f32 / 96.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.lw = 0.; self.fit(); ok }
                 WM_SETTINGCHANGE => { let b = sys::transparency(); self.gl.set_blur(b); self.chrome(None); None }
                 WM_ACTIVATE => { if w.0 & 0xFFFF == 0 { self.tip_off(); self.lit = false; self.chrome_ed() } else { self.look_again() } None }
                 WM_CLIPBOARDUPDATE => { if !self.cut.is_empty() && GetClipboardSequenceNumber() != self.cut_id { self.cut.clear(); self.repaint() } ok }
                 WM_DEVICECHANGE => { load::find_disks(); None }
                 WM_TIMER => { self.timer(w.0); ok }
-                WM_CLOSE => { self.remember(); let _ = ShowWindow(self.shade.hwnd, SW_HIDE); None }
+                WM_CLOSE => if self.leave_now() { None } else { ok },
                 WM_MOUSEMOVE => { self.moved(p); ok }
                 WM_MOUSELEAVE => { self.inside = false; self.at = (-1., -1.); self.hover(); ok }
                 WM_NCMOUSEMOVE => { if w.0 as u32 == HTMAXBUTTON { let s = xy(l.0); self.at = self.to_client(s); let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); self.hover(); return ok } if self.gl.hover.is_some() { self.at = (-1., -1.); self.hover() } None }
@@ -363,6 +386,7 @@ impl Files {
         self.gl.s = s;
         self.tiles.clear(); let _ = self.flow.Children().and_then(|c| c.RemoveAll()); let _ = self.flow.Children().and_then(|c| c.InsertAtTop(&self.over));
         self.roll = None; self.tip = None; self.pen = None; self.icons.clear(); self.asked.clear(); self.thumbs.clear();
+        self.small_scale();
         if let Ok(t) = Tile::new(&self.g, view::BAR_W, view::BAR_H, s) { let _ = self.act.vis.Parent().and_then(|p| p.Children()).and_then(|c| { c.Remove(&self.act.vis)?; c.InsertAtTop(&t.vis) }); let _ = t.vis.SetOpacity(0.); self.act = t; self.act_on = false; }
     }
     fn fit(&mut self) {
@@ -381,8 +405,12 @@ impl Files {
             self.sync();
             self.chrome(None);
             self.bar_place();
-            if IsWindowVisible(self.h).as_bool() { self.shade.fit(self.h); self.shade.show(&self.g, !z) }
+            if IsWindowVisible(self.h).as_bool() { self.shade.fit(self.h); self.shade.show(&self.g, !z); self.small_follow() }
         }
+    }
+    fn rise(&self, x: i32) {
+        let b = self.gl.rect();
+        let _ = self.gl.zoom(&self.g, true, 230, ((x - b.left) as f32 / (b.right - b.left).max(1) as f32, 1.), 0.5, 0.25);
     }
     fn place_view(&self) {
         let (l, s) = (self.lay(), self.gl.s);
@@ -558,6 +586,8 @@ impl Files {
             Msg::Info(p, i) => if p == self.info_ask { self.info = Some((p, i)); self.chrome_panel() },
             Msg::Disks(v) => { self.disks = v; self.fill_places(); if self.pc() { self.refresh() } self.chrome(None) }
             Msg::Go(p) => self.open_dir(p),
+            Msg::Job(l) => self.task(l),
+            Msg::Ask(q, tx) => self.quiz(q, tx),
             Msg::Done(o) => {
                 self.busy = self.busy.saturating_sub(1);
                 if !o.undo && !o.back.is_empty() { self.undo.push(o.back); if self.undo.len() > 50 { self.undo.remove(0); } }
@@ -1000,20 +1030,20 @@ impl Files {
         if v.iter().any(|f| to.starts_with(f)) { return self.tell("Can't put a folder inside itself.".into(), false) }
         if cut && v.iter().all(|f| f.parent() == Some(&to)) { return }
         self.busy += 1;
-        ops::start(self.h, if cut { Do::Move(v, to) } else { Do::Copy(v, to) });
+        work::start(self.h, if cut { Do::Move(v, to) } else { Do::Copy(v, to) });
         if cut { self.cut.clear(); unsafe { if OpenClipboard(Some(self.h)).is_ok() { let _ = EmptyClipboard(); let _ = CloseClipboard(); } } }
     }
     fn trash(&mut self, forever: bool) {
         let v = self.chosen();
         if v.is_empty() || self.pc() { return }
         self.busy += 1;
-        ops::start(self.h, if forever { Do::Kill(v) } else { Do::Trash(v) })
+        work::start(self.h, if forever { Do::Kill(v) } else { Do::Trash(v) })
     }
     fn undo(&mut self) {
         if self.busy > 0 { return }
         let Some(b) = self.undo.pop() else { return self.tell("Nothing to undo.".into(), false) };
         self.busy += 1;
-        ops::start(self.h, Do::Undo(b))
+        work::start(self.h, Do::Undo(b))
     }
     fn new_dir(&mut self) {
         if self.seek.is_some() || self.pc() { return }
@@ -1053,7 +1083,7 @@ impl Files {
             let n = self.ed.s.trim().trim_end_matches('.').to_string();
             let old = p.file_name().unwrap_or_default().to_string_lossy().to_string();
             if keep && !n.is_empty() && n != old {
-                if !sys::same(&n, &old) && p.with_file_name(&n).exists() { self.tell(format!("“{n}” already exists here."), false) } else { self.busy += 1; ops::start(self.h, Do::Name(p.clone(), n)) }
+                if !sys::same(&n, &old) && p.with_file_name(&n).exists() { self.tell(format!("“{n}” already exists here."), false) } else { self.busy += 1; work::start(self.h, Do::Name(p.clone(), n)) }
             }
             if let Some(i) = self.ents.iter().position(|e| e.path == *p) { self.paint_of(i) }
         }
@@ -1219,6 +1249,9 @@ impl Files {
                 T_TIP => { let _ = KillTimer(Some(self.h), T_TIP); self.tip_show() }
                 T_HOLD => if matches!(self.press, Some(Press::Band(..))) { let p = self.to_client(sys::cursor()); let _ = KillTimer(Some(self.h), T_HOLD); self.band_to(p) } else { let _ = KillTimer(Some(self.h), T_HOLD); },
                 T_LATE => { let _ = KillTimer(Some(self.h), T_LATE); if matches!(self.focus, Focus::Name(_)) || self.press.is_some() { SetTimer(Some(self.h), T_LATE, 400, None); } else { self.refresh() } }
+                T_WORK => self.work(),
+                T_BYE => self.bye(),
+                T_RISE => { let _ = KillTimer(Some(self.h), T_RISE); still(self.h, false) }
                 T_TIDY => { let _ = KillTimer(Some(self.h), T_TIDY); self.thin(60); self.g.tidy(); crate::mem("fisiere curatat"); sys::trim() }
                 _ => {}
             }
@@ -1230,6 +1263,16 @@ impl Files {
     fn test(&mut self, w: usize, _l: isize) {
         match w {
             3 => return LAG.with_borrow_mut(|l| { let n = l.len().max(1); let mut d: Vec<f32> = l.iter().map(|x| x.0).collect(); let mut k: Vec<f32> = l.iter().map(|x| x.1).collect(); d.sort_by(f32::total_cmp); k.sort_by(f32::total_cmp); let at = |v: &[f32], p: f32| v.get((n as f32 * p) as usize).copied().unwrap_or(0.); crate::log(&format!("CADRE {n}: intre ele p50 {:.1} p95 {:.1} max {:.1} ms; munca p50 {:.2} p95 {:.2} max {:.2} ms", at(&d, 0.5), at(&d, 0.95), at(&d, 0.9999), at(&k, 0.5), at(&k, 0.95), at(&k, 0.9999))); l.clear() }),
+            5 => return crate::log(&format!("MICI busy={} undo={} say={:?}\n{}", self.busy, self.undo.len(), self.say, self.small_state())),
+            // ce sa faca scrie in fisierul dat prin ABUR_PROBA: comanda, destinatia, apoi cate un fisier pe rand
+            6 => {
+                let t = std::fs::read_to_string(std::env::var("ABUR_PROBA").unwrap_or_default()).unwrap_or_default();
+                let mut l = t.trim_start_matches('\u{feff}').lines();
+                let (what, to, v) = (l.next().unwrap_or("").to_string(), PathBuf::from(l.next().unwrap_or("")), l.map(PathBuf::from).collect::<Vec<_>>());
+                if what == "undo" { return self.undo() }
+                self.busy += 1;
+                return work::start(self.h, match what.as_str() { "copy" => Do::Copy(v, to), "move" => Do::Move(v, to), "trash" => Do::Trash(v), _ => Do::Kill(v) });
+            }
             1 => { crate::mem("inainte de desen"); for _ in 0..10 { self.repaint() } return crate::mem("dupa 10 desene ale listei") }
             2 => { crate::mem("inainte de rama"); for _ in 0..10 { self.chrome(None) } return crate::mem("dupa 10 desene ale ramei") }
             _ => {}
@@ -1279,7 +1322,7 @@ impl Files {
     }
 }
 fn drag_over(p: Option<POINT>) -> Option<PathBuf> { with(|f| f.aim(p)).flatten() }
-fn act(h: HWND, d: Do) { with(|f| f.busy += 1); ops::start(h, d) }
+fn act(h: HWND, d: Do) { with(|f| f.busy += 1); work::start(h, d) }
 
 /// Deschide un fisier cu programul lui. O scurtatura catre un folder ramane la noi.
 fn run_file(h: HWND, p: PathBuf) {

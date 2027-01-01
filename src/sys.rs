@@ -26,13 +26,46 @@ pub fn taskbar() -> Option<HWND> {
         }
     }
 }
-/// Fara sa asteptam: bara e a altui program, care poate fi blocat.
-pub fn taskbar_show(on: bool) {
-    if let Some(h) = taskbar() { unsafe { let _ = ShowWindowAsync(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
+/// Bara principala si cele de pe celelalte monitoare.
+fn bars() -> Vec<HWND> {
+    let (mut v, mut h): (Vec<HWND>, _) = (taskbar().into_iter().collect(), None);
+    unsafe { while let Ok(x) = FindWindowExW(None, h, w!("Shell_SecondaryTrayWnd"), None) { v.push(x); h = Some(x) } }
+    v
 }
+pub fn is_bar(h: HWND) -> bool { Some(h) == taskbar() || class_of(h) == "Shell_SecondaryTrayWnd" }
+/// Fara sa asteptam: barele sunt ale altui program, care poate fi blocat.
+pub fn taskbar_show(on: bool) { for h in bars() { unsafe { let _ = ShowWindowAsync(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } } }
 /// Desktopul Windows asa cum era inainte de noi.
 pub fn restore() { taskbar_show(true); taskbar_auto(false); }
 
+/// Un monitor: dreptunghiul intreg, scara, si numele dupa care il recunoastem cand revine.
+#[derive(Clone, PartialEq)]
+pub struct Mon { pub id: HMONITOR, pub name: [u16; 32], pub m: RECT, pub s: f32 }
+fn mon(id: HMONITOR) -> Option<(Mon, RECT)> {
+    unsafe {
+        let mut i = MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
+        if !GetMonitorInfoW(id, &mut i as *mut _ as _).as_bool() { return None }
+        let (mut x, mut y) = (96, 96);
+        let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(id, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        Some((Mon { id, name: i.szDevice, m: i.monitorInfo.rcMonitor, s: x as f32 / 96. }, i.monitorInfo.rcWork))
+    }
+}
+fn screens() -> Vec<(Mon, RECT)> {
+    unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL { (*(l.0 as *mut Vec<HMONITOR>)).push(h); BOOL(1) }
+    let mut v: Vec<HMONITOR> = vec![];
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut v as *mut _ as isize)); }
+    v.into_iter().filter_map(mon).collect()
+}
+/// Toate monitoarele, cel principal primul; coltul lui e mereu in 0,0.
+#[cfg(feature = "probe")]
+pub static FAKE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn monitors() -> Vec<Mon> {
+    let mut v: Vec<Mon> = screens().into_iter().map(|x| x.0).collect();
+    v.sort_by_key(|m| ((m.m.left, m.m.top) != (0, 0), m.m.left, m.m.top));
+    #[cfg(feature = "probe")]
+    if v.len() > 1 { match FAKE.load(std::sync::atomic::Ordering::SeqCst) { 1 => { v.pop(); } 2 => v.last_mut().unwrap().s = 1.25, _ => {} } }
+    v
+}
 /// Monitorul principal: dreptunghi complet si scara.
 pub fn primary() -> (RECT, f32) {
     unsafe {
@@ -97,23 +130,25 @@ pub fn is_desktop(h: HWND) -> bool { matches!(class_of(h).as_str(), "Progman" | 
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cover { None, Touch, Maximized, Fullscreen }
-/// Ce acopera monitorul principal acum, indiferent ce fereastra e activa.
+/// Ce acopera acum fiecare monitor, indiferent ce fereastra e activa: (monitorul, dreptunghiul lui, locul dock-ului).
 /// Touch = o fereastra obisnuita ajunge peste locul dock-ului.
-pub fn cover(dock: RECT) -> Cover {
-    let (m, _) = primary();
-    let mut out = Cover::None;
+pub fn covers(v: &[(HMONITOR, RECT, RECT)]) -> Vec<Cover> {
+    let mut out = vec![Cover::None; v.len()];
+    let done = |c: &Cover| matches!(c, Cover::Maximized | Cover::Fullscreen);
     for h in top() {
+        if out.iter().all(done) { break }
         unsafe {
             if !is_app(h) || IsIconic(h).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 { continue }
             let mut w = RECT::default();
             if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut w as *mut _ as _, size_of::<RECT>() as u32).is_err() { continue }
-            let mut x = RECT::default();
-            if !IntersectRect(&mut x, &w, &m).as_bool() { continue }
-            if MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) {
-                if IsZoomed(h).as_bool() { return Cover::Maximized }
-                if w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom { return Cover::Fullscreen }
+            let (mut x, on) = (RECT::default(), MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+            for (c, (id, m, dock)) in out.iter_mut().zip(v) {
+                if done(c) || !IntersectRect(&mut x, &w, m).as_bool() { continue }
+                if on == *id && IsZoomed(h).as_bool() { *c = Cover::Maximized }
+                else if w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom { *c = Cover::Fullscreen }
+                // marginea invizibila a unei ferestre maximizate alaturi nu conteaza
+                else if !(on != *id && IsZoomed(h).as_bool()) && IntersectRect(&mut x, &w, dock).as_bool() { *c = Cover::Touch }
             }
-            if IntersectRect(&mut x, &w, &dock).as_bool() { out = Cover::Touch }
         }
     }
     out
@@ -148,7 +183,7 @@ pub fn landing(h: HWND) -> Option<(RECT, bool)> {
         let m = i.rcMonitor;
         if r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom { return None }
         // marginea invizibila de care tragi ca sa redimensionezi
-        if GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 { let b = 7 * windows::Win32::UI::HiDpi::GetDpiForWindow(h) as i32 / 96; r.left += b; r.right -= b; r.bottom -= b }
+        if GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 && class_of(h) != "AburFisiere" { let b = 7 * windows::Win32::UI::HiDpi::GetDpiForWindow(h) as i32 / 96; r.left += b; r.right -= b; r.bottom -= b }
         (r.right - r.left > 60 && r.bottom - r.top > 40).then_some((r, false))
     }
 }
@@ -290,7 +325,12 @@ pub fn open_admin(target: &str) {
 }
 pub fn open_here(target: &str, admin: bool) {
     let t = wide(target);
-    unsafe { ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, PCWSTR(t.as_ptr()), None, None, SW_SHOWNORMAL); }
+    unsafe {
+        // programul se deschide pe monitorul pe care ai dat clic
+        let m = MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST);
+        let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_HMONITOR, lpVerb: if admin { w!("runas") } else { w!("open") }, lpFile: PCWSTR(t.as_ptr()), nShow: SW_SHOWNORMAL.0, Anonymous: SHELLEXECUTEINFOW_0 { hMonitor: HANDLE(m.0) }, ..Default::default() };
+        let _ = ShellExecuteExW(&mut i);
+    }
 }
 pub fn mouse_down_again() {
     let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTDOWN, ..Default::default() } } };
