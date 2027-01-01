@@ -61,6 +61,8 @@ When a name is already taken you see both files side by side, with the newer and
 
 ### The Recycle Bin
 
+<img src="docs/choose.jpg" alt="The Recycle Bin, and Abur's window choosing a picture for another program" width="100%">
+
 The Recycle Bin opens in the same window: from its icon on the desktop, the sidebar, or search. It lists what you deleted on every drive, newest first,
 with where each file came from. **Restore** puts it back, even if the folder is gone, and asks when the name is taken. You can also
 drag a file straight to another folder, delete it forever, or empty the whole bin. Abur borrows the desktop icon only while it runs; when you quit,
@@ -74,6 +76,8 @@ mode, its file location or its properties. The Startup page turns off programs t
 the Store stay in Windows Settings). It runs on its own, so it still works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
 
 Click a tile at the top to open its page:
+
+<img src="docs/tasks.jpg" alt="The CPU page with a graph for each core, and the RAM page with every stick in its slot" width="100%">
 
 - **CPU**: every core with its own graph, speed and threads, then cache, socket, motherboard and BIOS.
 - **GPU** and **VRAM**: memory, each engine (3D, video, copy), clocks, temperature, fan and driver. NVIDIA cards also show watts, CUDA cores and the PCI Express link.
@@ -181,4 +185,4 @@ This is a young personal project, built for one PC and shared as it grows.
 - Folders opened by other programs still start Windows Explorer behind the scenes, so they take about half a second longer. You can turn this off in the settings.
 - The comments in the code are in Romanian.
 
-<sub>The pictures use made-up music, files and numbers. The pictures of widgets, panels and monitors are Abur's own drawing placed over a sample background.</sub>
+<sub>The pictures use made-up music, files, PC parts and numbers. The pictures of widgets, panels, monitors, the Recycle Bin and the Task Manager are Abur's own drawing placed over a sample background.</sub>

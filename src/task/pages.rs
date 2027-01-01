@@ -132,7 +132,7 @@ impl Tasks {
             }
         }
         y += p.cores.len().div_ceil(k) as f32 * step;
-        let up = tick() / 1000;
+        let up = if crate::demo() { 15_840 } else { tick() / 1000 };
         let day = up / 86400;
         let nums: Vec<&str> = p.model.split(' ').filter(|s| s.chars().all(|c| c.is_ascii_digit())).collect();
         self.p_facts(c, x, y, n, &[

@@ -1,5 +1,7 @@
 //! Fereastra de sarcini: ce programe merg acum, cat procesor si cata memorie iau, si cum le opresti.
 //! Are procesul ei, ca fereastra de fisiere: merge si cand dock-ul s-a blocat.
+#[cfg(feature = "probe")]
+mod demo;
 mod pages;
 mod parts;
 #[cfg(feature = "probe")]
@@ -500,6 +502,8 @@ impl Tasks {
     fn msg(&mut self, m: Msg) {
         match m {
             Msg::Pics(v) => { for (k, p) in v { if let Some(p) = p { self.pics.insert(k, p); } } self.tidy() }
+            #[cfg(feature = "probe")]
+            Msg::Now(..) | Msg::More(_) | Msg::Boot(_) if crate::demo() => { if self.snap.n == 0 { self.snap = demo::snap(); self.came(); self.sort() } }
             Msg::More(l) => { self.snap.live = l; self.came() }
             Msg::Boot(v) => { self.boot = v; self.sort() }
             Msg::Now(mut s, list) => {

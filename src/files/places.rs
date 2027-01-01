@@ -56,7 +56,7 @@ fn text(k: &str, n: PCWSTR) -> Option<String> {
     Some(String::from_utf16_lossy(&b[..(z as usize / 2).saturating_sub(1)])).filter(|s| !s.is_empty())
 }
 /// Folderele pe care programele de cloud le-au pus in stanga, in Windows Explorer: (cale, nume).
-pub fn clouds() -> Vec<(PathBuf, String)> { clouds_in("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace", "Software\\Classes\\CLSID") }
+pub fn clouds() -> Vec<(PathBuf, String)> { if crate::demo() { return vec![] } clouds_in("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace", "Software\\Classes\\CLSID") }
 fn clouds_in(list: &str, ids: &str) -> Vec<(PathBuf, String)> {
     let (mut v, w, mut k) = (vec![], sys::wide(list), HKEY::default());
     unsafe {
