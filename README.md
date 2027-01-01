@@ -54,9 +54,10 @@ When a name is already taken you see both files side by side, with the newer and
 
 ### The Task Manager
 
-Right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU and memory,
-finds one as you type, marks the ones that stopped responding, and ends them. It runs on its own, so it still
-works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
+Right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU, GPU, I/O and
+memory, finds one as you type, marks the ones that stopped responding, and ends them. Right-click one for efficiency
+mode, its file location or its properties. The Startup page turns off programs that start with Windows (the ones from
+the Store stay in Windows Settings). It runs on its own, so it still works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
 
 ### The top panel
 
