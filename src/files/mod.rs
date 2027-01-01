@@ -4,6 +4,7 @@ mod ask;
 mod bin;
 mod load;
 mod ops;
+mod places;
 mod view;
 mod work;
 use crate::app::{tick, Act};
@@ -119,7 +120,7 @@ pub struct Files {
     /// ce s-a schimbat si se redeseneaza o singura data, inainte de urmatorul cadru
     stale: HashSet<usize>, rects: Vec<R>,
     tabs: Vec<Tab>, tab: usize, gen: u32, wait: bool, err: String, watch: Option<load::Watch>,
-    places: Vec<Place>, disks: Vec<Disk>, sy: f32, known: Vec<(PathBuf, &'static str)>,
+    places: Vec<Place>, disks: Vec<Disk>, clouds: Vec<(PathBuf, String)>, /** doar in cloud, dupa Google Drive */ online: HashSet<PathBuf>, sy: f32, known: Vec<(PathBuf, &'static str)>,
     ents: Vec<Ent>, sel: Vec<bool>, cur: Option<usize>, anc: usize, hot: Option<usize>, aim: Option<(PathBuf, Option<usize>)>, lines: Vec<Line>, tall: f32, wide: bool, lw: f32,
     y: f32, to: f32, live: bool, then: std::time::Instant, want: Vec<PathBuf>, show_want: bool,
     look: Look, seek: Option<String>, seek_id: u32, seeking: bool,
@@ -143,7 +144,7 @@ pub fn route(mut a: Vec<String>) -> Vec<String> {
     if a.len() == 3 && a[1] == "--open" {
         let t = a[2].clone();
         if t == TRASH { return vec![a[0].clone(), "--cos".into()] }
-        let to = if t.ends_with("\\Microsoft.Windows.Explorer") { Some(String::new()) } else if t == "shell:MyComputerFolder" { Some(PC.into()) } else if t.contains(":\\") && Path::new(&t).is_dir() { Some(t) } else { None };
+        let to = if t.ends_with("\\Microsoft.Windows.Explorer") { Some(String::new()) } else if t == "shell:MyComputerFolder" { Some(PC.into()) } else if (t.contains(":\\") || t.starts_with("\\\\")) && Path::new(&t).is_dir() { Some(t) } else { None };
         if let Some(t) = to { a[1] = "--fisiere".into(); a[2] = t }
     }
     a
@@ -224,7 +225,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         let mut f = Box::new(Files {
             g, h, gl, shade, cfg, stage, flow, over, view, tiles: HashMap::new(), roll: None, roll_hot: false, act, act_on: false, melt_k: 0., act_hits: vec![], act_hot: None, tip: None, pen: None, band,
             stale: HashSet::new(), rects: vec![],
-            tabs: vec![Tab::default()], tab: 0, gen: 0, wait: false, err: String::new(), watch: None, places: vec![], disks: vec![], sy: 0., known,
+            tabs: vec![Tab::default()], tab: 0, gen: 0, wait: false, err: String::new(), watch: None, places: vec![], disks: vec![], clouds: vec![], online: HashSet::new(), sy: 0., known,
             ents: vec![], sel: vec![], cur: None, anc: 0, hot: None, aim: None, lines: vec![], tall: 0., wide: false, lw: 0., y: 0., to: 0., live: false, then: std::time::Instant::now(), want: vec![], show_want: false,
             look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
@@ -340,6 +341,8 @@ fn down(v: VIRTUAL_KEY) -> bool { unsafe { GetKeyState(v.0 as i32) < 0 } }
 impl Files {
     fn dir(&self) -> &Path { &self.tabs[self.tab].at }
     fn bin(&self) -> bool { bin::is(self.dir()) }
+    /// Aici nu se pot pune fisiere: This PC sau lista de foldere a unui server.
+    fn bare(&self) -> bool { self.pc() || self.seek.is_none() && places::server(self.dir()).is_some() }
     fn pc(&self) -> bool { self.dir().as_os_str().is_empty() && self.seek.is_none() }
     fn lay(&self) -> Lay {
         let (w, h) = (self.gl.w, self.gl.h);
@@ -464,8 +467,10 @@ impl Files {
     fn fill_places(&mut self) {
         self.places = self.known.iter().map(|k| Place { name: k.1.into(), path: k.0.clone(), pin: false }).collect();
         if let Some(d) = self.disks.iter().find(|d| d.name.starts_with("Google Drive")) { self.places.push(Place { name: "Google Drive".into(), path: d.root.clone(), pin: false }) }
+        // ce e deja in lista nu mai apare o data
+        for (p, n) in &self.clouds { if !self.cfg.pins.contains(p) && !self.places.iter().any(|x| x.path == *p) { self.places.push(Place { name: n.clone(), path: p.clone(), pin: false }) } }
         self.places.push(Place { name: bin::NAME.into(), path: bin::BIN.into(), pin: false });
-        for p in &self.cfg.pins { self.places.push(Place { name: p.file_name().unwrap_or_default().to_string_lossy().into(), path: p.clone(), pin: true }) }
+        for p in &self.cfg.pins { self.places.push(Place { name: places::tail(p), path: p.clone(), pin: true }) }
         let s = self.gl.s;
         let v: Vec<(String, PathBuf, u32)> = self.places.iter().map(|p| (p.path.to_string_lossy().to_string(), p.path.clone(), (48. * s) as u32)).chain(self.disks.iter().map(|d| (d.root.to_string_lossy().to_string(), d.root.clone(), (48. * s) as u32))).collect();
         for (k, p, px) in v { self.want_icon(k, p, px) }
@@ -477,7 +482,7 @@ impl Files {
         if bin::is(p) { return bin::NAME.into() }
         if let Some(k) = self.known.iter().find(|k| k.0 == p) { return k.1.into() }
         if let Some(d) = self.disks.iter().find(|d| d.root == p) { return d.name.clone() }
-        p.file_name().map_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string(), |n| n.to_string_lossy().into())
+        places::tail(p)
     }
     fn look_for(&self, p: &Path) -> Look {
         let (all, new) = (self.cfg.list(), bin::is(p) || self.known.get(1).is_some_and(|k| k.0 == p));
@@ -513,7 +518,7 @@ impl Files {
     }
     fn up(&mut self) {
         if self.dir().as_os_str().is_empty() { return }
-        let p = self.dir().parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let p = places::above(self.dir());
         let old = self.dir().to_path_buf();
         self.want = vec![old]; self.show_want = true;
         self.open_dir(p)
@@ -533,7 +538,7 @@ impl Files {
         unsafe { let _ = SetWindowTextW(self.h, PCWSTR(t.as_ptr())); }
         let (id, now) = load::list(p.clone(), 90);
         self.gen = id;
-        if !p.as_os_str().is_empty() && !bin::is(&p) { self.watch = load::Watch::new(&p, id) }
+        if !p.as_os_str().is_empty() && !bin::is(&p) && places::server(&p).is_none() { self.watch = load::Watch::new(&p, id) }
         self.wait = now.is_none();
         self.y = y; self.to = y;
         match now { Some(v) => self.fill(v), None => { self.layout(); self.sync(); self.chrome(None) } }
@@ -584,7 +589,7 @@ impl Files {
         let (id, now) = load::list(p.clone(), 90);
         self.gen = id;
         // paznicul folderului spune numarul vechi; il reluam cu cel nou
-        self.watch = if p.as_os_str().is_empty() || bin::is(&p) { None } else { load::Watch::new(&p, id) };
+        self.watch = if p.as_os_str().is_empty() || bin::is(&p) || places::server(&p).is_some() { None } else { load::Watch::new(&p, id) };
         self.tabs[self.tab].y = self.y;
         if let Some(v) = now { self.fill(v) }
     }
@@ -620,8 +625,9 @@ impl Files {
             }
             Msg::Count(p, n) => { let i = self.ents.iter().position(|e| e.path == p); self.counts.insert(p, n); if let Some(n) = i.and_then(|i| self.line_of(i)) { self.paint(n) } }
             Msg::Info(p, i) => if p == self.info_ask { self.info = Some((p, i)); self.chrome_panel() },
-            Msg::Disks(v) => { self.disks = v; self.fill_places(); if self.pc() { self.refresh() } self.chrome(None) }
+            Msg::Disks(v, c) => { self.disks = v; self.clouds = c; self.fill_places(); if self.pc() { self.refresh() } self.chrome(None) }
             Msg::Go(p) => self.open_dir(p),
+            Msg::Online(id, s) => if id == self.gen && s != self.online { self.online = s; self.repaint(); self.chrome_panel() },
             Msg::Job(l) => self.task(l),
             Msg::Ask(q, tx) => self.quiz(q, tx),
             Msg::Done(o) => {
@@ -894,7 +900,7 @@ impl Files {
         if p == self.at { return }
         self.at = p;
         match &self.press {
-            Some(Press::Ent(_, from, _)) => if (p.0 - from.0).hypot(p.1 - from.1) > 5. && !self.pc() { self.press = None; self.tip_off(); unsafe { let _ = ReleaseCapture(); } later(Later::Drag) },
+            Some(Press::Ent(_, from, _)) => if (p.0 - from.0).hypot(p.1 - from.1) > 5. && !self.bare() { self.press = None; self.tip_off(); unsafe { let _ = ReleaseCapture(); } later(Later::Drag) },
             Some(Press::Band(..)) => self.band_to(p),
             Some(Press::Roll(g)) => { let g = *g; let (l, n) = (self.lay(), self.bar_geo().1); self.to = ((p.1 - g - l.top - 4.) / (l.h - 12. - n).max(1.) * self.most()).clamp(0., self.most()); self.y = self.to; self.sync() }
             Some(Press::Text) => { let i = self.text_index(p); self.ed.set(i, true); self.edited(false) }
@@ -1064,12 +1070,12 @@ impl Files {
     fn clip(&mut self, cut: bool) {
         let v = self.chosen();
         // din Cos ceva se poate muta, nu copia
-        if v.is_empty() || self.pc() || self.bin() && !cut { return }
+        if v.is_empty() || self.bare() || self.bin() && !cut { return }
         if let Some(n) = ops::clip(&v, cut) { self.cut_id = n; self.cut = if cut { v.iter().cloned().collect() } else { HashSet::new() }; self.repaint(); let n = v.len(); self.tell(format!("{} {}", view::many(n), if cut { "cut" } else { "copied" }), true) }
     }
     fn paste(&mut self, to: Option<PathBuf>) {
         let to = to.unwrap_or_else(|| self.dir().into());
-        if to.as_os_str().is_empty() || bin::is(&to) { return }
+        if to.as_os_str().is_empty() || bin::is(&to) || places::server(&to).is_some() { return }
         let Some((v, cut)) = ops::clipped() else { return };
         if v.iter().any(|f| to.starts_with(f)) { return self.tell("Can't put a folder inside itself.".into(), false) }
         if cut && v.iter().all(|f| f.parent() == Some(&to)) { return }
@@ -1079,7 +1085,7 @@ impl Files {
     }
     fn trash(&mut self, forever: bool) {
         let v = self.chosen();
-        if v.is_empty() || self.pc() { return }
+        if v.is_empty() || self.bare() { return }
         self.busy += 1;
         work::start(self.h, if forever || self.bin() { Do::Kill(v) } else { Do::Trash(v) })
     }
@@ -1098,7 +1104,7 @@ impl Files {
         work::start(self.h, Do::Undo(b))
     }
     fn new_dir(&mut self) {
-        if self.seek.is_some() || self.pc() || self.bin() { return }
+        if self.seek.is_some() || self.bare() || self.bin() { return }
         match ops::new_dir(self.dir()) {
             Ok(p) => { self.undo.push(vec![Back::Drop(p.clone())]); self.want = vec![p.clone()]; self.refresh(); self.y = self.to; self.sync(); if self.cur.is_some_and(|i| self.ents[i].path == p) { self.name_open() } }
             Err(e) => self.tell(if e.raw_os_error() == Some(5) { "Windows won't let you create folders here.".into() } else { format!("Couldn't create the folder ({e}).") }, false),
@@ -1112,7 +1118,7 @@ impl Files {
     fn find_open(&mut self) { let q = self.seek.clone().unwrap_or_default(); self.ed.clear(); self.ed.paste(&q); self.ed.all(); self.start_edit(Focus::Find) }
     fn path_open(&mut self) { let p = if self.bin() { bin::NAME.into() } else { self.dir().to_string_lossy().to_string() }; self.ed.clear(); self.ed.paste(&p); self.ed.all(); self.start_edit(Focus::Path) }
     fn name_open(&mut self) {
-        if self.pc() || self.bin() { return }
+        if self.bare() || self.bin() { return }
         let Some(i) = self.cur.filter(|i| self.sel.get(*i) == Some(&true)).or_else(|| self.sel.iter().position(|s| *s)) else { return };
         let e = self.ents[i].clone();
         self.only(i); self.reveal(i); self.y = self.to; self.sync();
@@ -1230,7 +1236,7 @@ impl Files {
         if t.len() == 2 && t.ends_with(':') { t.push('\\') }
         let p = PathBuf::from(&t);
         let p = if p.is_absolute() { p } else { self.dir().join(p) };
-        if p.is_dir() { let p = if p.parent().is_some() { PathBuf::from(p.to_string_lossy().trim_end_matches(['\\', '/'])) } else { p }; self.open_dir(p) } else if p.exists() { run_file(self.h, p) } else { self.tell(format!("Can't find “{t}”."), false) }
+        if let Some(n) = places::server(&p) { self.open_dir(format!("\\\\{n}").into()) } else if p.is_dir() { let p = if p.parent().is_some() { PathBuf::from(p.to_string_lossy().trim_end_matches(['\\', '/'])) } else { p }; self.open_dir(p) } else if p.exists() { run_file(self.h, p) } else { self.tell(format!("Can't find “{t}”."), false) }
     }
 
     // ---------- tastatura ----------
@@ -1362,7 +1368,7 @@ impl Files {
                 }
                 _ => match self.ent_at(q) {
                     Some(i) if self.ents[i].dir && !self.sel[i] && !self.bin() => Some((self.ents[i].path.clone(), Some(i))),
-                    _ => (self.seek.is_none() && !self.pc() && q.0 > SIDE).then(|| (self.dir().to_path_buf(), None)),
+                    _ => (self.seek.is_none() && !self.bare() && q.0 > SIDE).then(|| (self.dir().to_path_buf(), None)),
                 },
             };
             let l = self.lay();
@@ -1422,7 +1428,7 @@ fn run_later(l: Later) {
             }
         }
         Later::Files(all, at) => {
-            let Some((h, v, dir, one, found, pins, pc)) = with(|f| { let v = f.chosen(); let one = (v.len() == 1).then(|| f.ents[f.sel.iter().position(|s| *s).unwrap()].dir).unwrap_or(false); (f.h, v, f.dir().to_path_buf(), one, f.seek.is_some(), f.cfg.pins.clone(), f.pc()) }) else { return };
+            let Some((h, v, dir, one, found, pins, pc)) = with(|f| { let v = f.chosen(); let one = (v.len() == 1).then(|| f.ents[f.sel.iter().position(|s| *s).unwrap()].dir).unwrap_or(false); (f.h, v, f.dir().to_path_buf(), one, f.seek.is_some(), f.cfg.pins.clone(), f.bare()) }) else { return };
             if v.is_empty() { return }
             if bin::is(&dir) {
                 let m = vec![Row { bold: true, ..row(0, "Restore", '\u{E7A7}', "") }, row(1, "Open original location", '\u{E8DA}', ""), gap(), row(2, "Cut", '\u{E8C6}', "Ctrl+X"), row(3, if v.len() > 1 { "Copy original paths" } else { "Copy original path" }, '\u{E71B}', "Ctrl+Shift+C"), gap(), row(4, "Delete forever", '\u{E74D}', "Del"), gap(), row(5, "Properties", '\u{E946}', "Alt+Enter")];
@@ -1435,7 +1441,7 @@ fn run_later(l: Later) {
             }
             let pinned = one && pins.contains(&v[0]);
             let mut m = vec![Row { bold: true, ..row(0, "Open", if one { '\u{E838}' } else { '\u{E8E5}' }, "Enter") }];
-            if one { m.extend([row(1, "Open in new tab", '\u{E710}', ""), row(2, "Open in new window", '\u{E78B}', "")]); if !pc { m.push(if pinned { row(3, "Unpin from sidebar", '\u{E77A}', "") } else { row(3, "Pin to sidebar", '\u{E718}', "") }) } }
+            if one { m.extend([row(1, "Open in new tab", '\u{E710}', ""), row(2, "Open in new window", '\u{E78B}', "")]); if !pc || places::server(&dir).is_some() { m.push(if pinned { row(3, "Unpin from sidebar", '\u{E77A}', "") } else { row(3, "Pin to sidebar", '\u{E718}', "") }) } }
             if found && v.len() == 1 { m.push(row(4, "Show in folder", '\u{E8DA}', "")) }
             m.push(gap());
             if !pc {
@@ -1460,7 +1466,7 @@ fn run_later(l: Later) {
             });
         }
         Later::Blank(all, at) => {
-            let Some((h, dir, pc, found)) = with(|f| (f.h, f.dir().to_path_buf(), f.pc(), f.seek.is_some())) else { return };
+            let Some((h, dir, pc, found)) = with(|f| (f.h, f.dir().to_path_buf(), f.bare(), f.seek.is_some())) else { return };
             if pc || found { return }
             if bin::is(&dir) {
                 let Some(n) = with(|f| f.ents.len()) else { return };

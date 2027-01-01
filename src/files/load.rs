@@ -1,7 +1,7 @@
 //! Tot ce dureaza: citit foldere, iconite, miniaturi, cautare. Ruleaza pe fire separate, ca fereastra sa nu astepte niciodata.
-use super::{ask, bin, post, work};
+use super::{ask, bin, places, post, work};
 use crate::{apps, gfx::Pix, sys};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::*};
@@ -26,13 +26,19 @@ pub struct Ent {
     /// in Cos: calea de dinainte de stergere; `sub` e folderul ei, pe scurt
     pub was: PathBuf,
 }
+impl Ent {
+    /// E doar in cloud: fisierul se descarca abia cand il deschizi.
+    pub fn away(&self) -> bool { self.attr & AWAY != 0 }
+}
+/// Offline, sau adus la deschidere ori la citire.
+const AWAY: u32 = FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
 #[derive(Clone, Default)]
 pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u64 }
 #[derive(Clone, Default)]
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf), Online(u32, HashSet<PathBuf>),
     Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
@@ -87,12 +93,13 @@ pub fn read(d: &Path) -> std::result::Result<Vec<Ent>, String> {
         return Ok(disks().into_iter().map(|d| Ent { name: d.name, path: d.root, dir: true, size: d.all, disk: Some((d.free, d.all)), ..Default::default() }).collect())
     }
     if bin::is(d) { return Ok(bin::read()) }
+    if let Some(n) = places::server(d) { return places::shares(&n, false) }
     let see = hidden_shown();
     let it = std::fs::read_dir(d).map_err(|e| match e.raw_os_error() {
         Some(5) => "Windows won't let you open this folder.".to_string(),
         Some(2 | 3) => "This folder no longer exists.".into(),
         Some(21) => "The drive isn't ready.".into(),
-        _ => format!("Can't open the folder ({e})."),
+        n => n.and_then(places::wrong).unwrap_or_else(|| format!("Can't open the folder ({e}).")),
     })?;
     Ok(it.flatten().filter_map(|e| { let m = e.metadata().ok()?; seen(m.file_attributes(), see).then(|| ent(e.path(), e.file_name().to_string_lossy().into(), &m)) }).collect())
 }
@@ -102,8 +109,11 @@ pub fn list(d: PathBuf, quick: u64) -> (u32, Option<std::result::Result<Vec<Ent>
     let (tx, rx) = std::sync::mpsc::sync_channel(0);
     bg(move || {
         let v = read(&d);
+        let all: Vec<(PathBuf, u32)> = if !d.as_os_str().is_empty() && cloud(&d) { v.iter().flatten().map(|e| (e.path.clone(), e.attr)).collect() } else { vec![] };
         // nu mai asteapta nimeni: trimitem prin posta
         if let Err(std::sync::mpsc::SendError(v)) = tx.send(v) { if GEN.load(SeqCst) == my { post(Msg::List(my, v)) } }
+        // Google Drive raspunde pe rand: lista nu asteapta dupa el
+        if !all.is_empty() { let s = places::online(&all, || GEN.load(SeqCst) == my); if GEN.load(SeqCst) == my { post(Msg::Online(my, s)) } }
     });
     (my, rx.recv_timeout(std::time::Duration::from_millis(quick)).ok())
 }
@@ -123,7 +133,7 @@ pub fn disks() -> Vec<Disk> {
         Some(Disk { name: if n.is_empty() || n == "Local Disk" { format!("{l}:") } else { format!("{n} ({l}:)") }, root: root.into(), free, all })
     }).collect()
 }
-pub fn find_disks() { bg(|| post(Msg::Disks(disks()))) }
+pub fn find_disks() { bg(|| post(Msg::Disks(disks(), places::clouds()))) }
 
 // ---------- cautare ----------
 pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
@@ -137,6 +147,8 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
             return;
         }
         let see = hidden_shown();
+        // un server nu se citeste ca un folder: cautam in ce da el
+        let roots: Vec<PathBuf> = roots.into_iter().flat_map(|r| match places::server(&r) { Some(n) => places::shares(&n, false).unwrap_or_default().into_iter().map(|e| e.path).collect(), None => vec![r] }).collect();
         let (mut left, mut out, mut last) = (3000usize, vec![], std::time::Instant::now());
         let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().cloned().enumerate().map(|(i, r)| (r, i)).collect();
         while let Some((d, i)) = queue.pop_front() {
@@ -148,8 +160,8 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
                 if n == "$RECYCLE.BIN" || n == "System Volume Information" { continue }
                 let l = n.to_lowercase();
                 let p = e.path();
-                // scurtaturile catre alte foldere (junction) ne-ar putea invarti in cerc
-                if m.file_attributes() & 0x410 == 0x10 { queue.push_back((p.clone(), i)) }
+                // scurtaturile catre alte foldere (junction) ne-ar putea invarti in cerc; cele din cloud au si ele marcajul, dar sunt foldere adevarate
+                if m.is_dir() { queue.push_back((p.clone(), i)) }
                 if words.iter().all(|w| l.contains(w.as_str())) {
                     let mut x = ent(p, n, &m);
                     x.sub = d.strip_prefix(&roots[i]).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -265,7 +277,7 @@ pub fn cut(p: Pix, (w, h): (u32, u32)) -> Pix {
     Pix { w, h, data }
 }
 /// Fisierul e doar in cloud: o miniatura l-ar descarca intreg.
-fn away(p: &Path) -> bool { std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & 0x441000 != 0) }
+fn away(p: &Path) -> bool { std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & AWAY != 0) }
 /// Discul Google Drive descarca orice fisier citit, fara sa spuna ca e doar in cloud.
 fn cloud(p: &Path) -> bool {
     static C: Mutex<Option<Vec<(u8, bool)>>> = Mutex::new(None);

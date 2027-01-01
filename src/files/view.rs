@@ -118,7 +118,7 @@ impl Files {
     /// Drumul pana aici: (nume, cale). La cautare intra si folderul in care cauti.
     pub fn crumbs(&self) -> Vec<(String, PathBuf)> {
         let d = self.dir();
-        let mut v: Vec<(String, PathBuf)> = d.ancestors().skip(if self.seek.is_some() { 0 } else { 1 }).filter(|p| !p.as_os_str().is_empty()).map(|p| (self.name_of(p), p.to_path_buf())).collect();
+        let mut v: Vec<(String, PathBuf)> = std::iter::successors(Some(d.to_path_buf()), |p| Some(places::above(p)).filter(|u| !u.as_os_str().is_empty())).skip(if self.seek.is_some() { 0 } else { 1 }).filter(|p| !p.as_os_str().is_empty()).map(|p| (self.name_of(&p), p)).collect();
         if !d.as_os_str().is_empty() || self.seek.is_some() { v.push(("This PC".into(), PathBuf::new())) }
         v.reverse();
         v
@@ -199,6 +199,7 @@ impl Files {
         }
     }
     fn icon_of(&self, e: &Ent, dip: f32) -> Option<&Pix> { self.icons.get(&(load::icon_key(e), (dip * self.gl.s) as u32))?.as_ref() }
+    fn away(&self, e: &Ent) -> bool { e.away() || self.online.contains(&e.path) }
     fn naming(&self, e: &Ent) -> bool { matches!(&self.focus, Focus::Name(p) if *p == e.path) }
     /// Ce e decupat sau ascuns se vede mai sters.
     fn strength(&self, e: &Ent) -> f32 { if self.cut.contains(&e.path) { 0.42 } else if e.attr & 2 != 0 { 0.6 } else { 1. } }
@@ -217,7 +218,7 @@ impl Files {
         }
         if !self.naming(e) { c.text(&e.name, r(x, b.y + 13., tw, 19.), 13.5, 600, Col { a: 0.95 * k, ..WHITE }, Al::L) }
         let t = if self.seek.is_some() || self.bin() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { self.counts.get(&e.path).map_or(String::new(), |n| if *n == 0 { "empty".into() } else { many(*n as usize) }) };
-        c.text(&t, r(x, b.y + 32., tw, 18.), 12.5, 400, FAINT, Al::L);
+        self.v_away(c, e, &t, r(x, b.y + 32., tw, 18.), 12.5);
     }
     fn v_bar(&self, c: &Ctx, a: R, free: u64, all: u64) {
         let v = if all == 0 { 0. } else { 1. - free as f32 / all as f32 };
@@ -239,7 +240,12 @@ impl Files {
         if self.naming(e) { return }
         c.text(show(e), r(b.x, p.y + p.h + 8., b.w, 18.), 13., 600, Col { a: 0.95 * k, ..WHITE }, Al::L);
         let t = if self.seek.is_some() || self.bin() { if e.sub.is_empty() { bytes(e.size) } else { format!("{} · {}", bytes(e.size), e.sub) } } else { bytes(e.size) };
-        c.text(&t, r(b.x, p.y + p.h + 25., b.w, 17.), 12., 400, FAINT, Al::L);
+        self.v_away(c, e, &t, r(b.x, p.y + p.h + 25., b.w, 17.), 12.);
+    }
+    /// Randul mic de sub nume; cu un nor in fata daca e doar in cloud.
+    fn v_away(&self, c: &Ctx, e: &Ent, t: &str, a: R, size: f32) {
+        let d = if self.away(e) { c.icon('\u{E753}', r(a.x, a.y + 0.5, 15., a.h), 12., FAINT); 20. } else { 0. };
+        c.text(t, r(a.x + d, a.y, a.w - d, a.h), size, 400, FAINT, Al::L);
     }
     /// Miniatura cu tot ce sta pe ea: semnul de redare si durata.
     pub fn v_pic(&self, c: &Ctx, e: &Ent, p: R) {
@@ -272,7 +278,7 @@ impl Files {
         for (x, tw, _, by) in self.cols() {
             let a = r(b.x + x, b.y, tw, b.h - 1.);
             match by {
-                0 => if !self.naming(e) { c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
+                0 => if !self.naming(e) { let a = if self.away(e) { c.icon('\u{E753}', r(a.x + a.w - 16., a.y, 16., a.h), 12.5, FAINT); r(a.x, a.y, a.w - 24., a.h) } else { a }; c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
                 1 => c.text(&when(e.time), a, 12.5, 400, FAINT, Al::L),
                 2 => c.text(&if self.seek.is_some() || self.bin() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
                 _ => if !e.dir || e.size > 0 { c.text(&bytes(e.size), a, 12.5, 400, FAINT, Al::R) },
@@ -510,6 +516,7 @@ impl Files {
                 else if e.dir && !self.bin() { if let Some(n) = self.counts.get(&e.path) { rows.push(("Contains", many(*n as usize))) } } else { rows.push(("Size", bytes(e.size))) }
                 if e.time > 0 { rows.push((if self.bin() { "Deleted" } else { "Modified" }, when(e.time))) }
                 if self.bin() { rows.push(("Was in", e.sub.clone())) }
+                if self.away(e) { rows.push(("Kept", "Only in the cloud".into())) }
                 (show(e).to_string(), load::kind(e))
             }
             None if n > 1 => {
