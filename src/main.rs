@@ -16,6 +16,8 @@ pub static RTSSHooksCompatibility: u32 = 0;
 pub fn log(s: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(sys::here().join("abur.log")) { let _ = writeln!(f, "{s}"); }
 }
+/// Numai in varianta de probe: date inventate, pentru capturi de ecran.
+pub fn demo() -> bool { cfg!(feature = "probe") && std::env::var_os("ABUR_DEMO").is_some() }
 #[cfg(feature = "probe")]
 pub fn mem(s: &str) {
     use windows::Win32::System::ProcessStatus::*;

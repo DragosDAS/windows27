@@ -29,18 +29,18 @@ pub fn download(url: String, fmt: u8, premiere: bool) {
             _ => { c.args(["-S", "res:2160", "--merge-output-format", "mp4"]); }
         }
         let p = c.arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null()).creation_flags(0x0800_0000 | 0x4000).spawn();
-        let Ok(mut p) = p else { post(Ui::Dl(-1., "Nu găsesc yt-dlp pe PC".into())); return };
+        let Ok(mut p) = p else { post(Ui::Dl(-1., "yt-dlp isn't installed on this PC".into())); return };
         let err = p.stderr.take().map(|e| std::thread::spawn(move || BufReader::new(e).lines().map_while(|l| l.ok()).filter(|l| l.starts_with("ERROR")).last()));
         let mut last = -1.;
         for l in BufReader::new(p.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
             if let Some((a, b)) = l.strip_prefix('@').and_then(|x| x.split_once('|')) {
                 let v: f32 = a.trim().trim_end_matches('%').parse().unwrap_or(0.);
                 if (v - last).abs() >= 1. { last = v; post(Ui::Dl(v / 100., format!("{}%  {}", v as i32, b.trim()))) }
-            } else if l.starts_with("[VideoConvertor]") || l.starts_with("[Merger]") || l.starts_with("[ExtractAudio]") { post(Ui::Dl(1., "Pregătesc fișierul…".into())) }
+            } else if l.starts_with("[VideoConvertor]") || l.starts_with("[Merger]") || l.starts_with("[ExtractAudio]") { post(Ui::Dl(1., "Preparing the file…".into())) }
         }
         let ok = p.wait().is_ok_and(|s| s.success());
         let e = err.and_then(|h| h.join().ok()).flatten();
-        post(Ui::Dl(-1., if ok { "Gata. E în Videos\\Abur".into() } else { e.map_or("Nu a mers".into(), |e| e.trim_start_matches("ERROR: ").chars().take(90).collect()) }));
+        post(Ui::Dl(-1., if ok { "Done. Saved in Videos\\Abur".into() } else { e.map_or("Didn't work".into(), |e| e.trim_start_matches("ERROR: ").chars().take(90).collect()) }));
     });
 }
 

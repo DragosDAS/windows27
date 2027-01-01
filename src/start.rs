@@ -23,8 +23,8 @@ const GX: f32 = 284.;
 const CW: f32 = 105.;
 const CH: f32 = 85.;
 const MAX: usize = 16;
-const DIRS: [(char, &str); 5] = [('\u{E896}', "Descărcări"), ('\u{E8A5}', "Documente"), ('\u{E8B9}', "Imagini"), ('\u{E714}', "Video"), ('\u{E977}', "Acest PC")];
-const POWER: [(&str, f32); 4] = [("Blochează", 88.), ("Repaus", 76.), ("Repornește", 96.), ("Oprește", 82.)];
+const DIRS: [(char, &str); 5] = [('\u{E896}', "Downloads"), ('\u{E8A5}', "Documents"), ('\u{E8B9}', "Pictures"), ('\u{E714}', "Videos"), ('\u{E977}', "This PC")];
+const POWER: [(&str, f32); 4] = [("Lock", 74.), ("Sleep", 78.), ("Restart", 86.), ("Shut down", 104.)];
 
 fn slot(i: usize) -> (f32, f32) { (GX + (i % 4) as f32 * CW, LIST.y + (i / 4) as f32 * CH) }
 fn letter(s: &str) -> char {
@@ -266,12 +266,12 @@ impl App {
         let has = |v: &Option<Vec<Pin>>| v.iter().flatten().any(|p| p.id == id);
         let (here, dock) = (has(&self.cfg.start), has(&self.cfg.pins));
         let file = self.apps.iter().find(|a| a.id == id).map(|a| a.target.clone()).filter(|t| t.contains(":\\"));
-        let mut m: Vec<(&str, u8)> = vec![("Deschide ca administrator", 0), ("", 9)];
-        if here { m.push(("Scoate din Start", 1)) } else if self.menu.mv.len() < MAX { m.push(("Fixează în Start", 1)) }
-        m.push((if dock { "Scoate din dock" } else { "Păstrează în dock" }, 2));
+        let mut m: Vec<(&str, u8)> = vec![("Run as administrator", 0), ("", 9)];
+        if here { m.push(("Unpin from Start", 1)) } else if self.menu.mv.len() < MAX { m.push(("Pin to Start", 1)) }
+        m.push((if dock { "Unpin from dock" } else { "Keep in dock" }, 2));
         m.push(("", 9));
-        if file.is_some() { m.push(("Arată fișierul în folder", 3)) }
-        m.push(("Dezinstalează…", 4));
+        if file.is_some() { m.push(("Show in folder", 3)) }
+        m.push(("Uninstall…", 4));
         let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
         let Some(n) = crate::menu::pick(&self.g, self.start.hwnd, &v, false) else { return };
         let flip = |v: &mut Option<Vec<Pin>>, on: bool| { let v = v.get_or_insert_default(); if on { v.retain(|p| p.id != id) } else { v.push(Pin { name: name.clone(), id: id.clone() }) } };
@@ -286,7 +286,7 @@ impl App {
 
     // ---------- desen ----------
     pub fn v_start(&self, c: &Ctx) {
-        self.v_field(c, "Scrie ca să cauți aplicații și fișiere");
+        self.v_field(c, "Type to search apps and files");
         c.fill(r(16., 60., MW - 32., 1.), 0., rgb(0xffffff, 0.12));
         if self.q.s.is_empty() { self.v_apps(c); self.v_pins(c) } else { self.v_results(c, MW, 66.) }
         self.v_foot(c);
@@ -295,8 +295,8 @@ impl App {
         if cur { c.fill(b, rad, rgb(0xffffff, 0.18)) } else if over { c.fill(b, rad, rgb(0xffffff, 0.11)) }
     }
     fn v_apps(&self, c: &Ctx) {
-        c.text("Toate aplicațiile", r(LIST.x + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
-        if self.menu.rows.is_empty() { return c.text("Se încarcă…", r(LIST.x + 12., LIST.y, 200., 30.), 13., 400, DIM, Al::L) }
+        c.text("All apps", r(LIST.x + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
+        if self.menu.rows.is_empty() { return c.text("Loading…", r(LIST.x + 12., LIST.y, 200., 30.), 13., 400, DIM, Al::L) }
         c.inside(LIST, || {
             let mut y = LIST.y - self.menu.y;
             for (n, x) in self.menu.rows.iter().enumerate() {
@@ -327,9 +327,9 @@ impl App {
         }
     }
     fn v_pins(&self, c: &Ctx) {
-        c.text("Fixate", r(GX + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
+        c.text("Pinned", r(GX + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
         let pins = self.start_pins();
-        if pins.is_empty() { c.wrap("Clic dreapta pe o aplicație din listă și alege „Fixează în Start”.", r(GX + 12., LIST.y + 4., 380., 50.), 13., 400, DIM, Al::L) }
+        if pins.is_empty() { c.wrap("Right-click an app in the list and choose “Pin to Start”.", r(GX + 12., LIST.y + 4., 380., 50.), 13., 400, DIM, Al::L) }
         let held = self.menu.hold.as_ref().filter(|h| h.on).map(|h| h.i);
         for i in (0..pins.len()).filter(|i| Some(*i) != held).chain(held) {
             let (Some(p), Some(m)) = (pins.get(i), self.menu.mv.get(i)) else { continue };

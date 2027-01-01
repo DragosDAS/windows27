@@ -151,7 +151,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: me, lpszClassName: w!("AburUmbra"), ..Default::default() });
         let cfg = Cfg::load();
         let (pos, s) = place(&cfg);
-        let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Fișiere"), WS_OVERLAPPEDWINDOW, pos[0], pos[1], pos[2], pos[3], None, None, Some(me), None)?;
+        let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Files"), WS_OVERLAPPEDWINDOW, pos[0], pos[1], pos[2], pos[3], None, None, Some(me), None)?;
         WND.store(h.0 as isize, SeqCst);
         // numele de program se citeste de pe fereastra, nu de pe proces
         if let Ok(st) = PropertiesSystem::SHGetPropertyStoreForWindow::<PropertiesSystem::IPropertyStore>(h) { let _ = st.SetValue(&windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID, &AUMID.into()); let _ = st.Commit(); }
@@ -179,7 +179,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>) -> Result<()> {
         band.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 58, R: 0x8f, G: 0xc7, B: 0xff })?)?;
         band.SetIsVisible(false)?;
         over.Children()?.InsertAtTop(&band)?;
-        let known: Vec<(PathBuf, &str)> = [(&FOLDERID_Desktop, "Desktop"), (&FOLDERID_Downloads, "Descărcări"), (&FOLDERID_Documents, "Documente"), (&FOLDERID_Pictures, "Imagini"), (&FOLDERID_Videos, "Video"), (&FOLDERID_Music, "Muzică")].iter().map(|k| (sys::folder(k.0), k.1)).collect();
+        let known: Vec<(PathBuf, &str)> = [(&FOLDERID_Desktop, "Desktop"), (&FOLDERID_Downloads, "Downloads"), (&FOLDERID_Documents, "Documents"), (&FOLDERID_Pictures, "Pictures"), (&FOLDERID_Videos, "Videos"), (&FOLDERID_Music, "Music")].iter().map(|k| (sys::folder(k.0), k.1)).collect();
         load::start();
         let first = match path { Some(p) if p.as_os_str() == PC => PathBuf::new(), Some(p) if !p.as_os_str().is_empty() => p, _ => known[1].0.clone() };
         let max = cfg.max;
@@ -413,7 +413,7 @@ impl Files {
         self.want_icon("folder".into(), sys::here(), (48. * s) as u32);
     }
     fn name_of(&self, p: &Path) -> String {
-        if p.as_os_str().is_empty() { return "Acest PC".into() }
+        if p.as_os_str().is_empty() { return "This PC".into() }
         if let Some(k) = self.known.iter().find(|k| k.0 == p) { return k.1.into() }
         if let Some(d) = self.disks.iter().find(|d| d.root == p) { return d.name.clone() }
         p.file_name().map_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string(), |n| n.to_string_lossy().into())
@@ -968,13 +968,13 @@ impl Files {
     fn clip(&mut self, cut: bool) {
         let v = self.chosen();
         if v.is_empty() || self.pc() { return }
-        if let Some(n) = ops::clip(&v, cut) { self.cut_id = n; self.cut = if cut { v.iter().cloned().collect() } else { HashSet::new() }; self.repaint(); let n = v.len(); self.tell(format!("{} {}", if n == 1 { "Un element".into() } else { view::many(n) }, match (cut, n) { (true, 1) => "decupat", (true, _) => "decupate", (_, 1) => "copiat", _ => "copiate" }), true) }
+        if let Some(n) = ops::clip(&v, cut) { self.cut_id = n; self.cut = if cut { v.iter().cloned().collect() } else { HashSet::new() }; self.repaint(); let n = v.len(); self.tell(format!("{} {}", view::many(n), if cut { "cut" } else { "copied" }), true) }
     }
     fn paste(&mut self, to: Option<PathBuf>) {
         let to = to.unwrap_or_else(|| self.dir().into());
         if to.as_os_str().is_empty() { return }
         let Some((v, cut)) = ops::clipped() else { return };
-        if v.iter().any(|f| to.starts_with(f)) { return self.tell("Nu pot pune un folder în el însuși.".into(), false) }
+        if v.iter().any(|f| to.starts_with(f)) { return self.tell("Can't put a folder inside itself.".into(), false) }
         if cut && v.iter().all(|f| f.parent() == Some(&to)) { return }
         self.busy += 1;
         ops::start(self.h, if cut { Do::Move(v, to) } else { Do::Copy(v, to) });
@@ -988,7 +988,7 @@ impl Files {
     }
     fn undo(&mut self) {
         if self.busy > 0 { return }
-        let Some(b) = self.undo.pop() else { return self.tell("Nu e nimic de anulat.".into(), false) };
+        let Some(b) = self.undo.pop() else { return self.tell("Nothing to undo.".into(), false) };
         self.busy += 1;
         ops::start(self.h, Do::Undo(b))
     }
@@ -996,7 +996,7 @@ impl Files {
         if self.seek.is_some() || self.pc() { return }
         match ops::new_dir(self.dir()) {
             Ok(p) => { self.undo.push(vec![Back::Drop(p.clone())]); self.want = vec![p.clone()]; self.refresh(); self.y = self.to; self.sync(); if self.cur.is_some_and(|i| self.ents[i].path == p) { self.name_open() } }
-            Err(e) => self.tell(if e.raw_os_error() == Some(5) { "Windows nu te lasă să faci foldere aici.".into() } else { format!("Nu am putut face folderul ({e}).") }, false),
+            Err(e) => self.tell(if e.raw_os_error() == Some(5) { "Windows won't let you create folders here.".into() } else { format!("Couldn't create the folder ({e}).") }, false),
         }
     }
     /// Un rand scurt, jos. `soft`: dispare mai repede.
@@ -1030,7 +1030,7 @@ impl Files {
             let n = self.ed.s.trim().trim_end_matches('.').to_string();
             let old = p.file_name().unwrap_or_default().to_string_lossy().to_string();
             if keep && !n.is_empty() && n != old {
-                if !sys::same(&n, &old) && p.with_file_name(&n).exists() { self.tell(format!("Există deja „{n}” aici."), false) } else { self.busy += 1; ops::start(self.h, Do::Name(p.clone(), n)) }
+                if !sys::same(&n, &old) && p.with_file_name(&n).exists() { self.tell(format!("“{n}” already exists here."), false) } else { self.busy += 1; ops::start(self.h, Do::Name(p.clone(), n)) }
             }
             if let Some(i) = self.ents.iter().position(|e| e.path == *p) { self.paint_of(i) }
         }
@@ -1088,7 +1088,7 @@ impl Files {
             22 => sys::clipboard().is_some_and(|t| self.ed.paste(&t)),
             25 => self.ed.back(true), 26 => self.ed.back(sh), 8 => self.ed.del(To::Left), 127 => self.ed.del(To::WordLeft),
             0..=31 => return,
-            _ if matches!(self.focus, Focus::Name(_)) && "\\/:*?\"<>|".encode_utf16().any(|x| x == c) => { self.tell("Un nume nu poate avea \\ / : * ? \" < > |".into(), false); return }
+            _ if matches!(self.focus, Focus::Name(_)) && "\\/:*?\"<>|".encode_utf16().any(|x| x == c) => { self.tell("A name can't contain \\ / : * ? \" < > |".into(), false); return }
             _ => self.ed.typed(c),
         };
         self.edited(new)
@@ -1124,7 +1124,7 @@ impl Files {
         if t.len() == 2 && t.ends_with(':') { t.push('\\') }
         let p = PathBuf::from(&t);
         let p = if p.is_absolute() { p } else { self.dir().join(p) };
-        if p.is_dir() { let p = if p.parent().is_some() { PathBuf::from(p.to_string_lossy().trim_end_matches(['\\', '/'])) } else { p }; self.open_dir(p) } else if p.exists() { run_file(self.h, p) } else { self.tell(format!("Nu găsesc „{t}”."), false) }
+        if p.is_dir() { let p = if p.parent().is_some() { PathBuf::from(p.to_string_lossy().trim_end_matches(['\\', '/'])) } else { p }; self.open_dir(p) } else if p.exists() { run_file(self.h, p) } else { self.tell(format!("Can't find “{t}”."), false) }
     }
 
     // ---------- tastatura ----------

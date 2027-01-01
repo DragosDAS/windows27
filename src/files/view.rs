@@ -10,21 +10,20 @@ const CARD_H: f32 = 64.;
 const DISK_H: f32 = 78.;
 const ROW_H: f32 = 40.;
 pub const LABEL: f32 = 44.;
-const MON: [&str; 12] = ["ian", "feb", "mar", "apr", "mai", "iun", "iul", "aug", "sep", "oct", "nov", "dec"];
+const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const INK: Col = rgb(0xffffff, 0.95);
 const FAINT: Col = rgb(0xffffff, 0.66);
 const fn w(a: f32) -> Col { rgb(0xffffff, a) }
 
 // ---------- cuvinte si numere ----------
-/// Romana cere „de” de la 20 in sus: 19 elemente, 20 de elemente, 105 elemente.
-pub fn many(n: usize) -> String { match n { 1 => "1 element".into(), _ if n > 0 && (n % 100 == 0 || n % 100 >= 20) => format!("{} de elemente", thousands(n)), _ => format!("{} elemente", thousands(n)) } }
-fn thousands(n: usize) -> String { if n < 1000 { n.to_string() } else { format!("{}.{:03}", n / 1000, n % 1000) } }
+pub fn many(n: usize) -> String { if n == 1 { "1 item".into() } else { format!("{} items", thousands(n)) } }
+fn thousands(n: usize) -> String { if n < 1000 { n.to_string() } else { format!("{},{:03}", n / 1000, n % 1000) } }
 pub fn bytes(b: u64) -> String {
-    if b < 1024 { return if b == 1 { "1 octet".into() } else if b % 100 >= 20 || b > 0 && b % 100 == 0 { format!("{b} de octeți") } else { format!("{b} octeți") } }
+    if b < 1024 { return if b == 1 { "1 byte".into() } else { format!("{b} bytes") } }
     let (mut v, mut u) = (b as f64 / 1024., 0);
     while v >= 999.5 && u < 3 { v /= 1024.; u += 1 }
     let n = ["KB", "MB", "GB", "TB"][u];
-    if v < 10. { let t = format!("{v:.1}"); format!("{} {n}", t.trim_end_matches(".0").replace('.', ",")) } else { format!("{v:.0} {n}") }
+    if v < 10. { let t = format!("{v:.1}"); format!("{} {n}", t.trim_end_matches(".0")) } else { format!("{v:.0} {n}") }
 }
 const DAY: u64 = 864_000_000_000;
 fn now() -> u64 { let t = unsafe { GetSystemTimeAsFileTime() }; load::local((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) }
@@ -34,12 +33,12 @@ pub fn when(t: u64) -> String {
     let (n, s) = (now(), parts(t));
     let d = (n / DAY) as i64 - (t / DAY) as i64;
     let hm = format!("{:02}:{:02}", s.wHour, s.wMinute);
-    match d { 0 => format!("azi, {hm}"), 1 => format!("ieri, {hm}"), _ => { let y = if s.wYear == parts(n).wYear { String::new() } else { format!(" {}", s.wYear) }; format!("{} {}{y}, {hm}", s.wDay, MON[(s.wMonth as usize).clamp(1, 12) - 1]) } }
+    match d { 0 => format!("today, {hm}"), 1 => format!("yesterday, {hm}"), _ => { let y = if s.wYear == parts(n).wYear { String::new() } else { format!(" {}", s.wYear) }; format!("{} {}{y}, {hm}", s.wDay, MON[(s.wMonth as usize).clamp(1, 12) - 1]) } }
 }
 fn group(t: u64, n: u64) -> String {
     let d = (n / DAY) as i64 - (t / DAY) as i64;
     let (y, this) = (parts(t).wYear, parts(n).wYear);
-    match d { ..=0 => "Azi".into(), 1 => "Ieri".into(), 2..=6 => "Ultimele 7 zile".into(), 7..=29 => "Ultimele 30 de zile".into(), _ if y == this => "Anul ăsta".into(), _ => y.to_string() }
+    match d { ..=0 => "Today".into(), 1 => "Yesterday".into(), 2..=6 => "Last 7 days".into(), 7..=29 => "Last 30 days".into(), _ if y == this => "This year".into(), _ => y.to_string() }
 }
 /// Folderele intai, apoi dupa ce ai ales; numele cu cifre vin in ordinea cifrelor (2 inainte de 10).
 pub fn sort(v: &mut Vec<Ent>, k: Look) {
@@ -77,7 +76,7 @@ impl Files {
                 // multe foldere ar impinge fisierele de azi mult in jos: aratam doua randuri si restul la cerere
                 let many = nd > c * 3 && n > nd;
                 let shown = if many && !self.wide { c * 2 } else { nd };
-                let t = if pc { "Discuri".into() } else if many { format!("Foldere\u{1}{}", if self.wide { "Arată mai puține".into() } else { format!("Arată toate cele {nd}") }) } else { "Foldere".into() };
+                let t = if pc { "Drives".into() } else if many { format!("Folders\u{1}{}", if self.wide { "Show less".into() } else { format!("Show all {nd}") }) } else { "Folders".into() };
                 head(&mut v, &mut y, t, 0, many);
                 let h = if pc { DISK_H } else { CARD_H };
                 let mut i = 0;
@@ -89,7 +88,7 @@ impl Files {
             let days = self.look.by == 1 && self.seek.is_none();
             let today = now();
             let mut i = nd;
-            if !days && n > nd { head(&mut v, &mut y, if self.seek.is_some() { "Fișiere găsite" } else { "Fișiere" }.into(), i, false) }
+            if !days && n > nd { head(&mut v, &mut y, if self.seek.is_some() { "Files found" } else { "Files" }.into(), i, false) }
             let mut last = String::new();
             while i < n {
                 let g = if days { group(self.ents[i].time, today) } else { String::new() };
@@ -119,7 +118,7 @@ impl Files {
     pub fn crumbs(&self) -> Vec<(String, PathBuf)> {
         let d = self.dir();
         let mut v: Vec<(String, PathBuf)> = d.ancestors().skip(if self.seek.is_some() { 0 } else { 1 }).filter(|p| !p.as_os_str().is_empty()).map(|p| (self.name_of(p), p.to_path_buf())).collect();
-        if !d.as_os_str().is_empty() || self.seek.is_some() { v.push(("Acest PC".into(), PathBuf::new())) }
+        if !d.as_os_str().is_empty() || self.seek.is_some() { v.push(("This PC".into(), PathBuf::new())) }
         v.reverse();
         v
     }
@@ -209,10 +208,10 @@ impl Files {
         if let Some((free, all)) = e.disk {
             c.text(&e.name, r(x, b.y + 11., tw, 19.), 13.5, 600, INK, Al::L);
             self.v_bar(c, r(x, b.y + 36., tw - 4., 4.), free, all);
-            return c.text(&format!("{} liberi din {}", bytes(free), bytes(all)), r(x, b.y + 46., tw, 18.), 12., 400, FAINT, Al::L);
+            return c.text(&format!("{} free of {}", bytes(free), bytes(all)), r(x, b.y + 46., tw, 18.), 12., 400, FAINT, Al::L);
         }
         if !self.naming(e) { c.text(&e.name, r(x, b.y + 13., tw, 19.), 13.5, 600, Col { a: 0.95 * k, ..WHITE }, Al::L) }
-        let t = if self.seek.is_some() { if e.sub.is_empty() { "aici".into() } else { e.sub.clone() } } else { self.counts.get(&e.path).map_or(String::new(), |n| if *n == 0 { "gol".into() } else { many(*n as usize) }) };
+        let t = if self.seek.is_some() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { self.counts.get(&e.path).map_or(String::new(), |n| if *n == 0 { "empty".into() } else { many(*n as usize) }) };
         c.text(&t, r(x, b.y + 32., tw, 18.), 12.5, 400, FAINT, Al::L);
     }
     fn v_bar(&self, c: &Ctx, a: R, free: u64, all: u64) {
@@ -250,11 +249,11 @@ impl Files {
     /// Coloanele listei: (unde incep, cat de late, titlu, dupa ce sorteaza).
     fn cols(&self) -> Vec<(f32, f32, &'static str, u8)> {
         let t = self.lw;
-        let mut v = vec![(t - 104., 92., "Mărime", 3)];
+        let mut v = vec![(t - 104., 92., "Size", 3)];
         let mut x = t - 104.;
-        if t >= 640. { x -= 176.; v.push((x, 164., if self.seek.is_some() { "Folder" } else { "Tip" }, 2)) }
-        if t >= 480. { x -= 164.; v.push((x, 152., "Modificat", 1)) }
-        v.push((46., x - 46. - 16., "Nume", 0));
+        if t >= 640. { x -= 176.; v.push((x, 164., if self.seek.is_some() { "Folder" } else { "Type" }, 2)) }
+        if t >= 480. { x -= 164.; v.push((x, 152., "Modified", 1)) }
+        v.push((46., x - 46. - 16., "Name", 0));
         v
     }
     fn name_w(&self) -> f32 { self.cols().last().unwrap().1 }
@@ -269,7 +268,7 @@ impl Files {
             match by {
                 0 => if !self.naming(e) { c.text(show(e), a, 13.5, 500, Col { a: 0.95 * k, ..WHITE }, Al::L) },
                 1 => c.text(&when(e.time), a, 12.5, 400, FAINT, Al::L),
-                2 => c.text(&if self.seek.is_some() { if e.sub.is_empty() { "aici".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
+                2 => c.text(&if self.seek.is_some() { if e.sub.is_empty() { "here".into() } else { e.sub.clone() } } else { load::kind(e) }, a, 12.5, 400, FAINT, Al::L),
                 _ => if !e.dir { c.text(&bytes(e.size), a, 12.5, 400, FAINT, Al::R) },
             }
         }
@@ -314,14 +313,14 @@ impl Files {
         c.icon('\u{E721}', r(f.x + 8., f.y, 26., f.h), 14., INK);
         let t = r(f.x + 38., f.y, f.w - 70., f.h - 1.);
         let full = self.seek.is_some() || on && !self.ed.s.is_empty();
-        if on { self.v_edit(c, t, "Caută aici") } else if let Some(q) = &self.seek { c.text(q, t, 13.5, 450, INK, Al::L) } else { c.text("Caută fișiere", r(t.x, t.y, t.w + 26., t.h), 13.5, 400, FAINT, Al::L) }
+        if on { self.v_edit(c, t, "Search here") } else if let Some(q) = &self.seek { c.text(q, t, 13.5, 450, INK, Al::L) } else { c.text("Search files", r(t.x, t.y, t.w + 26., t.h), 13.5, 400, FAINT, Al::L) }
         if full { self.btn(c, r(f.x + f.w - 31., f.y + 6., 26., 26.), '\u{E711}', 10., F::Wipe, false, true) }
         let b = self.side_box();
         c.inside(b, || {
             let mut y = b.y + 2. - self.sy;
             let shown = |a: R| -> Option<R> { let (t, e) = (a.y.max(b.y), (a.y + a.h).min(b.y + b.h)); (e > t).then(|| r(a.x, t, a.w, e - t)) };
             for (i, p) in self.places.iter().enumerate() {
-                if p.pin && !self.places[i - 1].pin { c.text("Fixate", r(b.x + 21., y + 10., 180., 18.), 12., 400, FAINT, Al::L); y += 34. }
+                if p.pin && !self.places[i - 1].pin { c.text("Pinned", r(b.x + 21., y + 10., 180., 18.), 12., 400, FAINT, Al::L); y += 34. }
                 let a = r(b.x + 10., y, b.w - 20., 38.);
                 y += 38.;
                 let Some(q) = shown(a) else { continue };
@@ -331,7 +330,7 @@ impl Files {
                 if let Some(Some(x)) = self.icons.get(&(p.path.to_string_lossy().into(), (48. * self.gl.s) as u32)) { c.sprite(x, r(a.x + 11., a.y + 8., 22., 22.), 1., 0.999) }
                 c.text(&p.name, r(a.x + 45., a.y, a.w - 54., a.h - 1.), 13.5, if here { 600 } else { 450 }, INK, Al::L);
             }
-            c.text("Discuri", r(b.x + 21., y + 12., 180., 18.), 12., 400, FAINT, Al::L);
+            c.text("Drives", r(b.x + 21., y + 12., 180., 18.), 12., 400, FAINT, Al::L);
             y += 36.;
             for (i, d) in self.side_disks().iter().enumerate() {
                 let a = r(b.x + 10., y, b.w - 20., 46.);
@@ -341,7 +340,7 @@ impl Files {
                 self.side_mark(c, a, self.dir() == d.root && self.seek.is_none(), h, &d.root);
                 if let Some(Some(x)) = self.icons.get(&(d.root.to_string_lossy().into(), (48. * self.gl.s) as u32)) { c.sprite(x, r(a.x + 11., a.y + 10., 26., 26.), 1., 0.999) }
                 let (x, tw) = (a.x + 46., a.w - 57.);
-                let free = format!("{} liberi", bytes(d.free));
+                let free = format!("{} free", bytes(d.free));
                 let fw = self.g.measure(&free, 12., 400);
                 let name = d.name.rsplit_once(" (").map_or(d.name.as_str(), |n| n.0);
                 c.text(&free, r(x, a.y + 7., tw, 18.), 12., 400, FAINT, Al::R);
@@ -418,11 +417,11 @@ impl Files {
         if self.focus == Focus::Path {
             c.hit(b, Act::F(F::Path));
             c.fill(b, 12., rgb(0x000000, 0.3)); c.line(b.inset(0.75), 11.5, 1.5, Col { a: 0.8, ..ACC });
-            self.v_edit(c, r(b.x + 13., b.y, b.w - 26., b.h - 1.), "Scrie o cale");
+            self.v_edit(c, r(b.x + 13., b.y, b.w - 26., b.h - 1.), "Type a path");
         } else {
-            let t = match &self.seek { Some(q) => format!("„{q}”"), None => self.name_of(self.dir()) };
+            let t = match &self.seek { Some(q) => format!("“{q}”"), None => self.name_of(self.dir()) };
             let n = self.ents.len();
-            let sub = if self.wait { "se încarcă…".into() } else if self.seeking { format!("caut… {n}") } else if !self.err.is_empty() { String::new() } else if self.pc() { String::new() } else if self.seek.is_some() { match n { 0 => String::new(), 1 => "1 rezultat".into(), 3000.. => "primele 3.000".into(), _ => many(n).replace("elemente", "rezultate") } } else { many(n) };
+            let sub = if self.wait { "loading…".into() } else if self.seeking { format!("searching… {n}") } else if !self.err.is_empty() { String::new() } else if self.pc() { String::new() } else if self.seek.is_some() { match n { 0 => String::new(), 1 => "1 result".into(), 3000.. => "first 3,000".into(), _ => many(n).replace("items", "results") } } else { many(n) };
             let sw = self.g.measure(&sub, 13., 400);
             let tw = self.g.measure(&t, 30., 600).min(tx - l.x - sw - 34.);
             // clic pe titlu: scrii calea de mana
@@ -452,7 +451,7 @@ impl Files {
             c.fill(r(l.x, TOP + 29., l.w, 1.), 0., w(0.08));
         }
         if self.ents.is_empty() && !self.wait && !self.seeking {
-            let (ch, t) = if !self.err.is_empty() { ('\u{E783}', self.err.clone()) } else if self.seek.is_some() { ('\u{E721}', "N-am găsit nimic cu numele ăsta.".to_string()) } else { ('\u{E8B7}', "Folderul e gol.".to_string()) };
+            let (ch, t) = if !self.err.is_empty() { ('\u{E783}', self.err.clone()) } else if self.seek.is_some() { ('\u{E721}', "Nothing found with that name.".to_string()) } else { ('\u{E8B7}', "This folder is empty.".to_string()) };
             let m = l.top + l.h * 0.4;
             c.icon(ch, r(l.x, m - 50., l.w, 44.), 34., w(0.4));
             c.text(&t, r(l.x, m + 4., l.w, 24.), 14., 450, FAINT, Al::C);
@@ -489,30 +488,30 @@ impl Files {
                     None => if let Some(Some(q)) = self.icons.get(&(load::icon_key(e), px)) { c.image(q, mid, 0.) },
                 }
                 if let Some(i) = i { rows.extend(i.rows.iter().cloned()) }
-                if let Some((f, a)) = e.disk { rows.extend([("Liber", bytes(f)), ("Total", bytes(a))]) }
-                else if e.dir { if let Some(n) = self.counts.get(&e.path) { rows.push(("Conține", many(*n as usize))) } } else { rows.push(("Mărime", bytes(e.size))) }
-                if e.time > 0 { rows.push(("Modificat", when(e.time))) }
+                if let Some((f, a)) = e.disk { rows.extend([("Free", bytes(f)), ("Total", bytes(a))]) }
+                else if e.dir { if let Some(n) = self.counts.get(&e.path) { rows.push(("Contains", many(*n as usize))) } } else { rows.push(("Size", bytes(e.size))) }
+                if e.time > 0 { rows.push(("Modified", when(e.time))) }
                 (show(e).to_string(), load::kind(e))
             }
             None if n > 1 => {
                 let v: Vec<&Ent> = self.ents.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0).collect();
                 c.icon('\u{E8B3}', r(b.x, b.y, b.w, b.h), 44., w(0.5));
                 let d = v.iter().filter(|e| e.dir).count();
-                if d > 0 { rows.push(("Foldere", d.to_string())) }
-                if n > d { rows.push(("Fișiere", (n - d).to_string())); rows.push(("Mărime fișiere", bytes(v.iter().map(|e| e.size).sum()))) }
-                (many(n), "Alese".into())
+                if d > 0 { rows.push(("Folders", d.to_string())) }
+                if n > d { rows.push(("Files", (n - d).to_string())); rows.push(("Size of files", bytes(v.iter().map(|e| e.size).sum()))) }
+                (many(n), "Selected".into())
             }
             None => {
                 let d = self.dir();
                 if self.seek.is_some() { c.icon('\u{E721}', b, 44., w(0.5)) } else if d.as_os_str().is_empty() { c.icon('\u{E977}', b, 48., ACC) } else if let Some(Some(q)) = self.icons.get(&(d.to_string_lossy().into(), px)) { c.image(q, mid, 0.) }
                 if self.err.is_empty() && !self.pc() {
                     let f = self.ents.iter().filter(|e| e.dir).count();
-                    rows.extend([("Foldere", f.to_string()), ("Fișiere", (self.ents.len() - f).to_string())]);
+                    rows.extend([("Folders", f.to_string()), ("Files", (self.ents.len() - f).to_string())]);
                     let s: u64 = self.ents.iter().map(|e| e.size).sum();
-                    if s > 0 { rows.push(("Mărime fișiere", bytes(s))) }
-                    if let Some(k) = self.disks.iter().find(|k| d.starts_with(&k.root)) { rows.push(("Liber pe disc", bytes(k.free))) }
+                    if s > 0 { rows.push(("Size of files", bytes(s))) }
+                    if let Some(k) = self.disks.iter().find(|k| d.starts_with(&k.root)) { rows.push(("Free on drive", bytes(k.free))) }
                 }
-                if let Some(q) = &self.seek { (format!("„{q}”"), format!("Căutare în {}", self.name_of(d))) } else { (self.name_of(d), if d.as_os_str().is_empty() { "Discurile tale".into() } else { "Folderul deschis".into() }) }
+                if let Some(q) = &self.seek { (format!("“{q}”"), format!("Search in {}", self.name_of(d))) } else { (self.name_of(d), if d.as_os_str().is_empty() { "Your drives".into() } else { "Open folder".into() }) }
             }
         };
         let tw = b.w - 4.;
@@ -534,7 +533,7 @@ impl Files {
             let (a, q) = (r(b.x, y, b.w - 50., 38.), r(b.x + b.w - 42., y, 42., 38.));
             let h = c.hit(a, Act::F(F::Open));
             c.fill(a, 12., if h { rgb(0xa9d4ff, 1.) } else { ACC });
-            c.text("Deschide", r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C);
+            c.text("Open", r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C);
             let h = c.hit(q, Act::F(F::More));
             c.fill(q, 12., w(if h { 0.17 } else { 0.1 })); c.line(q.inset(0.5), 11.5, 1., w(0.08));
             c.icon('\u{E712}', q, 14., WHITE);
@@ -548,7 +547,7 @@ impl Files {
         if let Some((s, _)) = &self.say { return (s.clone(), String::new()) }
         let n = self.count();
         let b: u64 = self.ents.iter().zip(&self.sel).filter(|x| *x.1).map(|x| x.0.size).sum();
-        (if n == 1 { "1 selectat".into() } else { format!("{} {}selectate", thousands(n), if n % 100 == 0 || n % 100 >= 20 { "de " } else { "" }) }, if b > 0 { bytes(b) } else { String::new() })
+        (format!("{} selected", thousands(n)), if b > 0 { bytes(b) } else { String::new() })
     }
     fn bar_keys(&self) -> Vec<(char, F)> {
         if self.say.is_some() { return vec![] }
@@ -559,7 +558,7 @@ impl Files {
         v.push(('\u{E74D}', F::Trash));
         v
     }
-    fn back_word(&self) -> bool { self.say.as_ref().is_some_and(|s| s.0.ends_with("Coșul de reciclare")) }
+    fn back_word(&self) -> bool { self.say.as_ref().is_some_and(|s| s.0.ends_with("Recycle Bin")) }
     fn bar_len(&self) -> f32 {
         let (a, b) = self.bar_words();
         let t = 20. + self.g.measure(&a, 13.5, 600).min(480.) + if b.is_empty() { 0. } else { self.g.measure(&b, 13., 400) + 9. };
@@ -593,7 +592,7 @@ impl Files {
             if self.back_word() {
                 let a = r(x + 12., b.y + 8., 84., 32.);
                 c.fill(a, 11., w(if self.act_hot == Some(F::Undo) { 0.2 } else { 0.11 }));
-                c.text("Anulează", r(a.x, a.y - 0.5, a.w, a.h), 13., 600, ACC, Al::C);
+                c.text("Undo", r(a.x, a.y - 0.5, a.w, a.h), 13., 600, ACC, Al::C);
                 hits.borrow_mut().push((a, F::Undo));
             }
             if keys.is_empty() { return }
@@ -648,14 +647,14 @@ impl Files {
     pub fn tip_text(&self) -> Option<(String, R)> {
         if self.press.is_some() || self.focus != Focus::List { return None }
         if let Some(f) = self.act_hot {
-            let t = match f { F::Copy => "Copiază", F::Cut => "Decupează", F::Name => "Redenumește", F::Share => "Trimite", F::Trash => "Șterge", _ => return None };
+            let t = match f { F::Copy => "Copy", F::Cut => "Cut", F::Name => "Rename", F::Share => "Share", F::Trash => "Delete", _ => return None };
             let (o, a) = (self.bar_pos(), self.act_hits.iter().find(|x| x.1 == f)?.0);
             return Some((t.into(), r(a.x + o.0, a.y + o.1 - 6., a.w, a.h)));
         }
         if let Some(Act::F(f)) = self.gl.hover {
             let t: String = match f {
-                F::Back => "Înapoi".into(), F::Fwd => "Înainte".into(), F::New => "Filă nouă".into(), F::Grid => "Iconițe".into(), F::List => "Listă".into(), F::Sort => "Sortează".into(), F::More => "Mai multe".into(),
-                F::Panel => if self.lay().panel.is_some() { "Ascunde detaliile".into() } else if self.cfg.panel { "Detaliile apar când lățești fereastra".into() } else { "Arată detaliile".into() },
+                F::Back => "Back".into(), F::Fwd => "Forward".into(), F::New => "New tab".into(), F::Grid => "Icons".into(), F::List => "List".into(), F::Sort => "Sort".into(), F::More => "More".into(),
+                F::Panel => if self.lay().panel.is_some() { "Hide details".into() } else if self.cfg.panel { "Widen the window to see details".into() } else { "Show details".into() },
                 F::Tab(i) => { let p = &self.tabs[i].at; if p.as_os_str().is_empty() { return None } p.to_string_lossy().into() }
                 F::Side(i) if self.places[i].pin => self.places[i].path.to_string_lossy().into(),
                 _ => return None,

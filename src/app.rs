@@ -311,8 +311,8 @@ pub fn run() -> Result<()> {
 fn timer(h: HWND, t: T, ms: u32) { unsafe { SetTimer(Some(h), t as usize, ms.max(10), None); } }
 fn stop(h: HWND, t: T) { unsafe { let _ = KillTimer(Some(h), t as usize); } }
 fn hm() -> String { let t = unsafe { GetLocalTime() }; format!("{:02}:{:02}", t.wHour, t.wMinute) }
-const DAYS: [&str; 7] = ["duminică", "luni", "marți", "miercuri", "joi", "vineri", "sâmbătă"];
-const MON: [&str; 12] = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"];
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MON: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 /// unde incepe textul in cautare
 const FX: f32 = 60.;
 const VX: f32 = 62.;
@@ -628,7 +628,7 @@ impl App {
             Ui::Weather(w) => { self.sky = Some(w); self.draw(K::Clock) }
             Ui::Place(p) => match p {
                 Some((c, la, lo)) => { self.cfg.city = c; self.cfg.lat = la; self.cfg.lon = lo; self.cfg.save(); self.search_close(); self.weather() }
-                None => { self.city_msg = "Nu găsesc orașul. Încearcă alt nume."; self.draw(K::Search) }
+                None => { self.city_msg = "Can't find that city. Try another name."; self.draw(K::Search) }
             },
             Ui::Apps(a, _) if a.is_empty() && !self.apps.is_empty() => {}
             Ui::Apps(a, pins) => {
@@ -649,7 +649,7 @@ impl App {
             Ui::Radio(r) => { self.radio = r; if self.fly == Some(K::Sound) { self.sound_fit() } }
             Ui::Dl(p, s) => { self.busy = p >= 0.; self.dl = Some((p, s)); if self.open && self.tab == 2 { self.draw(K::Panel) } }
             Ui::Temp(b, done) => {
-                if done { self.temp_msg = format!("Am eliberat {}", size(b)); tools::clean(false) } else { self.temp = Some(b) }
+                if done { self.temp_msg = format!("Freed {}", size(b)); tools::clean(false) } else { self.temp = Some(b) }
                 if self.open && self.tab == 1 { self.draw(K::Panel) }
             }
         }
@@ -713,7 +713,7 @@ impl App {
             }
             Act::Paste => {
                 let c = sys::clipboard().unwrap_or_default().trim().to_string();
-                if (c.starts_with("https://") || c.starts_with("http://")) && !c.contains(char::is_whitespace) { self.url = c; self.dl = None } else { self.dl = Some((-1., "În clipboard nu e un link".into())) }
+                if (c.starts_with("https://") || c.starts_with("http://")) && !c.contains(char::is_whitespace) { self.url = c; self.dl = None } else { self.dl = Some((-1., "No link in the clipboard".into())) }
                 self.draw(K::Panel);
             }
             Act::Fmt(f) => { self.cfg.fmt = f; self.cfg.save(); self.draw(K::Panel) }
@@ -1003,8 +1003,8 @@ impl App {
     fn tooltip(&mut self, k: K) {
         let Some(a) = self.glass(k).and_then(|g| g.hover) else { return self.tip.show(false) };
         let t = match a {
-            Act::Start => "Start".into(), Act::Find => format!("Caută   {}", self.hot).trim().to_string(),
-            Act::Tray => "Pictograme sistem".into(), Act::Quick => "Volum și conexiuni".into(),
+            Act::Start => "Start".into(), Act::Find => format!("Search   {}", self.hot).trim().to_string(),
+            Act::Tray => "System tray".into(), Act::Quick => "Volume and connections".into(),
             Act::Item(i) => self.items[i].name.clone(),
             Act::Ico(i) => self.ico.get(i).map(|x| x.tip.clone()).unwrap_or_default(),
             _ => String::new(),
@@ -1108,11 +1108,11 @@ impl App {
     }
     fn tiles(&self) -> Vec<(char, &'static str, Act, bool)> {
         let mut v = vec![];
-        if self.mic.is_some() { v.push(if self.lvl.2 { ('\u{EC54}', "Microfon oprit", Act::Mic, false) } else { ('\u{E720}', "Microfon", Act::Mic, true) }) }
+        if self.mic.is_some() { v.push(if self.lvl.2 { ('\u{EC54}', "Mic off", Act::Mic, false) } else { ('\u{E720}', "Mic", Act::Mic, true) }) }
         if let Some(on) = self.radio.bt { v.push(('\u{E702}', "Bluetooth", Act::Bt, on)) }
         if let Some(on) = self.radio.wifi { v.push(('\u{E701}', "Wi-Fi", Act::Wifi, on)) }
-        v.push(('\u{E9E9}', "Pe aplicații", Act::Mixer, false));
-        v.push(('\u{E713}', "Setări", Act::Sets, false));
+        v.push(('\u{E9E9}', "Per app", Act::Mixer, false));
+        v.push(('\u{E713}', "Settings", Act::Sets, false));
         v
     }
     fn launch(&mut self, i: usize) { self.mv[i].hv = -190.; self.go(); sys::open(&apps::path(&self.items[i].key)) }
@@ -1129,13 +1129,13 @@ impl App {
     fn item_menu(&mut self, i: usize) {
         self.tip.show(false);
         let it = self.items[i].clone();
-        let mut m: Vec<(String, bool)> = it.wins.iter().map(|h| (sys::title_of(*h).chars().take(60).collect(), *h == self.active)).collect();
+        let mut m: Vec<(String, bool)> = it.wins.iter().map(|h| (sys::title_of(*h).chars().take(160).collect(), *h == self.active)).collect();
         let n = m.len();
         if n > 0 { m.push((String::new(), false)) }
         let b = m.len();
-        m.push(("Deschide o fereastră nouă".into(), false));
-        m.push((if it.pinned { "Scoate din dock" } else { "Păstrează în dock" }.into(), false));
-        if n > 0 { m.push((if n > 1 { "Închide ferestrele" } else { "Închide" }.into(), false)) }
+        m.push(("Open new window".into(), false));
+        m.push((if it.pinned { "Unpin from dock" } else { "Keep in dock" }.into(), false));
+        if n > 0 { m.push((if n > 1 { "Close all windows" } else { "Close" }.into(), false)) }
         match crate::menu::pick(&self.g, self.ctl, &m, true) {
             Some(x) if x < n => self.raise(it.wins[x]),
             Some(x) if x == b => self.launch(i),
@@ -1153,7 +1153,7 @@ impl App {
         let on = |k| self.on_widget(k);
         let auto = sys::autostart();
         let gap = || (String::new(), false);
-        let m = [("Task Manager".to_string(), false), gap(), ("Ceas și vreme".into(), on(K::Clock)), ("Statistici PC".into(), on(K::Stats)), ("Muzică".into(), on(K::Music)), gap(), ("Schimbă orașul".into(), false), ("Pornește cu Windows".into(), auto), gap(), ("Închide Abur".into(), false)];
+        let m = [("Task Manager".to_string(), false), gap(), ("Clock and weather".into(), on(K::Clock)), ("PC stats".into(), on(K::Stats)), ("Music".into(), on(K::Music)), gap(), ("Change city".into(), false), ("Start with Windows".into(), auto), gap(), ("Quit Abur".into(), false)];
         match crate::menu::pick(&self.g, self.ctl, &m, true) {
             Some(0) => sys::open("taskmgr.exe"),
             Some(n @ 2..=4) => self.toggle([K::Clock, K::Stats, K::Music][n - 2]),
@@ -1164,8 +1164,8 @@ impl App {
         }
     }
     fn widget_menu(&mut self, k: K) {
-        let mut m = vec![("Ascunde".to_string(), false)];
-        if k == K::Clock { m.push(("Schimbă orașul".into(), false)) }
+        let mut m = vec![("Hide".to_string(), false)];
+        if k == K::Clock { m.push(("Change city".into(), false)) }
         match crate::menu::pick(&self.g, self.ctl, &m, false) { Some(0) => self.toggle(k), Some(1) => self.search_open(true), _ => {} }
     }
     fn toggle(&mut self, k: K) {
@@ -1260,11 +1260,11 @@ impl App {
     fn field_menu(&mut self) {
         let (some, full) = (!self.q.picked().is_empty(), !self.q.s.is_empty());
         let mut m: Vec<(&str, u16)> = vec![];
-        if self.q.can() { m.push(("Anulează", 26)) }
-        if some { m.extend([("Decupează", 24), ("Copiază", 3)]) }
-        m.push(("Lipește", 22));
-        if some { m.push(("Șterge", 8)) }
-        if full { m.push(("Selectează tot", 1)) }
+        if self.q.can() { m.push(("Undo", 26)) }
+        if some { m.extend([("Cut", 24), ("Copy", 3)]) }
+        m.push(("Paste", 22));
+        if some { m.push(("Delete", 8)) }
+        if full { m.push(("Select all", 1)) }
         let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
         if let Some(i) = crate::menu::pick(&self.g, self.field().hwnd, &v, false) { self.typed(m[i].1, false) }
     }
@@ -1324,19 +1324,36 @@ impl App {
     #[cfg(feature = "probe")]
     fn dump_all(&mut self) {
         let d = std::env::temp_dir().join("abur_").to_string_lossy().to_string();
-        self.now = Some(media::Now { title: "Piesă de probă cu titlu lung".into(), artist: "Artist".into(), playing: true, pos: 61_000, len: 200_000, at: tick() });
-        self.lyr = (0..9).map(|i| (i * 15_000, format!("Versul de probă numărul {i}, destul de lung"))).collect();
+        // coperta inventata: un apus in doua culori
+        self.art = Some(Pix { w: 256, h: 256, data: (0..256u32 * 256).flat_map(|i| {
+            let (x, y) = ((i % 256) as f32 - 128., (i / 256) as f32);
+            let (k, sun) = (y / 256., (44.5 - x.hypot(y - 120.)).clamp(0., 1.));
+            let mix = |sky: f32, s: f32| (sky + (s - sky) * sun) as u8;
+            [mix(110. - 20. * k, 200.), mix(60. + 70. * k, 226.), mix(60. + 180. * k, 255.), 255]
+        }).collect() });
+        self.now = Some(media::Now { title: "Night Drive".into(), artist: "Sample Artist".into(), playing: true, pos: 61_000, len: 200_000, at: tick() });
+        self.lyr = (0..9).map(|i| (i * 15_000, ["City lights are fading slow", "Radio is playing low", "Every mile a softer glow", "We don't need a place to go", "Just the road and you and me", "Running out to meet the sea", "Morning waits behind the hill", "And the engine humming still", "Night drive, night drive"][i as usize].to_string())).collect();
         self.sky = Some(net::Weather { now: 3.4, code: 61, day: true, hi: 6., lo: -1. });
-        self.cfg.city = "Oraș".into();
+        self.cfg.city = "City".into();
         self.st.sample(true); std::thread::sleep(std::time::Duration::from_millis(300)); self.st.sample(true);
         self.temp = Some(1_300_000_000); self.url = "https://example.com/video/123".into(); self.dl = Some((0.42, "42%  8.1MiB/s".into()));
-        self.q.paste("disc"); self.results();
+        // cifre inventate, ca in poze sa nu apara calculatorul de pe care au fost facute
+        (self.st.cpu, self.st.gpu, self.st.temp, self.st.vram, self.st.ram, self.st.disk) = (0.23, 0.38, 54, (3.1, 8.), (12.4, 32.), (719., 931.));
+        self.st.hcpu = (0..45).map(|i| 0.22 + 0.12 * (i as f32 * 0.35).sin() + 0.06 * (i as f32 * 0.9).cos()).collect();
+        self.st.hgpu = (0..45).map(|i| 0.36 + 0.16 * (i as f32 * 0.22).cos() + 0.05 * (i as f32 * 1.1).sin()).collect();
+        self.st.top = [("Browser", 2.4), ("Video editor", 1.9), ("Chat", 0.6), ("Music", 0.3)].iter().map(|x| (x.0.to_string(), x.1)).collect();
+        // in dock raman doar cateva programe pe care le are oricine
+        let n = self.items.len();
+        let keep: Vec<usize> = (0..n).filter(|i| ["File Explorer", "Google Chrome", "Discord"].contains(&self.items[*i].name.as_str())).collect();
+        self.items = keep.iter().map(|i| self.items[*i].clone()).collect();
+        self.mv = keep.iter().enumerate().map(|(j, i)| Mv { x: j as f32 * CELL, ..self.mv[*i].clone() }).collect();
+        let (w, h) = (self.dock.w - (n - keep.len()) as f32 * CELL, self.dock.h);
+        let _ = self.dock.stretch(w, h);
         let me = &*self;
         me.dock.dump(&me.g, &(d.clone() + "dock"), |c| me.v_dock(c));
         me.clock.dump(&me.g, &(d.clone() + "clock"), |c| me.v_clock(c));
         me.stats.dump(&me.g, &(d.clone() + "stats"), |c| me.v_stats(c));
         me.music.dump(&me.g, &(d.clone() + "music"), |c| me.v_music(c));
-        me.search.dump(&me.g, &(d.clone() + "search"), |c| me.v_search(c));
         me.panel.dump(&me.g, &(d.clone() + "p0"), |c| me.p_dump(c, 0));
         me.panel.dump(&me.g, &(d.clone() + "p1"), |c| me.p_dump(c, 1));
         me.panel.dump(&me.g, &(d + "p2"), |c| me.p_dump(c, 2));
@@ -1344,7 +1361,7 @@ impl App {
     #[cfg(feature = "probe")]
     fn p_dump(&self, c: &Ctx, t: u8) { self.tabs(c, t) }
     fn v_icons(&self, c: &Ctx) {
-        if self.ico.is_empty() { return c.text("Nicio pictogramă", r(0., 0., 180., 56.), 13., 500, SOFT, Al::C) }
+        if self.ico.is_empty() { return c.text("No icons", r(0., 0., 180., 56.), 13., 500, SOFT, Al::C) }
         for (i, x) in self.ico.iter().enumerate() {
             let b = r(8. + (i % 6) as f32 * ICO, 8. + (i / 6) as f32 * ICO, ICO, ICO);
             if c.hit(b, Act::Ico(i)) { c.fill(b.inset(1.), 10., rgb(0xffffff, 0.15)) }
@@ -1358,7 +1375,7 @@ impl App {
         let (v, mute, _) = self.lvl;
         c.icon(self.speaker(), r(10., 0., 32., 46.), 17., WHITE);
         c.bar(r(50., 20., 126., 6.), v, if mute { DIM } else { ACC });
-        if mute { c.text("Oprit", r(180., 0., 44., 45.), 13., 600, SOFT, Al::R) } else { c.text(&format!("{:.0}%", v * 100.), r(180., 0., 44., 45.), 13.5, 600, WHITE, Al::R) }
+        if mute { c.text("Muted", r(180., 0., 44., 45.), 13., 600, SOFT, Al::R) } else { c.text(&format!("{:.0}%", v * 100.), r(180., 0., 44., 45.), 13.5, 600, WHITE, Al::R) }
     }
     fn speaker(&self) -> char {
         let (v, mute, _) = self.lvl;
@@ -1434,7 +1451,7 @@ impl App {
         let b = cell(x, 76., Act::Clock);
         let t = unsafe { GetLocalTime() };
         c.text(&hm(), r(b.x, b.y + 4., b.w, 19.), 14., 600, WHITE, Al::C);
-        c.text(&format!("{} {}.", t.wDay, &MON[t.wMonth as usize - 1][..3]), r(b.x, b.y + 21., b.w, 16.), 12., 400, SOFT, Al::C);
+        c.text(&format!("{} {}", t.wDay, &MON[t.wMonth as usize - 1][..3]), r(b.x, b.y + 21., b.w, 16.), 12., 400, SOFT, Al::C);
     }
     fn v_clock(&self, c: &Ctx) {
         let t = unsafe { GetLocalTime() };
@@ -1452,7 +1469,7 @@ impl App {
                 c.text(&format!("{:.0}° / {:.0}°", w.hi, w.lo), r(190., 68., 82., 18.), 12.5, 400, SOFT, Al::R);
                 c.text(&self.cfg.city, r(190., 84., 82., 18.), 12.5, 400, DIM, Al::R);
             }
-            None => c.wrap(if self.cfg.city.is_empty() { "Alege orașul pentru vreme" } else { "Aștept vremea…" }, r(192., 20., 80., 84.), 12., 500, SOFT, Al::C),
+            None => c.wrap(if self.cfg.city.is_empty() { "Choose a city for weather" } else { "Loading weather…" }, r(192., 20., 80., 84.), 12., 500, SOFT, Al::C),
         }
     }
     fn v_stats(&self, c: &Ctx) {
@@ -1461,7 +1478,7 @@ impl App {
         let rows = [
             ("CPU", s.cpu, format!("{:.0}%", s.cpu * 100.)), ("GPU", s.gpu, gpu),
             ("RAM", s.ram.0 / s.ram.1.max(1.), format!("{:.1} / {:.0} GB", s.ram.0, s.ram.1)),
-            ("Disc C", s.disk.0 / s.disk.1.max(1.), format!("{:.0} GB liberi", s.disk.1 - s.disk.0)),
+            ("Drive C", s.disk.0 / s.disk.1.max(1.), format!("{:.0} GB free", s.disk.1 - s.disk.0)),
         ];
         for (i, (n, v, t)) in rows.iter().enumerate() {
             let y = 14. + i as f32 * 37.;
@@ -1488,8 +1505,8 @@ impl App {
     fn v_music(&self, c: &Ctx) {
         let Some(n) = &self.now else {
             self.cover_art(c, r(16., 16., 56., 56.), 12.);
-            c.text("Nu se aude nimic", r(86., 22., 190., 22.), 14.5, 600, WHITE, Al::L);
-            c.text("Pornește o piesă în orice aplicație", r(86., 44., 190., 20.), 12., 400, SOFT, Al::L);
+            c.text("Nothing playing", r(86., 22., 190., 22.), 14.5, 600, WHITE, Al::L);
+            c.text("Play a song in any app", r(86., 44., 190., 20.), 12., 400, SOFT, Al::L);
             return;
         };
         self.cover_art(c, r(16., 16., 56., 56.), 12.);
@@ -1502,7 +1519,7 @@ impl App {
     }
     fn v_panel(&self, c: &Ctx) { self.tabs(c, self.tab) }
     fn tabs(&self, c: &Ctx, tab: u8) {
-        for (i, (ic, n)) in [('\u{EC4F}', "Muzică"), ('\u{E950}', "PC"), ('\u{E714}', "Creație")].iter().enumerate() {
+        for (i, (ic, n)) in [('\u{EC4F}', "Music"), ('\u{E950}', "PC"), ('\u{E714}', "Create")].iter().enumerate() {
             let w = 40. + self.g.measure(n, 12.5, 600);
             let x = 14. + [0., 92., 160.][i];
             let b = r(x, 11., w + 4., 30.);
@@ -1518,8 +1535,8 @@ impl App {
     fn p_music(&self, c: &Ctx) {
         self.cover_art(c, r(18., 56., 92., 92.), 16.);
         let Some(n) = &self.now else {
-            c.text("Nu se aude nimic", r(126., 72., 400., 28.), 18., 600, WHITE, Al::L);
-            c.text("Pornește o piesă în orice aplicație și apare aici.", r(126., 100., 420., 22.), 13., 400, SOFT, Al::L);
+            c.text("Nothing playing", r(126., 72., 400., 28.), 18., 600, WHITE, Al::L);
+            c.text("Play a song in any app and it shows up here.", r(126., 100., 420., 22.), 13., 400, SOFT, Al::L);
             return;
         };
         c.text(&n.title, r(124., 62., 190., 28.), 17.5, 650, WHITE, Al::L);
@@ -1532,7 +1549,7 @@ impl App {
         }
         c.fill(r(334., 60., 1., 156.), 0., rgb(0xffffff, 0.12));
         let b = r(352., 52., PW - 352. - 20., 172.);
-        if self.lyr.is_empty() { c.text("Fără versuri pentru piesa asta", b, 13., 500, DIM, Al::C); return }
+        if self.lyr.is_empty() { c.text("No lyrics for this song", b, 13., 500, DIM, Al::C); return }
         let cur = self.line().map_or(-1, |i| i as i32);
         for k in -2..=2i32 {
             let Some((_, t)) = usize::try_from(cur + k).ok().and_then(|i| self.lyr.get(i)) else { continue };
@@ -1547,8 +1564,8 @@ impl App {
         let t = [
             ("CPU", format!("{:.0}%", s.cpu * 100.), String::new(), Some(&s.hcpu), s.cpu),
             ("GPU", format!("{:.0}%", s.gpu * 100.), if s.has_gpu() { format!("{}°C", s.temp) } else { "—".into() }, Some(&s.hgpu), s.gpu),
-            ("RAM", format!("{:.1} GB", s.ram.0), format!("din {:.0}", s.ram.1), None, s.ram.0 / s.ram.1.max(1.)),
-            ("VRAM", format!("{:.1} GB", s.vram.0), format!("din {:.0}", s.vram.1), None, s.vram.0 / s.vram.1.max(1.)),
+            ("RAM", format!("{:.1} GB", s.ram.0), format!("of {:.0}", s.ram.1), None, s.ram.0 / s.ram.1.max(1.)),
+            ("VRAM", format!("{:.1} GB", s.vram.0), format!("of {:.0}", s.vram.1), None, s.vram.0 / s.vram.1.max(1.)),
         ];
         for (i, (n, v, sub, h, f)) in t.iter().enumerate() {
             let b = r(18. + i as f32 * (w + 10.), 54., w, 92.);
@@ -1558,12 +1575,12 @@ impl App {
             c.text(v, r(b.x + 12., b.y + 26., w - 20., 30.), 21., 600, WHITE, Al::L);
             match h { Some(h) => c.spark(h, r(b.x + 12., b.y + 62., w - 24., 20.), ACC), None => c.bar(r(b.x + 12., b.y + 72., w - 24., 5.), *f, ACC) }
         }
-        c.pill(r(18., 160., 150., 30.), if self.cfg.turbo.is_some() { "Turbo pornit" } else { "Mod turbo" }, Act::Turbo, self.cfg.turbo.is_some());
-        let l = match self.temp { _ if self.sure => "Sigur le șterg?".into(), None => "Calculez…".into(), Some(0) => "Temporare: curat".into(), Some(b) => format!("Curăță {}", size(b)) };
+        c.pill(r(18., 160., 150., 30.), if self.cfg.turbo.is_some() { "Turbo on" } else { "Turbo mode" }, Act::Turbo, self.cfg.turbo.is_some());
+        let l = match self.temp { _ if self.sure => "Delete them?".into(), None => "Calculating…".into(), Some(0) => "Temp files: clean".into(), Some(b) => format!("Clean up {}", size(b)) };
         c.pill(r(176., 160., 150., 30.), &l, Act::Clean, self.sure);
-        let msg = if self.temp_msg.is_empty() { "Turbo = plan de energie pentru performanță" } else { &self.temp_msg };
+        let msg = if self.temp_msg.is_empty() { "Turbo = high performance power plan" } else { &self.temp_msg };
         c.text(msg, r(20., 195., 306., 22.), 12.5, 400, DIM, Al::L);
-        c.text("Cel mai mult RAM", r(346., 154., 274., 18.), 12.5, 600, DIM, Al::L);
+        c.text("Most RAM used", r(346., 154., 274., 18.), 12.5, 600, DIM, Al::L);
         for (i, (n, v)) in s.top.iter().enumerate() {
             let b = r(346. + (i % 2) as f32 * 140., 174. + (i / 2) as f32 * 22., 134., 20.);
             c.text(n, r(b.x, b.y, 78., 20.), 12.5, 500, WHITE, Al::L);
@@ -1573,20 +1590,20 @@ impl App {
     fn p_make(&self, c: &Ctx) {
         let b = r(18., 54., PW - 36. - 92., 36.);
         c.fill(b, 18., rgb(0x000000, 0.22));
-        c.text(if self.url.is_empty() { "Copiază un link video și apasă Lipește" } else { &self.url }, r(b.x + 16., b.y, b.w - 30., 35.), 13., 500, if self.url.is_empty() { DIM } else { WHITE }, Al::L);
-        c.pill(r(PW - 18. - 84., 54., 84., 36.), "Lipește", Act::Paste, false);
-        for (i, (n, x, w)) in [("1080p", 18., 66.), ("4K", 90., 50.), ("Doar sunet", 146., 96.)].iter().enumerate() { c.pill(r(*x, 102., *w, 30.), n, Act::Fmt(i as u8), self.cfg.fmt == i as u8) }
-        c.pill(r(258., 102., 130., 30.), if self.cfg.premiere { "Pentru Premiere ✓" } else { "Pentru Premiere" }, Act::Prem, self.cfg.premiere);
-        if !self.url.is_empty() { c.pill(r(PW - 18. - 110., 102., 110., 30.), if self.busy { "Se descarcă" } else { "Descarcă" }, Act::Download, !self.busy) }
+        c.text(if self.url.is_empty() { "Copy a video link and press Paste" } else { &self.url }, r(b.x + 16., b.y, b.w - 30., 35.), 13., 500, if self.url.is_empty() { DIM } else { WHITE }, Al::L);
+        c.pill(r(PW - 18. - 84., 54., 84., 36.), "Paste", Act::Paste, false);
+        for (i, (n, x, w)) in [("1080p", 18., 66.), ("4K", 90., 50.), ("Audio only", 146., 96.)].iter().enumerate() { c.pill(r(*x, 102., *w, 30.), n, Act::Fmt(i as u8), self.cfg.fmt == i as u8) }
+        c.pill(r(258., 102., 130., 30.), if self.cfg.premiere { "For Premiere ✓" } else { "For Premiere" }, Act::Prem, self.cfg.premiere);
+        if !self.url.is_empty() { c.pill(r(PW - 18. - 110., 102., 110., 30.), if self.busy { "Downloading" } else { "Download" }, Act::Download, !self.busy) }
         if let Some((p, s)) = &self.dl {
             if *p >= 0. { c.bar(r(18., 148., PW - 36., 5.), *p, ACC) }
             c.text(s, r(20., 156., PW - 40., 22.), 12.5, 500, SOFT, Al::L);
         }
-        c.pill(r(18., 188., 150., 30.), "Captură de ecran", Act::Shot, false);
-        c.pill(r(176., 188., 160., 30.), "Deschide folderul", Act::Folder, false);
+        c.pill(r(18., 188., 150., 30.), "Screenshot", Act::Shot, false);
+        c.pill(r(176., 188., 160., 30.), "Open folder", Act::Folder, false);
     }
     fn v_search(&self, c: &Ctx) {
-        self.v_field(c, if self.city { "Scrie orașul tău și apasă Enter" } else { "Caută aplicații și fișiere" });
+        self.v_field(c, if self.city { "Type your city and press Enter" } else { "Search apps and files" });
         if !self.city_msg.is_empty() { c.text(self.city_msg, r(300., 0., SW_ - 320., 58.), 12.5, 500, SOFT, Al::R) }
         self.v_results(c, SW_, 60.);
     }
@@ -1612,13 +1629,13 @@ impl App {
                 Res::App(i) => {
                     let a = &self.apps[*i];
                     if let Some(Some(p)) = self.icons.get(&a.id) { c.image(p, ic, 0.) }
-                    (a.name.clone(), "Aplicație".into())
+                    (a.name.clone(), "App".into())
                 }
                 Res::File(p) => {
                     c.icon(if p.extension().is_none() { '\u{E8B7}' } else { '\u{E8A5}' }, ic, 19., ACC);
                     ({ let n = p.file_name().unwrap_or_default().to_string_lossy(); n.strip_suffix(".lnk").or(n.strip_suffix(".url")).unwrap_or(&n).into() }, p.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into())
                 }
-                Res::Web => { c.icon('\u{E774}', ic, 19., ACC); (format!("Caută „{}” pe Google", self.q.s.trim()), String::new()) }
+                Res::Web => { c.icon('\u{E774}', ic, 19., ACC); (format!("Search Google for “{}”", self.q.s.trim()), String::new()) }
             };
             c.text(&n, r(b.x + 54., b.y, b.w - 204., 43.), 14.5, 550, WHITE, Al::L);
             c.text(&d, r(b.x + b.w - 144., b.y, 128., 43.), 12., 400, DIM, Al::R);

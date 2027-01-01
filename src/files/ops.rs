@@ -96,7 +96,7 @@ pub fn start(own: HWND, d: Do) {
 }
 /// Oprit de tine din fereastra Windows, nu o eroare.
 fn gave_up(h: HRESULT) -> bool { matches!(h.0 as u32, 0x8027_0000 | 0x8000_4004 | 0x8007_04C7) }
-fn why(h: HRESULT) -> String { format!("Nu a mers: {}", h.message().trim().trim_end_matches('.')) }
+fn why(h: HRESULT) -> String { format!("Didn't work: {}", h.message().trim().trim_end_matches('.')) }
 fn run(own: HWND, d: &Do) -> Result<Rc<Log>> {
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -149,7 +149,7 @@ fn run(own: HWND, d: &Do) -> Result<Rc<Log>> {
 /// Un nume liber pentru un folder nou.
 pub fn new_dir(d: &Path) -> std::io::Result<PathBuf> {
     for i in 1.. {
-        let p = d.join(if i == 1 { "Folder nou".to_string() } else { format!("Folder nou ({i})") });
+        let p = d.join(if i == 1 { "New folder".to_string() } else { format!("New folder ({i})") });
         match std::fs::create_dir(&p) { Ok(_) => return Ok(p), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue, Err(e) => return Err(e) }
     }
     unreachable!()
@@ -275,7 +275,7 @@ impl IDropTarget_Impl for Catch_Impl {
             if let Some((_, t)) = a.other { return t.Drop(d, k, *pt, e) }
             let Some(to) = to else { return Ok(()) };
             // mutarea o facem noi pana la capat; cui a tras ii spunem ca nu mai are nimic de sters
-            if *e == DROPEFFECT_MOVE { super::act(self.h, Do::Move(a.v, to)) } else if *e == DROPEFFECT_COPY { super::act(self.h, Do::Copy(a.v, to)) }
+            if *e == DROPEFFECT_MOVE { super::act(self.h, Do::Move(a.v, to)) } else if *e == DROPEFFECT_COPY { super::act(self.h, Do::Copy(a.v, to)); return Ok(()) }
             *e = DROPEFFECT_NONE;
             Ok(())
         }
@@ -326,7 +326,7 @@ impl Host {
 /// Randurile noastre, apoi cele ale programelor pentru fisierele alese (sau pentru fundalul folderului `dir`).
 /// Ce e al nostru se intoarce; restul se executa aici.
 pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: Vec<Row>, all: bool) -> Option<usize> {
-    if v.is_empty() && dir.as_os_str().is_empty() { return menu::run(g, menu::Ask { own, at, up: false, late: None, sub: &|_| {} }, ours) }
+    if v.is_empty() && dir.as_os_str().is_empty() || crate::demo() { return menu::run(g, menu::Ask { own, at, up: false, late: None, sub: &|_| {} }, ours) }
     let gen = menu::next();
     let (tx, rx) = channel();
     let host_ = Host { tid: Arc::new(AtomicU32::new(0)), tx };

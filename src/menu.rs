@@ -198,14 +198,14 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
         if let Some((_, kind)) = a.late {
             // cand programele raspund repede, meniul apare din prima intreg
             let t = Instant::now();
-            while IN.lock().unwrap().is_empty() && t.elapsed() < Duration::from_millis(90) { std::thread::sleep(Duration::from_millis(4)) }
+            while IN.lock().unwrap().is_empty() && t.elapsed() < Duration::from_millis(140) { std::thread::sleep(Duration::from_millis(4)) }
             let first = { let mut q = IN.lock().unwrap(); if q.is_empty() { None } else { Some(q.remove(0).1) } };
             match first {
                 Some(v) => if !v.is_empty() { if !rows.is_empty() { rows.push(gap()) } rows.extend(v) },
                 None => {
                     late = Some(rows.len());
                     if !rows.is_empty() { rows.push(gap()) }
-                    rows.push(Row { off: true, ..row(0, "Opțiunile programelor…", ' ', "") });
+                    rows.push(Row { off: true, ..row(0, "Loading app options…", ' ', "") });
                     let own: f32 = rows.iter().map(step).sum();
                     keep = match TALL[kind].load(SeqCst) { 0 => own + 340., n => n as f32 };
                 }

@@ -57,7 +57,7 @@ fn lrc(s: &str) -> Lyrics {
 #[derive(Clone, Default)]
 pub struct Weather { pub now: f32, pub code: i64, pub day: bool, pub hi: f32, pub lo: f32 }
 pub fn place(city: &str) -> Option<(String, f64, f64)> {
-    let v = json("geocoding-api.open-meteo.com", &format!("/v1/search?name={}&count=1&language=ro", enc(city)))?;
+    let v = json("geocoding-api.open-meteo.com", &format!("/v1/search?name={}&count=1&language=en", enc(city)))?;
     let p = v["results"].get(0)?;
     Some((p["name"].as_str()?.into(), p["latitude"].as_f64()?, p["longitude"].as_f64()?))
 }
@@ -71,13 +71,13 @@ pub fn weather(lat: f64, lon: f64) -> Option<Weather> {
 }
 pub fn sky(code: i64, day: bool) -> (char, &'static str) {
     match code {
-        0 => (if day { '\u{E706}' } else { '\u{E708}' }, "Senin"),
-        1 | 2 => (if day { '\u{E706}' } else { '\u{E708}' }, "Puțini nori"),
-        3 => ('\u{E753}', "Înnorat"),
-        45 | 48 => ('\u{E753}', "Ceață"),
-        51..=67 | 80..=82 => ('\u{EB42}', "Ploaie"),
-        71..=77 | 85 | 86 => ('\u{E9CA}', "Ninsoare"),
-        95.. => ('\u{E945}', "Furtună"),
+        0 => (if day { '\u{E706}' } else { '\u{E708}' }, "Clear"),
+        1 | 2 => (if day { '\u{E706}' } else { '\u{E708}' }, "Partly cloudy"),
+        3 => ('\u{E753}', "Cloudy"),
+        45 | 48 => ('\u{E753}', "Fog"),
+        51..=67 | 80..=82 => ('\u{EB42}', "Rain"),
+        71..=77 | 85 | 86 => ('\u{E9CA}', "Snow"),
+        95.. => ('\u{E945}', "Storm"),
         _ => ('\u{E753}', ""),
     }
 }

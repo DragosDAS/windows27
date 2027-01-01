@@ -85,10 +85,10 @@ pub fn read(d: &Path) -> std::result::Result<Vec<Ent>, String> {
     }
     let see = hidden_shown();
     let it = std::fs::read_dir(d).map_err(|e| match e.raw_os_error() {
-        Some(5) => "Windows nu te lasă să deschizi folderul ăsta.".to_string(),
-        Some(2 | 3) => "Folderul nu mai există.".into(),
-        Some(21) => "Discul nu e pregătit.".into(),
-        _ => format!("Nu pot deschide folderul ({e})."),
+        Some(5) => "Windows won't let you open this folder.".to_string(),
+        Some(2 | 3) => "This folder no longer exists.".into(),
+        Some(21) => "The drive isn't ready.".into(),
+        _ => format!("Can't open the folder ({e})."),
     })?;
     Ok(it.flatten().filter_map(|e| { let m = e.metadata().ok()?; seen(m.file_attributes(), see).then(|| ent(e.path(), e.file_name().to_string_lossy().into(), &m)) }).collect())
 }
@@ -104,6 +104,7 @@ pub fn list(d: PathBuf, quick: u64) -> (u32, Option<std::result::Result<Vec<Ent>
     (my, rx.recv_timeout(std::time::Duration::from_millis(quick)).ok())
 }
 pub fn disks() -> Vec<Disk> {
+    if crate::demo() { const G: u64 = 1 << 30; return [("Windows", 'C', 212, 931), ("Projects", 'D', 640, 1863), ("Media", 'E', 1200, 3726)].iter().map(|d| Disk { name: format!("{} ({}:)", d.0, d.1), root: format!("{}:\\", d.1).into(), free: d.2 * G, all: d.3 * G }).collect() }
     let mask = unsafe { GetLogicalDrives() };
     (0..26).filter(|i| mask >> i & 1 == 1).filter_map(|i| {
         let l = (b'A' + i) as char;
@@ -190,17 +191,17 @@ pub fn is_image(e: &str) -> bool { matches!(e, "jpg" | "jpeg" | "png" | "gif" | 
 pub fn is_audio(e: &str) -> bool { matches!(e, "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "aif" | "aiff") }
 /// Numele pe romaneste al tipului de fisier.
 pub fn kind(x: &Ent) -> String {
-    if x.disk.is_some() { return "Disc".into() }
+    if x.disk.is_some() { return "Drive".into() }
     if x.dir { return "Folder".into() }
     let e = ext(&x.name);
     let u = e.to_uppercase();
     match e.as_str() {
-        "" => "Fișier".into(), "lnk" | "url" => "Scurtătură".into(), "exe" => "Aplicație".into(), "msi" | "msix" => "Program de instalare".into(), "pdf" => "Document PDF".into(),
-        "doc" | "docx" => "Document Word".into(), "xls" | "xlsx" => "Tabel Excel".into(), "ppt" | "pptx" => "Prezentare PowerPoint".into(), "txt" => "Text".into(),
-        "zip" | "rar" | "7z" | "tar" | "gz" => format!("Arhivă {u}"), "prproj" => "Proiect Premiere".into(), "aep" => "Proiect After Effects".into(), "psd" => "Imagine Photoshop".into(),
-        "dll" => "Bibliotecă DLL".into(), "ttf" | "otf" => "Font".into(),
-        e if is_video(e) => format!("Videoclip {u}"), e if is_image(e) => format!("Imagine {u}"), e if is_audio(e) => format!("Sunet {u}"),
-        _ => format!("Fișier {u}"),
+        "" => "File".into(), "lnk" | "url" => "Shortcut".into(), "exe" => "Application".into(), "msi" | "msix" => "Installer".into(), "pdf" => "PDF document".into(),
+        "doc" | "docx" => "Word document".into(), "xls" | "xlsx" => "Excel sheet".into(), "ppt" | "pptx" => "PowerPoint deck".into(), "txt" => "Text".into(),
+        "zip" | "rar" | "7z" | "tar" | "gz" => format!("{u} archive"), "prproj" => "Premiere project".into(), "aep" => "After Effects project".into(), "psd" => "Photoshop image".into(),
+        "dll" => "DLL library".into(), "ttf" | "otf" => "Font".into(),
+        e if is_video(e) => format!("{u} video"), e if is_image(e) => format!("{u} image"), e if is_audio(e) => format!("{u} audio"),
+        _ => format!("{u} file"),
     }
 }
 /// Sub ce nume tinem iconita: una pe tip, in afara de cele care au iconita lor.
@@ -289,13 +290,13 @@ unsafe fn info(p: &Path, px: u32, z: (u32, u32)) -> Info {
     let e = ext(&p.to_string_lossy());
     if cloud(p) || away(p) || p.is_dir() { return o }
     let Some(i) = item(p) else { return o };
-    if is_video(&e) || is_audio(&e) { if let Ok(t) = i.GetUInt64(&PKEY_Media_Duration) { o.rows.push(("Durată", mmss(t / 10_000_000))) } }
+    if is_video(&e) || is_audio(&e) { if let Ok(t) = i.GetUInt64(&PKEY_Media_Duration) { o.rows.push(("Duration", mmss(t / 10_000_000))) } }
     let (w, h) = if is_video(&e) { (i.GetUInt32(&PKEY_Video_FrameWidth), i.GetUInt32(&PKEY_Video_FrameHeight)) } else { (i.GetUInt32(&PKEY_Image_HorizontalSize), i.GetUInt32(&PKEY_Image_VerticalSize)) };
     if let (Ok(w), Ok(h)) = (w, h) {
         // telefoanele scriu clipul culcat si noteaza separat ca e rotit
         let turn = is_video(&e) && i.GetUInt32(&PKEY_Video_Orientation).is_ok_and(|a| a == 90 || a == 270);
-        if w > 0 && h > 0 { o.rows.push(("Rezoluție", if turn { format!("{h} × {w}") } else { format!("{w} × {h}") })) }
+        if w > 0 && h > 0 { o.rows.push(("Resolution", if turn { format!("{h} × {w}") } else { format!("{w} × {h}") })) }
     }
-    if is_video(&e) { if let Ok(f) = i.GetUInt32(&PKEY_Video_FrameRate) { if f > 0 { o.rows.push(("Cadre pe secundă", { let f = f as f32 / 1000.; if (f - f.round()).abs() < 0.005 { format!("{f:.0}") } else { format!("{f:.2}").replace('.', ",") } })) } } }
+    if is_video(&e) { if let Ok(f) = i.GetUInt32(&PKEY_Video_FrameRate) { if f > 0 { o.rows.push(("Frame rate", { let f = f as f32 / 1000.; if (f - f.round()).abs() < 0.005 { format!("{f:.0}") } else { format!("{f:.2}") } })) } } }
     o
 }
