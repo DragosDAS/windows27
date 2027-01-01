@@ -149,8 +149,8 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
                 if n == "$RECYCLE.BIN" || n == "System Volume Information" { continue }
                 let l = n.to_lowercase();
                 let p = e.path();
-                // scurtaturile catre alte foldere (junction) ne-ar putea invarti in cerc
-                if m.file_attributes() & 0x410 == 0x10 { queue.push_back((p.clone(), i)) }
+                // scurtaturile catre alte foldere (junction) ne-ar putea invarti in cerc; cele din cloud au si ele marcajul, dar sunt foldere adevarate
+                if m.is_dir() { queue.push_back((p.clone(), i)) }
                 if words.iter().all(|w| l.contains(w.as_str())) {
                     let mut x = ent(p, n, &m);
                     x.sub = d.strip_prefix(&roots[i]).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
