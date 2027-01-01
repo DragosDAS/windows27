@@ -30,8 +30,8 @@ mod lift;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City,
-    Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets,
-    Pin(usize), Row(usize), Dir(u8), Power(u8), Roll, Win(usize), Shut(usize),
+    Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets, Month(i8),
+    Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
     /// fereastra de fisiere
     F(crate::files::F),
 }
@@ -67,11 +67,11 @@ const ICO: f32 = 40.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(isize)]
-enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky }
-const KS: [K; 17] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky];
+enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky, Cal }
+const KS: [K; 18] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal];
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Work, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
 
 struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
 thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
@@ -226,7 +226,7 @@ fn sized(key: &str, dip: u8) -> String { if dip == 32 { key.into() } else { form
 
 struct App {
     g: Gfx, cfg: Cfg, ctl: HWND, trig: HWND, foot: HWND, dock_on: bool, peek: bool, loc: HWINEVENTHOOK,
-    dock: Glass, tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, pics: HWND, air: HWND, lift: Option<lift::Lift>,
+    dock: Glass, tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, cal: Glass, month: i32, pics: HWND, air: HWND, lift: Option<lift::Lift>,
     menu: start::Menu, sw: switch::Switch, host: K, listed: u64,
     fly: Option<K>, away: u8, ico: Vec<tray::Shown>, last: (usize, u64), end: Option<sound::End>, mic: Option<sound::End>, devs: Vec<sound::Dev>, radio: sound::Radios, lvl: (f32, bool, bool),
     apps: Vec<apps::App>, items: Vec<Item>, mv: Vec<Mv>, gone: Vec<(Item, Mv)>, tw: f32, win: i32, moving: bool, dirty: bool, then: std::time::Instant, press: Option<usize>, drag: Option<Drag>, icons: HashMap<String, Option<Pix>>, asked: HashSet<String>,
@@ -268,12 +268,13 @@ pub fn run() -> Result<()> {
         let icons_w = mk(K::Icons, na | WS_EX_TOPMOST, 220., 60., 18.)?;
         let sound_w = mk(K::Sound, na | WS_EX_TOPMOST, SND, 200., 20.)?;
         let vol_w = mk(K::Vol, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED, 236., 46., 16.)?;
+        let cal = mk(K::Cal, na | WS_EX_TOPMOST, 280., 278., 20.)?;
         let start = mk(K::Start, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, 8., 8., 22.)?;
         let mut switch_w = mk(K::Switch, na | WS_EX_TOPMOST, 8., 8., 24.)?;
         switch_w.veil = 0.62;
         crate::mem("ferestre");
         let mut a = App {
-            g, cfg: Cfg::load(), ctl, trig, foot, dock_on: false, peek: false, loc: HWINEVENTHOOK::default(), dock, tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
+            g, cfg: Cfg::load(), ctl, trig, foot, dock_on: false, peek: false, loc: HWINEVENTHOOK::default(), dock, tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, cal, month: 0, pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
             menu: Default::default(), sw: Default::default(), host: K::Search, listed: 0,
             fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
             apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 0., win: 0, moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
@@ -320,6 +321,15 @@ const VW: f32 = 188.;
 fn vol_at(x: f32) -> f32 { ((x - VX) / VW).clamp(0., 1.) }
 /// Se vede desktopul, deci si widgeturile?
 fn desk(c: Cover) -> bool { matches!(c, Cover::None | Cover::Touch) }
+/// Luna de peste `by` luni: (an, luna, in ce zi a saptamanii incepe, cate zile are). Luni e 0.
+fn month(y: i32, m: i32, by: i32) -> (i32, i32, i32, i32) {
+    let n = y * 12 + m - 1 + by;
+    let (y, m) = (n.div_euclid(12), n.rem_euclid(12) + 1);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let z = if m < 3 { y - 1 } else { y };
+    let first = (z + z / 4 - z / 100 + z / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][m as usize - 1]) % 7;
+    (y, m, first, match m { 2 => 28 + leap as i32, 4 | 6 | 9 | 11 => 30, _ => 31 })
+}
 fn mmss(ms: i64) -> String { format!("{}:{:02}", ms / 60000, ms / 1000 % 60) }
 
 impl App {
@@ -357,14 +367,17 @@ impl App {
         tray::close();
         self.turbo(false);
         for i in 1..5 { unsafe { let _ = UnregisterHotKey(Some(self.ctl), i); } }
-        sys::appbar(self.ctl, A_BAR, false);
-        sys::restore();
+        // daca Explorer e blocat nu inghetam odata cu el: iesim, iar paznicul pune bara la loc cand isi revine
+        let (h, (tx, rx)) = (self.ctl.0 as isize, std::sync::mpsc::channel());
+        std::thread::spawn(move || { sys::appbar(HWND(h as _), A_BAR, false); sys::restore(); let _ = tx.send(()); });
+        // intre timp raspundem la ce ne intreaba el, altfel ne-am astepta unul pe altul
+        for _ in 0..100 { if rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok() { break } unsafe { let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE); } }
     }
     /// Pozitiile tuturor ferestrelor, pe monitorul principal.
     fn layout(&mut self) {
         let (m, s) = sys::primary();
+        sys::taskbar_auto(true);
         sys::taskbar_show(false);
-        sys::work_area(true);
         unsafe {
             let w = (m.right - m.left) / 4;
             let _ = SetWindowPos(self.trig, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.top, w, 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -383,7 +396,7 @@ impl App {
         self.draw(K::Clock); self.draw(K::Stats); self.draw(K::Music);
     }
     fn glass(&mut self, k: K) -> Option<&mut Glass> {
-        Some(match k { K::Dock => &mut self.dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, _ => return None })
+        Some(match k { K::Dock => &mut self.dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Cal => &mut self.cal, _ => return None })
     }
     fn on_widget(&self, k: K) -> bool { self.cfg.spots.get(&format!("{k:?}")).is_some_and(|s| s.on) }
 
@@ -427,7 +440,7 @@ impl App {
             },
             (K::Ctl, A_MIN) => { if e.w == 1 { self.put_away(e.h) } if e.w == 1 && e.h == self.active { self.active = HWND::default(); self.go() } timer(self.ctl, T::Check, 60) }
             (K::Ctl, A_MOVE) => timer(self.ctl, T::Check, 60),
-            (K::Ctl, WM_SETTINGCHANGE) => { if e.w == SPI_SETWORKAREA.0 as usize { timer(self.ctl, T::Work, 250) } else if e.w == 0 { self.blur() } }
+            (K::Ctl, WM_SETTINGCHANGE) => { if e.w == 0 { self.blur() } }
             (K::Foot, WM_MOUSEMOVE) => if !self.peek { timer(self.ctl, T::Foot, if self.cov == Cover::Fullscreen { 320 } else { 90 }) },
             (K::Foot, WM_MOUSELEAVE) => stop(self.ctl, T::Foot),
             (K::Foot, WM_LBUTTONDOWN) => self.peek_open(),
@@ -456,14 +469,15 @@ impl App {
             (K::Start, WM_MOUSEMOVE) if self.start_dragging() && e.w & 1 != 0 => { let p = self.start.pt(e.l); self.start_drag(p) }
             (K::Switch, WM_MOUSEMOVE) => self.switch_hover(e.l),
             (K::Switch, WM_MBUTTONUP) => if let Some(Act::Win(i) | Act::Shut(i)) = self.switch_w.hover { self.switch_shut(i) },
+            // butoanele din dock nu au miscare proprie ca iconitele, deci cerem noi desenul
             (k, WM_MOUSEMOVE) => {
                 let g = self.glass(k).unwrap();
                 let p = g.pt(e.l);
                 let h = g.at(p).map(|x| x.1);
-                if g.hover != h { g.hover = h; if k == K::Dock { self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
+                if g.hover != h { g.hover = h; if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
             }
             (k, WM_MOUSELEAVE) => {
-                if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.go() } else { self.draw(k) } } }
+                if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } } }
                 if k == K::Icons { self.tip.show(false) }
                 if k == K::Dock { self.tip.show(false); if self.peek { timer(self.ctl, T::Peek, 380) } }
                 if k == K::Panel { timer(self.ctl, T::Leave, 260) }
@@ -513,6 +527,7 @@ impl App {
             (K::Icons, WM_RBUTTONUP) => if let Some(Act::Ico(i)) = self.icons_w.hover { self.tip.show(false); if let Some(x) = self.ico.get(i) { tray::click(x, tray::Click::Right) } },
             // rotita schimba volumul direct, fara indicatorul Windows
             (K::Dock | K::Panel | K::Music | K::Sound, WM_MOUSEWHEEL) => self.nudge(if ((e.w >> 16) as i16) > 0 { 0.02 } else { -0.02 }),
+            (K::Cal, WM_MOUSEWHEEL) => self.act(Act::Month(if ((e.w >> 16) as i16) > 0 { -1 } else { 1 }), 0.),
             (K::Clock | K::Stats | K::Music, WM_RBUTTONUP) => self.widget_menu(e.k),
             (K::Search, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.search_close() },
             (K::Start, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.start_close(false) },
@@ -598,7 +613,6 @@ impl App {
                 if self.away >= 4 || (self.away > 0 && sys::button_down()) { self.fly_close() } else { if k == K::Sound { self.level() } timer(self.ctl, T::Fly, 200) }
             },
             x if x == T::DockHide as usize => if !self.dock_on { self.dock.show(false) },
-            x if x == T::Work as usize => sys::work_area(true),
             x if x == T::Arm as usize => { self.sure = false; self.draw(K::Panel) }
             x if x == T::Trim as usize => { self.g.tidy(); crate::mem("curatat"); sys::trim() }
             _ => {}
@@ -658,13 +672,15 @@ impl App {
         use media::Cmd::*;
         match a {
             Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
-            Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Roll => self.start_act(a),
+            Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
             Act::Win(i) => self.switch_pick(i),
             Act::F(_) => {}
             Act::Shut(i) => self.switch_shut(i),
             Act::Find => self.search_open(false),
             Act::City => self.search_open(true),
-            Act::Clock => { self.tab = 0; if self.open { self.panel_close() } else { self.panel_open(); timer(self.ctl, T::Leave, 2500) } }
+            Act::Clock => self.fly_open(K::Cal),
+            // 0 = inapoi la luna de azi
+            Act::Month(n) => { self.month = if n == 0 { 0 } else { self.month + n as i32 }; self.draw(K::Cal) }
             Act::Item(i) => self.click(i),
             Act::Quick => self.fly_open(K::Sound),
             Act::Tray => self.fly_open(K::Icons),
@@ -744,7 +760,7 @@ impl App {
     }
     fn blur(&mut self) {
         let on = sys::transparency();
-        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch) { self.draw(k) } }
+        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal) { self.draw(k) } }
     }
     /// Ascultam miscarile doar pentru fereastra activa.
     fn follow(&mut self, h: HWND) {
@@ -1004,7 +1020,7 @@ impl App {
         let Some(a) = self.glass(k).and_then(|g| g.hover) else { return self.tip.show(false) };
         let t = match a {
             Act::Start => "Start".into(), Act::Find => format!("Search   {}", self.hot).trim().to_string(),
-            Act::Tray => "System tray".into(), Act::Quick => "Volume and connections".into(),
+            Act::Tray => "System tray".into(), Act::Quick => "Volume and connections".into(), Act::Clock => "Calendar".into(),
             Act::Item(i) => self.items[i].name.clone(),
             Act::Ico(i) => self.ico.get(i).map(|x| x.tip.clone()).unwrap_or_default(),
             _ => String::new(),
@@ -1036,7 +1052,7 @@ impl App {
         self.tip.show(false);
         self.fly = Some(k);
         self.away = 0;
-        if k == K::Icons { tray::OPEN.store(true, SeqCst); self.icons_fill() } else {
+        if k == K::Icons { tray::OPEN.store(true, SeqCst); self.icons_fill() } else if k == K::Cal { self.month = 0; self.fly_place(k, Act::Clock) } else {
             self.end = sound::out();
             self.mic = sound::mic();
             self.level();
@@ -1047,7 +1063,7 @@ impl App {
                 post(Ui::Radio(sound::radio()));
             });
         }
-        let g = if k == K::Icons { &self.icons_w } else { &self.sound_w };
+        let g = match k { K::Icons => &self.icons_w, K::Cal => &self.cal, _ => &self.sound_w };
         let _ = g.fade(&self.g, 140);
         g.show(true);
         timer(self.ctl, T::Fly, 200);
@@ -1318,7 +1334,7 @@ impl App {
         let me = &*self;
         gl.draw(&me.g, |c| match k {
             K::Dock => me.v_dock(c), K::Panel => me.v_panel(c), K::Search => me.v_search(c),
-            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), _ => {}
+            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), _ => {}
         });
     }
     #[cfg(feature = "probe")]
@@ -1452,6 +1468,23 @@ impl App {
         let t = unsafe { GetLocalTime() };
         c.text(&hm(), r(b.x, b.y + 4., b.w, 19.), 14., 600, WHITE, Al::C);
         c.text(&format!("{} {}", t.wDay, &MON[t.wMonth as usize - 1][..3]), r(b.x, b.y + 21., b.w, 16.), 12., 400, SOFT, Al::C);
+    }
+    fn v_cal(&self, c: &Ctx) {
+        let t = unsafe { GetLocalTime() };
+        let (y, m, first, n) = month(t.wYear as i32, t.wMonth as i32, self.month);
+        let b = r(8., 10., 180., 30.);
+        if c.hit(b, Act::Month(0)) && self.month != 0 { c.fill(b, 15., rgb(0xffffff, 0.11)) }
+        c.text(&format!("{} {y}", MON[m as usize - 1]), r(20., 10., 166., 29.), 15., 650, WHITE, Al::L);
+        c.ibtn(r(202., 10., 30., 30.), '\u{E76B}', 11., Act::Month(-1), false);
+        c.ibtn(r(236., 10., 30., 30.), '\u{E76C}', 11., Act::Month(1), false);
+        for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() { c.text(d, r(14. + i as f32 * 36., 48., 36., 22.), 12., 600, DIM, Al::C) }
+        for d in 1..=n {
+            let i = first + d - 1;
+            let b = r(14. + (i % 7) as f32 * 36., 74. + (i / 7) as f32 * 32., 36., 32.);
+            let now = self.month == 0 && d == t.wDay as i32;
+            if now { c.fill(r(b.x + 3., b.y + 1., 30., 30.), 15., Col { a: 0.5, ..ACC }) }
+            c.text(&d.to_string(), r(b.x, b.y, b.w, 31.), 13., if now { 700 } else { 450 }, if now || i % 7 < 5 { WHITE } else { SOFT }, Al::C);
+        }
     }
     fn v_clock(&self, c: &Ctx) {
         let t = unsafe { GetLocalTime() };

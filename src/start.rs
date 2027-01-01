@@ -253,6 +253,10 @@ impl App {
             }
             Act::Power(9) => { self.menu.pow = !self.menu.pow; self.draw(K::Start) }
             Act::Power(n) => { self.start_close(false); sys::power(n) }
+            Act::Me => {
+                let m = ["Account settings", "Sign out"].map(|t| (t.to_string(), false));
+                match crate::menu::pick(&self.g, self.start.hwnd, &m, true) { Some(0) => { sys::open("ms-settings:yourinfo"); self.start_close(false) } Some(_) => self.start_act(Act::Power(4)), None => {} }
+            }
             _ => {}
         }
     }
@@ -260,6 +264,7 @@ impl App {
         let (name, id) = match self.start.hover {
             Some(Act::Pin(i)) => { let p = &self.start_pins()[i]; (p.name.clone(), p.id.clone()) }
             Some(Act::Row(i)) => (self.apps[i].name.clone(), self.apps[i].id.clone()),
+            Some(Act::Me) => return self.start_act(Act::Me),
             Some(Act::Res(i)) => match self.res.get(i) { Some(super::Res::App(a)) => (self.apps[*a].name.clone(), self.apps[*a].id.clone()), _ => return },
             _ => return,
         };
@@ -355,10 +360,14 @@ impl App {
     fn v_foot(&self, c: &Ctx) {
         let y = MH - 58.;
         c.fill(r(16., y, MW - 32., 1.), 0., rgb(0xffffff, 0.12));
+        let w = (self.g.measure(&self.menu.who, 13.5, 550) + 65.).ceil().min(256.);
+        let b = r(14., y + 7., w, 44.);
+        let over = c.hit(b, Act::Me);
+        self.mark(c, b, 14., over, false);
         let b = r(20., y + 12., 34., 34.);
         c.fill(b, 17., Col { a: 0.34, ..ACC });
         c.text(&self.menu.who.chars().take(1).collect::<String>().to_uppercase(), r(b.x, b.y - 1., b.w, b.h), 15., 650, WHITE, Al::C);
-        c.text(&self.menu.who, r(64., y + 12., 200., 33.), 13.5, 550, WHITE, Al::L);
+        c.text(&self.menu.who, r(64., y + 12., w - 58., 33.), 13.5, 550, WHITE, Al::L);
         let x = MW - 20. - 36.;
         c.ibtn(r(x, y + 11., 36., 36.), if self.menu.pow { '\u{E711}' } else { '\u{E7E8}' }, if self.menu.pow { 12. } else { 16. }, Act::Power(9), self.menu.pow);
         if self.menu.pow {
