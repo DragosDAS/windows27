@@ -64,7 +64,8 @@ struct Group { key: String, name: String, path: String, cpu: f32, gpu: Option<f3
     part: usize, ps: Vec<Proc> }
 #[derive(Default)]
 struct Snap { gs: Vec<Group>, n: usize, st: Stats, live: Live }
-enum Msg { Now(Snap), More(Live), Boot(Vec<Boot>), Pics(Vec<(String, Option<Pix>)>) }
+enum Msg { /// fara lista programelor cat nu se vede
+    Now(Snap, bool), More(Live), Boot(Vec<Boot>), Pics(Vec<(String, Option<Pix>)>) }
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" { fn NtQuerySystemInformation(class: i32, out: *mut core::ffi::c_void, n: u32, need: *mut u32) -> i32; }
@@ -114,7 +115,7 @@ pub fn title(path: &str) -> Option<String> {
 #[derive(Default)]
 struct Watch { buf: Vec<u64>, last: HashMap<(u32, i64), (i64, i64, Option<Vec<i64>>)>, at: Option<std::time::Instant>, paths: HashMap<(u32, i64), String>, names: HashMap<String, String> }
 impl Watch {
-    fn look(&mut self, st: &Stats) -> (Vec<Group>, usize) {
+    fn look(&mut self, st: &mut Stats) -> (Vec<Group>, usize) {
         let mut ps = read(&mut self.buf);
         let n = ps.len();
         let mut i = SYSTEM_INFO::default();
@@ -133,12 +134,12 @@ impl Watch {
         let (mut last, mut paths) = (HashMap::new(), HashMap::new());
         for p in &mut ps {
             let id = (p.pid, p.born);
-            let gpu = st.gpu_of(p.pid);
+            let gpu = st.gpu_of(p.pid, self.last.get(&id).and_then(|l| l.2.as_deref()));
             if let Some((b, m, g)) = self.last.get(&id) { if dt > 0. {
                 p.cpu = ((p.busy - b) as f32 / all).clamp(0., 1.);
                 p.io = (p.moved - m).max(0) as f32 / dt;
                 // ca in Task Manager: partea cea mai ocupata a placii
-                if let (Some(a), Some(b)) = (&gpu, g) { p.gpu = Some(a.iter().zip(b).map(|(a, b)| (a - b) as f32 / dt / 1e7).fold(0., f32::max).clamp(0., 1.)) }
+                if let (Some(a), Some(b)) = (&gpu, g) { p.gpu = Some(a.iter().zip(b).zip(st.spans()).map(|((a, b), s)| (a - b) as f32 / s.max(dt) / 1e7).fold(0., f32::max).clamp(0., 1.)) }
             } }
             last.insert(id, (p.busy, p.moved, gpu));
             p.path = self.paths.remove(&id).unwrap_or_else(|| sys::exe_of(p.pid));
@@ -146,6 +147,7 @@ impl Watch {
             p.hung = hung.contains(&p.pid);
         }
         (self.last, self.paths) = (last, paths);
+        st.counted();
         for p in ps {
             // ce e al Windows se aduna dupa nume: unora nu avem voie sa le aflam locul
             let low = p.path.to_lowercase();
@@ -176,19 +178,31 @@ fn watch() -> Sender<()> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut w, mut st, mut m, mut first) = (Watch::default(), Stats::default(), Meter::default(), true);
+        let mut rest = 0;
         let look = || match PAGE.load(SeqCst) { _ if unsafe { IsIconic(wnd()).as_bool() } => Look::Else, pages::CPU => Look::Cpu, pages::GPU => Look::Gpu, pages::DISK => Look::Disk, _ => Look::Else };
         loop {
             let at = Instant::now();
             if !unsafe { IsIconic(wnd()).as_bool() } {
+                #[cfg(feature = "probe")]
+                let t = Instant::now();
+                let page = PAGE.load(SeqCst);
+                st.whole = page == pages::GPU;
                 st.sample(false);
+                #[cfg(feature = "probe")]
+                let a = t.elapsed();
                 m.sample(&st);
                 m.more(&st, look());
                 #[cfg(feature = "probe")]
-                let t = std::time::Instant::now();
-                let (gs, n) = w.look(&st);
+                let b = t.elapsed();
+                // numaratul programelor costa cel mai mult: pe celelalte pagini il facem rar, iar cand te uiti in alta parte, la doua secunde
+                let front = unsafe { let f = GetForegroundWindow(); f.is_invalid() || f == wnd() };
+                let gap = if page > 0 { 4 } else if front { 0 } else { 1 };
+                let list = rest == 0 || gap == 0;
+                rest = if first { 0 } else if list { gap } else { rest.min(gap) - 1 };
+                let (gs, n) = if list { w.look(&mut st) } else { Default::default() };
                 #[cfg(feature = "probe")]
-                crate::log(&format!("{} numarat in {:?}", tick(), t.elapsed()));
-                post(Msg::Now(Snap { gs, n, st: st.copy(), live: m.now.clone() }));
+                crate::log(&format!("citit: placa {:.2} ms, piese {:.2} ms, programe {:.2} ms", a.as_secs_f32() * 1e3, (b - a).as_secs_f32() * 1e3, (t.elapsed() - b).as_secs_f32() * 1e3));
+                post(Msg::Now(Snap { gs, n, st: st.copy(), live: m.now.clone() }, list));
             } else { m.more(&st, Look::Else) }
             // procentele au nevoie de doua numaratori; prima pereche vine repede
             let mut next = at + Duration::from_millis(if std::mem::take(&mut first) { 300 } else { 1000 });
@@ -488,10 +502,11 @@ impl Tasks {
             Msg::Pics(v) => { for (k, p) in v { if let Some(p) = p { self.pics.insert(k, p); } } self.tidy() }
             Msg::More(l) => { self.snap.live = l; self.came() }
             Msg::Boot(v) => { self.boot = v; self.sort() }
-            Msg::Now(s) => {
+            Msg::Now(mut s, list) => {
+                if !list { s.gs = std::mem::take(&mut self.snap.gs); s.n = self.snap.n }
                 self.snap = s;
                 self.came();
-                self.sort();
+                if list { self.sort() }
                 #[cfg(feature = "probe")]
                 { self.seen += 1; if self.seen == 6 && std::env::var_os("ABUR_POZA").is_some() { self.photo() } }
             }
@@ -539,7 +554,8 @@ impl Tasks {
                     (self.page, self.to, self.y, self.turn) = (p, 0., 0., if p >= pages::CPU { 0. } else { 1. });
                     self.tall.set(0.); self.grown.set(0.);
                     PAGE.store(p, SeqCst);
-                    if p >= pages::CPU { let _ = self.again.send(()); if !self.live { self.live = true; self.then = Instant::now() } }
+                    let _ = self.again.send(());
+                    if p >= pages::CPU { if !self.live { self.live = true; self.then = Instant::now() } }
                     // numele programelor se citesc de pe disc, deci nu aici
                     if p == 1 { std::thread::spawn(|| post(Msg::Boot(boot::list()))); }
                 },
@@ -657,6 +673,8 @@ impl Tasks {
         let me = &*self;
         #[cfg(feature = "probe")]
         let t = std::time::Instant::now();
+        // pagina isi afla inaltimea pe masura ce se deseneaza: o repetam pana nu se mai schimba, ca bucatile sa se potriveasca
+        if me.page >= pages::CPU { for _ in 0..3 { let was = (me.tall.get(), me.grown.get()); gl.rehearse(&me.g, |c| me.view(c)); if (me.tall.get(), me.grown.get()) == was { break } } }
         gl.draw(&me.g, |c| me.view(c));
         #[cfg(feature = "probe")]
         crate::log(&format!("{} desen {:?}, {} randuri", tick(), t.elapsed(), me.lines.len()));
@@ -827,25 +845,25 @@ mod tests {
     }
     #[test] fn counts_cpu() {
         let mut w = Watch::default();
-        w.look(&Stats::default());
+        w.look(&mut Stats::default());
         let t = tick(); let mut k = 0u64; while tick() - t < 400 { k = std::hint::black_box(k + 1) }
-        let (gs, _) = w.look(&Stats::default());
+        let (gs, _) = w.look(&mut Stats::default());
         let n = std::thread::available_parallelism().unwrap().get() as f32;
         let c = gs.iter().flat_map(|g| &g.ps).find(|p| p.pid == std::process::id()).unwrap().cpu * n;
         assert!(c > 0.5 && c < 2.5, "{c}");
     }
     #[test] fn windows_processes_are_apart() {
-        let (gs, _) = Watch::default().look(&Stats::default());
+        let (gs, _) = Watch::default().look(&mut Stats::default());
         let part = |k: &str| gs.iter().find(|g| g.ps[0].image.eq_ignore_ascii_case(k)).map(|g| g.part);
         assert_eq!((part("svchost.exe"), part("csrss.exe")), (Some(2), Some(2)));
         for g in gs.iter().filter(|g| g.part == 0) { println!("app {}", g.name) }
     }
     #[test] fn measures_gpu_per_program() {
         let (mut st, mut w) = (Stats::default(), Watch::default());
-        st.sample(false); w.look(&st);
+        st.sample(false); w.look(&mut st);
         std::thread::sleep(Duration::from_millis(300));
         st.sample(false);
-        let (gs, _) = w.look(&st);
+        let (gs, _) = w.look(&mut st);
         if st.has_gpu() { assert!(gs.iter().flat_map(|g| &g.ps).any(|p| p.pid == std::process::id() && p.gpu.is_some())) }
     }
     #[test] fn efficiency_mode_goes_on_and_off() {

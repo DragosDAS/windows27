@@ -46,7 +46,7 @@ pub struct Perf { pub procs: u32, pub threads: u32, pub handles: u32, pub commit
 pub struct DiskNow { pub id: u32, pub busy: Line, pub read: f32, pub write: f32, pub hread: Vec<f32>, pub hwrite: Vec<f32>, /// cat dureaza o cerere, in milisecunde
     pub wait: f32, pub temp: Option<i32>, was: [i64; 7] }
 #[derive(Default, Clone)]
-pub struct Net { pub name: String, pub what: String, pub ip: String, pub wifi: bool, pub up: bool, pub speed: u64, pub down: f32, pub sent: f32, pub hdown: Vec<f32>, pub hsent: Vec<f32>, pub total: (u64, u64), id: u64, seen: bool }
+pub struct Net { pub name: String, pub what: String, pub ip: String, pub wifi: bool, pub up: bool, pub speed: u64, pub down: f32, pub sent: f32, pub hdown: Vec<f32>, pub hsent: Vec<f32>, pub total: (u64, u64), id: u64, seen: bool, fresh: bool }
 /// Ce stie doar driverul NVIDIA; se citeste numai cat te uiti la pagina placii.
 #[derive(Default, Clone)]
 pub struct Nv { pub watts: f32, pub most: f32, pub cores: u32, pub pcie: (u32, u32), pub pcie_max: (u32, u32), pub core: u32, pub core_max: u32, pub mem: u32, pub bios: String, pub bus: u32, pub fan: Option<u32> }
@@ -66,7 +66,8 @@ pub enum Look { Cpu, Gpu, Disk, Else }
 
 /// Tine numaratorile dintre o secunda si alta.
 #[derive(Default)]
-pub struct Meter { pub now: Live, cpu: Vec<[i64; 2]>, pace: Option<Speed>, nv: Option<Nvml>, no_nv: bool, at: Option<Instant>, slow: Option<Instant>, ready: bool }
+pub struct Meter { pub now: Live, cpu: Vec<[i64; 2]>, pace: Option<Speed>, nv: Option<Nvml>, no_nv: bool, at: Option<Instant>, slow: Option<Instant>, warm: Option<Instant>, /// cand am citit toata lista placilor de retea
+    scan: Option<Instant>, ready: bool }
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
@@ -76,7 +77,7 @@ extern "system" {
 #[link(name = "kernel32", kind = "raw-dylib")]
 extern "system" { fn DeviceIoControl(h: HANDLE, code: u32, i: *const c_void, n: u32, o: *mut c_void, m: u32, got: *mut u32, late: *mut c_void) -> BOOL; }
 #[link(name = "iphlpapi", kind = "raw-dylib")]
-extern "system" { fn GetIfTable2(t: *mut *mut u8) -> u32; fn FreeMibTable(t: *const u8); fn GetIpAddrTable(t: *mut u32, n: *mut u32, sort: BOOL) -> u32; }
+extern "system" { fn GetIfTable2(t: *mut *mut u8) -> u32; fn GetIfEntry2(r: *mut u8) -> u32; fn FreeMibTable(t: *const u8); fn GetIpAddrTable(t: *mut u32, n: *mut u32, sort: BOOL) -> u32; }
 
 impl Meter {
     /// `ram`: cata memorie e ocupata, din `Stats`.
@@ -102,7 +103,8 @@ impl Meter {
             self.slow = Some(Instant::now());
             let n = &mut self.now;
             n.disks = Arc::new(disks(&n.io.iter().map(|d| d.id).collect::<Vec<_>>()));
-            for d in &mut n.io { d.temp = heat(d.id) }
+            // un hard disk raspunde greu la intrebarea asta, iar temperatura se schimba incet
+            if self.warm.is_none_or(|t| t.elapsed().as_secs() >= 30) { self.warm = Some(Instant::now()); for d in &mut n.io { d.temp = heat(d.id) } }
         }
         if look == Look::Cpu { if self.pace.is_none() { self.pace = Speed::new() } if let Some(p) = &mut self.pace { (self.now.speed, self.now.mhz) = p.read(self.now.threads.len()) } } else if self.pace.take().is_some() { self.now.mhz.clear(); self.now.speed = 0. }
         if look == Look::Gpu {
@@ -154,40 +156,59 @@ impl Meter {
         n.io.sort_by_key(|d| d.id);
         (n.disk, n.busy) = (all, top);
         push(&mut n.hdisk, top);
-        if n.disks.iter().map(|d| d.id).ne(seen.iter().copied()) { n.disks = Arc::new(disks(&seen)) }
+        if n.disks.iter().map(|d| d.id).ne(seen.iter().copied()) { n.disks = Arc::new(disks(&seen)); self.warm = None }
     }
     fn nets(&mut self, dt: f32) {
         let n = &mut self.now;
-        n.nets.iter_mut().for_each(|x| x.seen = false);
-        let per = |a: u64, b: u64| if dt > 0. && b > 0 { a.saturating_sub(b) as f32 / dt } else { 0. };
         unsafe {
-            let mut t = std::ptr::null_mut();
-            if GetIfTable2(&mut t) != 0 { return }
-            let ips = ips();
-            for i in 0..(t as *const u32).read() as usize {
-                // MIB_IF_ROW2, cate 1352 de octeti
-                let p = t.add(8 + i * 1352);
-                let (u4, u8_) = (|o: usize| (p.add(o) as *const u32).read(), |o: usize| (p.add(o) as *const u64).read());
-                if *p.add(1152) & 1 == 0 { continue } // doar placi adevarate
-                let s = |o: usize| { let w = std::slice::from_raw_parts(p.add(o) as *const u16, 256); String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(0)]) };
-                let id = u8_(0);
-                let k = n.nets.iter().position(|x| x.id == id).unwrap_or_else(|| { n.nets.push(Net { id, ..Default::default() }); n.nets.len() - 1 });
-                let x = &mut n.nets[k];
-                (x.seen, x.up, x.wifi) = (true, u4(1156) == 1, u4(1128) == 71);
-                (x.name, x.what) = (s(28), s(542));
-                x.speed = if x.up { u8_(1200) } else { 0 };
-                x.ip = ips.iter().filter(|a| a.1 == u4(8)).map(|a| a.0.clone()).next().unwrap_or_default();
-                let now = (u8_(1208), u8_(1280));
-                (x.down, x.sent) = (per(now.0, x.total.0), per(now.1, x.total.1));
-                x.total = now;
-                push(&mut x.hdown, x.down); push(&mut x.hsent, x.sent);
+            // Lista intreaga si adresele vin greu, si aproape niciodata nu se schimba: intre timp intrebam doar placile stiute.
+            // Cand una se conecteaza, pleaca sau dispare, citim iar tot.
+            let whole = self.scan.is_none_or(|t| t.elapsed().as_secs() >= 10) || !n.nets.iter_mut().all(|x| {
+                let (mut b, up) = ([0u64; ROW / 8], x.up);
+                b[0] = x.id;
+                GetIfEntry2(b.as_mut_ptr() as _) == 0 && { x.fill(b.as_ptr() as _, dt); x.up == up }
+            });
+            if whole {
+                self.scan = Some(Instant::now());
+                let mut t = std::ptr::null_mut();
+                if GetIfTable2(&mut t) != 0 { return }
+                let ips = ips();
+                n.nets.iter_mut().for_each(|x| x.seen = false);
+                for i in 0..(t as *const u32).read() as usize {
+                    let p = t.add(8 + i * ROW);
+                    if *p.add(1152) & 1 == 0 { continue } // doar placi adevarate
+                    let (id, at) = ((p as *const u64).read(), (p.add(8) as *const u32).read());
+                    let k = n.nets.iter().position(|x| x.id == id).unwrap_or_else(|| { n.nets.push(Net { id, ..Default::default() }); n.nets.len() - 1 });
+                    let x = &mut n.nets[k];
+                    x.fill(p, dt);
+                    x.seen = true;
+                    x.ip = ips.iter().find(|a| a.1 == at).map(|a| a.0.clone()).unwrap_or_default();
+                }
+                FreeMibTable(t);
+                n.nets.retain(|x| x.seen);
             }
-            FreeMibTable(t);
         }
-        n.nets.retain(|x| x.seen);
+        for x in &mut n.nets { push(&mut x.hdown, x.down); push(&mut x.hsent, x.sent); x.fresh = false }
         n.nets.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
         (n.down, n.up) = n.nets.iter().filter(|x| x.up).fold((0., 0.), |a, x| (a.0 + x.down, a.1 + x.sent));
         push(&mut n.hnet, n.down + n.up);
+    }
+}
+/// MIB_IF_ROW2
+const ROW: usize = 1352;
+impl Net {
+    unsafe fn fill(&mut self, p: *const u8, dt: f32) {
+        // deja citita in secunda asta
+        if std::mem::replace(&mut self.fresh, true) { return }
+        let (u4, u8_) = (|o: usize| (p.add(o) as *const u32).read(), |o: usize| (p.add(o) as *const u64).read());
+        let s = |o: usize| { let w = std::slice::from_raw_parts(p.add(o) as *const u16, 256); String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(0)]) };
+        let per = |a: u64, b: u64| if dt > 0. && b > 0 { a.saturating_sub(b) as f32 / dt } else { 0. };
+        (self.up, self.wifi) = (u4(1156) == 1, u4(1128) == 71);
+        (self.name, self.what) = (s(28), s(542));
+        self.speed = if self.up { u8_(1200) } else { 0 };
+        let now = (u8_(1208), u8_(1280));
+        (self.down, self.sent) = (per(now.0, self.total.0), per(now.1, self.total.1));
+        self.total = now;
     }
 }
 unsafe fn ips() -> Vec<(String, u32)> {

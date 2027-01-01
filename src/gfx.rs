@@ -32,6 +32,9 @@ pub const fn r(x: f32, y: f32, w: f32, h: f32) -> R { R { x, y, w, h } }
 impl R {
     pub fn has(&self, p: (f32, f32)) -> bool { p.0 >= self.x && p.0 < self.x + self.w && p.1 >= self.y && p.1 < self.y + self.h }
     pub fn inset(&self, d: f32) -> R { r(self.x + d, self.y + d, self.w - 2. * d, self.h - 2. * d) }
+    /// Partea comuna.
+    fn meet(&self, b: R) -> R { let (x, y) = (self.x.max(b.x), self.y.max(b.y)); r(x, y, ((self.x + self.w).min(b.x + b.w) - x).max(0.), ((self.y + self.h).min(b.y + b.h) - y).max(0.)) }
+    fn bits(&self) -> [f32; 4] { [self.x, self.y, self.w, self.h] }
     fn d2d(&self) -> D2D_RECT_F { D2D_RECT_F { left: self.x, top: self.y, right: self.x + self.w, bottom: self.y + self.h } }
 }
 pub type Col = D2D1_COLOR_F;
@@ -58,6 +61,12 @@ pub struct Gfx {
     dw: IDWriteFactory,
     fmt: RefCell<HashMap<(u32, u32, Al, u8), IDWriteTextFormat>>,
     line: RefCell<Option<ID2D1StrokeStyle>>,
+    /// texte asezate, latimi si iconite deja pregatite: la derulare aceleasi apar in fiecare cadru
+    laid: RefCell<HashMap<u64, (IDWriteTextLayout, D2D1_DRAW_TEXT_OPTIONS)>>,
+    wide: RefCell<HashMap<u64, f32>>,
+    pics: RefCell<HashMap<u64, ID2D1Bitmap1>>,
+    /// nu deseneaza nicaieri; cu el doar aflam ce ar fi de desenat
+    dry: ID2D1DeviceContext,
     _q: DispatcherQueueController,
 }
 
@@ -70,26 +79,20 @@ impl Gfx {
                 apartmentType: DQTAT_COM_NONE,
             })?;
             let comp = Compositor::new()?;
-            // WARP isi face un fir si memorie de lucru pentru fiecare nucleu pe care il vede.
-            // Noua ne ajung doua; masca o punem la loc imediat, ca sa nu o mosteneasca altii.
-            use windows::Win32::System::Threading::*;
-            let (mut mine, mut all) = (0, 0);
-            let _ = GetProcessAffinityMask(GetCurrentProcess(), &mut mine, &mut all);
-            let low = mine & mine.wrapping_neg();
-            let rest = mine ^ low;
-            let _ = SetProcessAffinityMask(GetCurrentProcess(), low | (rest & rest.wrapping_neg()));
+            // WARP isi face un fir si memorie de lucru pentru fiecare nucleu. Noi desenam putin odata, asa ca picteaza
+            // chiar firul care cere: o treime din munca si jumatate din memorie.
             let mut d3d: Option<ID3D11Device> = None;
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None)?;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None)?;
             let dxgi: IDXGIDevice3 = d3d.unwrap().cast()?;
             let d2d = D2D1CreateDevice(&dxgi, None)?;
             let dev = comp.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2d)?;
-            let _ = SetProcessAffinityMask(GetCurrentProcess(), mine);
+            let dry = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let dw = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Gfx { comp, dev, d2d, dxgi, dw, fmt: Default::default(), line: Default::default(), _q: q })
+            Ok(Gfx { comp, dev, d2d, dxgi, dw, fmt: Default::default(), line: Default::default(), laid: Default::default(), wide: Default::default(), pics: Default::default(), dry, _q: q })
         }
     }
     /// Arunca memoria de lucru; se reface singura la urmatorul desen.
-    pub fn tidy(&self) { unsafe { self.d2d.ClearResources(0); self.dxgi.Trim(); } }
+    pub fn tidy(&self) { self.laid.take(); self.wide.take(); self.pics.take(); unsafe { self.d2d.ClearResources(0); self.dxgi.Trim(); } }
     fn format(&self, size: f32, weight: u32, al: Al, kind: u8) -> IDWriteTextFormat {
         self.fmt.borrow_mut().entry(((size * 10.) as u32, weight, al, kind)).or_insert_with(|| unsafe {
             let fam = match kind { 1 => w!("Segoe Fluent Icons"), _ if size >= 20. => w!("Segoe UI Variable Display"), _ => w!("Segoe UI Variable Text") };
@@ -112,6 +115,13 @@ impl Gfx {
         unsafe { self.dw.CreateTextLayout(&u, &self.format(size, weight, Al::L, 0), 9000., 100.).ok() }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u32) -> f32 {
+        let k = key(key_of(1, s.as_bytes()), &[size, weight as f32]);
+        if let Some(w) = self.wide.borrow().get(&k) { return *w }
+        let w = self.width(s, size, weight);
+        room(&mut self.wide.borrow_mut(), 2000).insert(k, w);
+        w
+    }
+    fn width(&self, s: &str, size: f32, weight: u32) -> f32 {
         let Some(l) = self.lay(s, size, weight) else { return 0. };
         let mut m = Default::default();
         unsafe { let _ = l.GetMetrics(&mut m); }
@@ -140,24 +150,106 @@ pub struct Ctx<'a> {
     pub hover: Option<Act>,
     pub hits: RefCell<Vec<(R, Act)>>,
     tint: RefCell<Vec<(u32, ID2D1LinearGradientBrush)>>,
+    pen: Pen,
+    /// in ce suntem acum: taietura si opacitatea, ca sa conteze si ele la comparat
+    clip: Cell<R>,
+    salt: Cell<u64>,
+}
+/// Cum se plimba desenul: scrie tot, doar noteaza ce ar scrie, sau scrie numai ce atinge o bucata.
+enum Pen { All, Note(RefCell<Map>), Only(R) }
+/// Amprenta ferestrei pe patratele; cele care raman la fel nu se mai deseneaza.
+#[derive(Default)]
+struct Map { cols: usize, rows: usize, cells: Vec<u64> }
+const CW: f32 = 32.;
+const CH: f32 = 16.;
+/// Cand s-a umplut, o luam de la capat.
+fn room<T>(m: &mut HashMap<u64, T>, most: usize) -> &mut HashMap<u64, T> { if m.len() >= most { m.clear() } m }
+fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b).wrapping_mul(0x9E37_79B9_7F4A_7C15); x ^ x >> 29 }
+fn key(k: u64, v: &[f32]) -> u64 { v.iter().fold(k, |h, x| mix(h, x.to_bits() as u64)) }
+fn key_of(k: u64, b: &[u8]) -> u64 {
+    let c = b.chunks_exact(8);
+    let rest = c.remainder().iter().fold(b.len() as u64, |h, x| h << 8 ^ *x as u64);
+    mix(c.fold(k, |h, x| mix(h, u64::from_le_bytes(x.try_into().unwrap()))), rest)
+}
+fn hue(c: Col) -> [f32; 4] { [c.r, c.g, c.b, c.a] }
+impl Map {
+    fn new(w: f32, h: f32) -> Map { let (cols, rows) = ((w / CW).ceil().max(1.) as usize, (h / CH).ceil().max(1.) as usize); Map { cols, rows, cells: vec![0; cols * rows] } }
+    fn add(&mut self, a: R, k: u64) {
+        if a.w <= 0. || a.h <= 0. { return }
+        let at = |v: f32, n: usize| (v.max(0.) as usize).min(n);
+        let (x0, x1, y0, y1) = (at(a.x / CW, self.cols), at(((a.x + a.w) / CW).ceil(), self.cols), at(a.y / CH, self.rows), at(((a.y + a.h) / CH).ceil(), self.rows));
+        for y in y0..y1 { for c in &mut self.cells[y * self.cols + x0..y * self.cols + x1.max(x0)] { *c = mix(*c, k) } }
+    }
+    /// Bucatile care arata altfel, adunate in cateva dreptunghiuri; None = aproape tot.
+    fn news(&self, old: &Map) -> Option<Vec<R>> {
+        if (old.cols, old.rows) != (self.cols, self.rows) || old.cells.len() != self.cells.len() { return None }
+        // fiecare dreptunghi in plus costa cat o suprafata de atatea patratele
+        const EACH: i64 = 24;
+        let area = |a: &[i64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
+        let join = |a: &[i64; 4], b: &[i64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+        let mut v: Vec<[i64; 4]> = vec![];
+        let put = |v: &mut Vec<[i64; 4]>, a: [i64; 4]| match v.iter_mut().rev().take(6).map(|b| (area(&join(b, &a)) - area(b) - area(&a), b)).min_by_key(|x| x.0) { Some((grow, b)) if grow < EACH / 2 => *b = join(b, &a), _ => v.push(a) };
+        for y in 0..self.rows {
+            let (n, o) = (&self.cells[y * self.cols..][..self.cols], &old.cells[y * self.cols..][..self.cols]);
+            let mut x = 0;
+            while x < self.cols {
+                if n[x] == o[x] { x += 1; continue }
+                let a = x;
+                while x < self.cols && n[x] != o[x] { x += 1 }
+                put(&mut v, [a as i64, y as i64, x as i64, y as i64 + 1]);
+            }
+        }
+        // apoi le lipim pe cele pentru care nu merita un desen separat
+        while v.len() > 1 {
+            let (mut best, mut at) = (i64::MAX, (0, 0));
+            for i in 0..v.len() { for j in i + 1..v.len() { let g = area(&join(&v[i], &v[j])) - area(&v[i]) - area(&v[j]); if g < best { (best, at) = (g, (i, j)) } } }
+            if best >= EACH && v.len() <= 6 { break }
+            let b = v.swap_remove(at.1); v[at.0] = join(&v[at.0], &b);
+        }
+        if v.iter().map(area).sum::<i64>() * 10 > (self.cols * self.rows) as i64 * 8 { return None }
+        Some(v.iter().map(|a| r(a[0] as f32 * CW, a[1] as f32 * CH, (a[2] - a[0]) as f32 * CW, (a[3] - a[1]) as f32 * CH)).collect())
+    }
 }
 impl Ctx<'_> {
+    /// Nu e nimic de facut: ori doar notam, ori pica in afara bucatii care se reface.
+    fn skip(&self, a: R, k: impl FnOnce() -> u64) -> bool {
+        match &self.pen {
+            Pen::All => false,
+            // marginile netezite ies putin din dreptunghi
+            Pen::Only(d) => { let a = a.inset(-2.); a.x >= d.x + d.w || a.y >= d.y + d.h || a.x + a.w <= d.x || a.y + a.h <= d.y }
+            Pen::Note(m) => { m.borrow_mut().add(a.inset(-1.).meet(self.clip.get()), mix(k(), self.salt.get())); true }
+        }
+    }
+    /// Cat ruleaza `f`, tot ce noteaza tine cont si de `k`.
+    fn within(&self, a: R, k: u64, f: impl FnOnce()) {
+        let (c, s) = (self.clip.get(), self.salt.get());
+        self.clip.set(a.meet(c)); self.salt.set(mix(s, k));
+        f();
+        self.clip.set(c); self.salt.set(s);
+    }
+    fn dry(&self) -> bool { matches!(self.pen, Pen::Note(_)) }
     fn brush(&self, c: Col) -> ID2D1SolidColorBrush { unsafe { self.dc.CreateSolidColorBrush(&c, None).unwrap() } }
     pub fn hit(&self, a: R, act: Act) -> bool { self.hits.borrow_mut().push((a, act)); self.hover == Some(act) }
     pub fn fill(&self, a: R, rad: f32, c: Col) {
+        if self.skip(a, || key(key(key(1, &a.bits()), &hue(c)), &[rad])) { return }
         unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &self.brush(c)) }
     }
     /// Ce deseneaza `f` nu iese din `a`.
     pub fn inside(&self, a: R, f: impl FnOnce()) {
-        unsafe { self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED); f(); self.dc.PopAxisAlignedClip(); }
+        self.within(a, key(2, &a.bits()), || {
+            if self.dry() { return f() }
+            unsafe { self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED); f(); self.dc.PopAxisAlignedClip(); }
+        })
     }
     /// Tot ce deseneaza `f`, cu opacitatea `k`.
     pub fn ghost(&self, a: R, k: f32, f: impl FnOnce()) {
         if k >= 1. { return f() }
+        if self.dry() { return self.within(a, key(key(3, &a.bits()), &[k]), f) }
         let p = D2D1_LAYER_PARAMETERS1 { contentBounds: a.d2d(), maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED, maskTransform: Matrix3x2::identity(), opacity: k.max(0.), ..Default::default() };
         unsafe { self.dc.PushLayer(&p, None); f(); self.dc.PopLayer(); }
     }
     pub fn grad(&self, a: R, rad: f32, c0: Col, c1: Col, outline: bool) {
+        if self.skip(a, || key(key(key(4 + outline as u64, &a.bits()), &hue(c0)), &[c1.r, c1.g, c1.b, c1.a, rad])) { return }
         unsafe {
             let st = [D2D1_GRADIENT_STOP { position: 0., color: c0 }, D2D1_GRADIENT_STOP { position: 1., color: c1 }];
             let rt: ID2D1RenderTarget = self.dc.cast().unwrap();
@@ -168,20 +260,42 @@ impl Ctx<'_> {
             if outline { self.dc.DrawRoundedRectangle(&rr, &b, 1., None) } else { self.dc.FillRoundedRectangle(&rr, &b) }
         }
     }
-    fn put(&self, s: &str, a: R, c: Col, f: &IDWriteTextFormat) {
-        let u: Vec<u16> = s.encode_utf16().collect();
-        unsafe { self.dc.cast::<ID2D1RenderTarget>().unwrap().DrawText(&u, f, &a.d2d(), &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
+    /// `f`: marimea, grosimea, asezarea si felul literelor.
+    fn put(&self, s: &str, a: R, c: Col, f: (f32, u32, Al, u8)) {
+        if s.is_empty() || self.skip(a, || key(key(key_of(6, s.as_bytes()), &a.bits()), &[c.r, c.g, c.b, c.a, f.0, f.1 as f32, f.2 as u8 as f32, f.3 as f32])) { return }
+        let k = key(key_of(2, s.as_bytes()), &[a.w, a.h, f.0, f.1 as f32, f.2 as u8 as f32, f.3 as f32]);
+        let mut m = self.g.laid.borrow_mut();
+        if !m.contains_key(&k) {
+            let u: Vec<u16> = s.encode_utf16().collect();
+            let Ok(l) = (unsafe { self.g.dw.CreateTextLayout(&u, &self.g.format(f.0, f.1, f.2, f.3), a.w.max(0.), a.h.max(0.)) }) else { return };
+            // taietura rupe desenul in bucati, asa ca o cerem doar cand vreo litera iese din locul ei
+            let o = unsafe { l.GetOverhangMetrics() }.map_or(1., |o| o.left.max(o.right).max(o.top).max(o.bottom));
+            let how = if o > -0.5 { D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
+            room(&mut m, 500).insert(k, (l, how));
+        }
+        let (l, how) = &m[&k];
+        unsafe { self.dc.DrawTextLayout(Vector2 { X: a.x, Y: a.y }, l, &self.brush(c), *how) }
     }
-    pub fn text(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, &self.g.format(size, weight, al, 0)) }
-    pub fn wrap(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, &self.g.format(size, weight, al, 2)) }
-    pub fn icon(&self, ch: char, a: R, size: f32, c: Col) { self.put(&ch.to_string(), a, c, &self.g.format(size, 400, Al::C, 1)) }
-    pub fn bitmap(&self, p: &Pix) -> Option<ID2D1Bitmap1> {
+    pub fn text(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, (size, weight, al, 0)) }
+    pub fn wrap(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, (size, weight, al, 2)) }
+    pub fn icon(&self, ch: char, a: R, size: f32, c: Col) { self.put(ch.encode_utf8(&mut [0; 4]), a, c, (size, 400, Al::C, 1)) }
+    fn bitmap(&self, p: &Pix) -> Option<ID2D1Bitmap1> {
+        // doar iconitele mici; pozele mari ar tine prea multa memorie
+        if p.w > 64 || p.h > 64 { return self.fresh(p) }
+        let k = key(key_of(3, &p.data), &[p.w as f32]);
+        if let Some(b) = self.g.pics.borrow().get(&k) { return Some(b.clone()) }
+        let b = self.fresh(p)?;
+        room(&mut self.g.pics.borrow_mut(), 120).insert(k, b.clone());
+        Some(b)
+    }
+    fn fresh(&self, p: &Pix) -> Option<ID2D1Bitmap1> {
         unsafe {
             let pr = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96., ..Default::default() };
             self.dc.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.data.as_ptr() as _), p.w * 4, &pr).ok()
         }
     }
     pub fn image(&self, p: &Pix, a: R, rad: f32) {
+        if self.skip(a, || key(key_of(7, &p.data), &[a.x, a.y, a.w, a.h, rad, p.w as f32])) { return }
         let Some(b) = self.bitmap(p) else { return };
         unsafe {
             if rad <= 0. { self.dc.DrawBitmap(&b, Some(&a.d2d()), 1., D2D1_INTERPOLATION_MODE_LINEAR, None, None); return }
@@ -193,6 +307,7 @@ impl Ctx<'_> {
     }
     /// Culoare care trece dintr-una in alta de la stanga la dreapta.
     pub fn side(&self, a: R, rad: f32, c0: Col, c1: Col) {
+        if self.skip(a, || key(key(key(8, &a.bits()), &hue(c0)), &[c1.r, c1.g, c1.b, c1.a, rad])) { return }
         unsafe {
             let st = [D2D1_GRADIENT_STOP { position: 0., color: c0 }, D2D1_GRADIENT_STOP { position: 1., color: c1 }];
             let rt: ID2D1RenderTarget = self.dc.cast().unwrap();
@@ -202,10 +317,12 @@ impl Ctx<'_> {
         }
     }
     pub fn line(&self, a: R, rad: f32, w: f32, c: Col) {
+        if self.skip(a.inset(-w / 2.), || key(key(key(9, &a.bits()), &hue(c)), &[rad, w])) { return }
         unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: rad, radiusY: rad }, &self.brush(c), w, None) }
     }
     /// Umple `a` cu imaginea, taind ce e in plus, ca sa nu se turteasca.
     pub fn cover(&self, p: &Pix, a: R, rad: f32, alpha: f32) {
+        if self.skip(a, || key(key_of(10, &p.data), &[a.x, a.y, a.w, a.h, rad, alpha, p.w as f32])) { return }
         let Some(b) = self.bitmap(p) else { return };
         unsafe {
             let pr = D2D1_BRUSH_PROPERTIES { opacity: alpha, transform: Matrix3x2::identity() };
@@ -227,12 +344,14 @@ impl Ctx<'_> {
     /// Scalat din centru, cu transparenta; pentru iconite in miscare.
     pub fn sprite(&self, p: &Pix, a: R, q: f32, alpha: f32) {
         if q == 1. && alpha == 1. { return self.image(p, a, 0.) }
-        let Some(b) = self.bitmap(p) else { return };
         let a = r(a.x + a.w * (1. - q) / 2., a.y + a.h * (1. - q) / 2., a.w * q, a.h * q);
+        if self.skip(a, || key(key_of(11, &p.data), &[a.x, a.y, a.w, a.h, alpha, p.w as f32])) { return }
+        let Some(b) = self.bitmap(p) else { return };
         unsafe { self.dc.DrawBitmap(&b, Some(&a.d2d()), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
     }
     /// Grafic care curge spre stanga: ce e acum sta in dreapta. `keep`: cate valori incap; `top`: cat inseamna plin.
     pub fn graph(&self, v: &[f32], keep: usize, a: R, top: f32, c: Col) {
+        if self.skip(a, || key(key(key(key(12, &a.bits()), &hue(c)), &[keep as f32, top]), v)) { return }
         self.fill(a, 6., rgb(0xffffff, 0.035));
         for i in 1..4 { self.fill(r(a.x, (a.y + a.h * i as f32 / 4.).round(), a.w, 1.), 0., rgb(0xffffff, 0.04)) }
         let Some(p) = self.path(v, keep, a, top, true) else { return };
@@ -256,6 +375,7 @@ impl Ctx<'_> {
     }
     /// Doar linia, ca sa incapa doua in acelasi loc.
     pub fn trace(&self, v: &[f32], keep: usize, a: R, top: f32, c: Col) {
+        if self.skip(a, || key(key(key(key(13, &a.bits()), &hue(c)), &[keep as f32, top]), v)) { return }
         let Some(p) = self.path(v, keep, a, top, false) else { return };
         unsafe {
             // colturi rotunjite: un varf ascutit ar iesi din chenar
@@ -282,6 +402,7 @@ impl Ctx<'_> {
         }
     }
     pub fn spark(&self, v: &[f32], a: R, c: Col) {
+        if self.skip(a, || key(key(key(14, &a.bits()), &hue(c)), v)) { return }
         let b = self.brush(c);
         let n = v.len().max(2) as f32 - 1.;
         let pt = |i: usize| Vector2 { X: a.x + a.w * i as f32 / n, Y: a.y + a.h * (1. - v[i].clamp(0., 1.)) };
@@ -314,6 +435,12 @@ pub struct Glass {
     pub body: ContainerVisual,
     clip: RectangleClip,
     back: SpriteVisual,
+    /// sticla de sub desen: o fasie ingusta, desenata o data, cu mijlocul intins de Windows cat fereastra
+    base: SpriteVisual,
+    strip: CompositionDrawingSurface,
+    nine: CompositionNineGridBrush,
+    /// cum arata acum fasia
+    look: u64,
     face: SpriteVisual,
     surf: CompositionDrawingSurface,
     pub w: f32,
@@ -335,6 +462,10 @@ pub struct Glass {
     pub hover: Option<Act>,
     pub shown: Cell<bool>,
     pub tint: Option<u32>,
+    /// ce e acum pe suprafata
+    map: Map,
+    #[cfg(feature = "probe")]
+    proof: Option<(ID2D1DeviceContext, [ID2D1Bitmap1; 2])>,
 }
 impl Glass {
     pub fn new(g: &Gfx, hwnd: HWND, w: f32, h: f32, s: f32, rad: f32) -> Result<Glass> {
@@ -360,9 +491,16 @@ impl Glass {
             let face = c.CreateSpriteVisual()?;
             let surf = g.dev.CreateDrawingSurface(Size { Width: (w * s).ceil(), Height: (h * s).ceil() }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
             face.SetBrush(&c.CreateSurfaceBrushWithSurface(&surf)?)?;
+            let base = c.CreateSpriteVisual()?;
+            let strip = g.dev.CreateDrawingSurface(Size { Width: 1., Height: 1. }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+            let (nine, b) = (c.CreateNineGridBrush()?, c.CreateSurfaceBrushWithSurface(&strip)?);
+            b.SetStretch(CompositionStretch::Fill)?;
+            nine.SetSource(&b)?;
+            base.SetBrush(&nine)?;
             body.Children()?.InsertAtTop(&back)?;
+            body.Children()?.InsertAtTop(&base)?;
             body.Children()?.InsertAtTop(&face)?;
-            let mut gl = Glass { hwnd, _target: target, shift, ox: 0, cap: 0., body, clip, back, face, surf, w: 0., h: 0., s, rad, pad: 0., foot: 0., blur: true, veil: 0.60, hits: vec![], hover: None, shown: Cell::new(false), tint: None };
+            let mut gl = Glass { hwnd, _target: target, shift, ox: 0, cap: 0., body, clip, back, base, strip, nine, look: 0, face, surf, w: 0., h: 0., s, rad, pad: 0., foot: 0., blur: true, veil: 0.60, hits: vec![], hover: None, shown: Cell::new(false), tint: None, map: Map::default(), #[cfg(feature = "probe")] proof: None };
             gl.size(w, h)?;
             Ok(gl)
         }
@@ -379,14 +517,15 @@ impl Glass {
     /// Ca `size`, dar suprafata de desen se reface numai cand nu mai incape; bun pentru fiecare cadru.
     pub fn stretch(&mut self, w: f32, h: f32) -> Result<()> {
         if w > self.cap || h != self.h {
-            self.cap = w;
+            self.cap = w; self.map = Map::default();
             unsafe { self.surf.cast::<ICompositionDrawingSurfaceInterop>()?.Resize(SIZE { cx: (w * self.s).ceil() as i32, cy: (h * self.s).ceil() as i32 })?; }
         }
+        if self.w != w { self.map = Map::default() }
         self.w = w; self.h = h;
         let (pw, ph) = self.px();
         self.face.SetSize(Vector2 { X: (self.cap * self.s).ceil(), Y: ph as f32 })?;
         let v = Vector2 { X: pw as f32, Y: ph as f32 };
-        self.body.SetSize(v)?; self.back.SetSize(v)?;
+        self.body.SetSize(v)?; self.back.SetSize(v)?; self.base.SetSize(v)?;
         self.clip.SetLeft(0.5)?; self.clip.SetTop(0.5)?; self.clip.SetRight(v.X - 0.5)?; self.clip.SetBottom(v.Y - 0.5)?;
         let q = Vector2 { X: self.rad * self.s - 0.5, Y: self.rad * self.s - 0.5 };
         self.clip.SetTopLeftRadius(q)?; self.clip.SetTopRightRadius(q)?; self.clip.SetBottomLeftRadius(q)?; self.clip.SetBottomRightRadius(q)?;
@@ -420,68 +559,133 @@ impl Glass {
     }
     /// Din coordonatele mesajului de mouse in cele de desen.
     pub fn pt(&self, l: isize) -> (f32, f32) { (((l as i16) as i32 - self.ox) as f32 / self.s, ((l >> 16) as i16) as f32 / self.s - self.pad) }
-    pub fn draw(&mut self, g: &Gfx, f: impl FnOnce(&Ctx)) {
+    /// Intai afla ce ar fi de desenat, apoi reface doar bucatile care arata altfel decat data trecuta.
+    pub fn draw(&mut self, g: &Gfx, f: impl Fn(&Ctx)) {
         // proba fara ecran: fiecare fereastra, meniu sau intrebare ajunge intr-un fisier
         #[cfg(feature = "probe")]
         if let Ok(p) = std::env::var("ABUR_POZE") { self.hits = self.dump(g, &format!("{p}{:x}", self.hwnd.0 as usize), f); return }
-        let go = || -> Result<Vec<(R, Act)>> {
-            unsafe {
-                let it: ICompositionDrawingSurfaceInterop = self.surf.cast()?;
-                let mut off = POINT::default();
-                let dc: ID2D1DeviceContext = it.BeginDraw(None, &mut off)?;
-                dc.SetDpi(96. * self.s, 96. * self.s);
-                dc.SetTransform(&Matrix3x2::translation(off.x as f32 / self.s, off.y as f32 / self.s));
-                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                dc.Clear(None);
-                let hits = self.paint(g, dc, f);
-                it.EndDraw()?;
-                Ok(hits)
-            }
-        };
-        match go() { Ok(h) => self.hits = h, Err(e) => crate::log(&format!("desen: {e}")) }
+        if let Err(e) = self.ground(g) { crate::log(&format!("sticla: {e}")); self.look = 0 }
+        let (pen, hits) = self.paint(g, g.dry.clone(), Pen::Note(RefCell::new(Map::new(self.w, self.h))), &f);
+        let Pen::Note(m) = pen else { return };
+        self.hits = hits;
+        let m = m.into_inner();
+        let news = m.news(&self.map).unwrap_or_else(|| vec![r(0., 0., self.w.max(self.cap), self.h)]);
+        #[cfg(feature = "probe")]
+        if std::env::var_os("ABUR_DOVADA").is_some() { self.prove(g, &news, &f) }
+        self.map = m;
+        for a in &news { if let Err(e) = self.part(g, *a, &f) { crate::log(&format!("desen: {e}")); self.map = Map::default() } }
     }
-    /// Ca `draw`, dar reface doar bucata `a`; bun pentru liste care curg.
-    pub fn draw_in(&mut self, g: &Gfx, a: R, f: impl FnOnce(&Ctx)) {
-        let go = || -> Result<Vec<(R, Act)>> {
-            unsafe {
-                let it: ICompositionDrawingSurfaceInterop = self.surf.cast()?;
-                let mut off = POINT::default();
-                let px = RECT { left: (a.x * self.s).floor() as i32, top: (a.y * self.s).floor() as i32, right: ((a.x + a.w) * self.s).ceil() as i32, bottom: ((a.y + a.h) * self.s).ceil() as i32 };
-                let dc: ID2D1DeviceContext = it.BeginDraw(Some(&px), &mut off)?;
-                dc.SetDpi(96. * self.s, 96. * self.s);
-                dc.SetTransform(&Matrix3x2::translation((off.x - px.left) as f32 / self.s, (off.y - px.top) as f32 / self.s));
-                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                let at = |v: i32| v as f32 / self.s;
-                dc.PushAxisAlignedClip(&D2D_RECT_F { left: at(px.left), top: at(px.top), right: at(px.right), bottom: at(px.bottom) }, D2D1_ANTIALIAS_MODE_ALIASED);
-                dc.Clear(None);
-                let hits = self.paint(g, dc.clone(), f);
-                dc.PopAxisAlignedClip();
-                it.EndDraw()?;
-                Ok(hits)
+    /// Parcurge desenul fara sa scrie nimic, pentru cele care isi afla marimile pe parcurs.
+    pub fn rehearse(&self, g: &Gfx, f: impl Fn(&Ctx)) { self.paint(g, g.dry.clone(), Pen::Note(RefCell::new(Map::new(self.w, self.h))), f); }
+    /// Bucata `a` in pixeli si inapoi, rotunjita in afara.
+    fn snap(&self, a: R) -> (RECT, R) {
+        let w = (self.w.max(self.cap) * self.s).ceil() as i32;
+        let px = RECT { left: (a.x * self.s).floor().max(0.) as i32, top: (a.y * self.s).floor().max(0.) as i32, right: (((a.x + a.w) * self.s).ceil() as i32).min(w), bottom: (((a.y + a.h) * self.s).ceil() as i32).min((self.h * self.s).ceil() as i32) };
+        let at = |v: i32| v as f32 / self.s;
+        (px, r(at(px.left), at(px.top), at(px.right - px.left), at(px.bottom - px.top)))
+    }
+    fn part(&self, g: &Gfx, a: R, f: &impl Fn(&Ctx)) -> Result<()> {
+        unsafe {
+            let it: ICompositionDrawingSurfaceInterop = self.surf.cast()?;
+            let (px, a) = self.snap(a);
+            if px.right <= px.left || px.bottom <= px.top { return Ok(()) }
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = it.BeginDraw(Some(&px), &mut off)?;
+            dc.SetDpi(96. * self.s, 96. * self.s);
+            dc.SetTransform(&Matrix3x2::translation((off.x - px.left) as f32 / self.s, (off.y - px.top) as f32 / self.s));
+            self.touch(g, dc, a, f);
+            it.EndDraw()
+        }
+    }
+    unsafe fn touch(&self, g: &Gfx, dc: ID2D1DeviceContext, a: R, f: &impl Fn(&Ctx)) {
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED);
+        dc.Clear(None);
+        self.paint(g, dc.clone(), Pen::Only(a), f);
+        dc.PopAxisAlignedClip();
+    }
+    /// Doar pentru probe: acelasi desen o data pe bucati si o data intreg; trebuie sa iasa la fel, pixel cu pixel.
+    #[cfg(feature = "probe")]
+    fn prove(&mut self, g: &Gfx, news: &[R], f: &impl Fn(&Ctx)) {
+        unsafe {
+            let size = D2D_SIZE_U { width: (self.w.max(self.cap) * self.s).ceil().max(1.) as u32, height: (self.h * self.s).ceil().max(1.) as u32 };
+            let mut pr = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96., bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            if self.proof.as_ref().is_none_or(|p| { let s = p.1[0].GetPixelSize(); (s.width, s.height) != (size.width, size.height) }) {
+                let dc = g.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
+                let b = || dc.CreateBitmap(size, None, 0, &pr).unwrap();
+                let b = [b(), b()];
+                self.proof = Some((dc, b));
             }
-        };
-        match go() { Ok(h) => self.hits = h, Err(e) => crate::log(&format!("desen partial: {e}")) }
+            let (dc, b) = self.proof.clone().unwrap();
+            let whole = self.snap(r(0., 0., self.w.max(self.cap), self.h)).1;
+            for (i, v) in [news.iter().map(|a| self.snap(*a).1).collect(), vec![whole]].into_iter().enumerate() {
+                dc.SetTarget(&b[i]); dc.SetDpi(96. * self.s, 96. * self.s);
+                for a in v { dc.BeginDraw(); self.touch(g, dc.clone(), a, f); let _ = dc.EndDraw(None, None); }
+            }
+            pr.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let read = |b: &ID2D1Bitmap1| {
+                let c = dc.CreateBitmap(size, None, 0, &pr).unwrap();
+                c.CopyFromBitmap(None, b, None).unwrap();
+                let m = c.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+                (0..size.height).flat_map(|y| std::slice::from_raw_parts(m.bits.add((y * m.pitch) as usize), size.width as usize * 4).to_vec()).collect::<Vec<u8>>()
+            };
+            let (x, y) = (read(&b[0]), read(&b[1]));
+            let bad: Vec<usize> = (0..x.len()).filter(|i| x[*i].abs_diff(y[*i]) > 2).collect();
+            let of = |i: usize| ((i / 4) % size.width as usize, i / 4 / size.width as usize);
+            let part: f32 = news.iter().map(|a| a.w * a.h).sum::<f32>() / (self.w * self.h).max(1.);
+            crate::log(&format!("dovada {} bucati {:.0}% din {}x{}: {}", news.len(), part * 100., self.w, self.h, if bad.is_empty() { "la fel".into() } else { format!("DIFERIT {} octeti, primul la {:?}", bad.len(), of(bad[0])) }));
+        }
     }
     /// Elibereaza suprafata de desen cat fereastra e ascunsa.
     pub fn free(&mut self) {
         if let Ok(i) = self.surf.cast::<ICompositionDrawingSurfaceInterop>() { unsafe { let _ = i.Resize(SIZE { cx: 1, cy: 1 }); } }
-        self.cap = 0.; self.w = 0.; self.h = 0.;
+        self.cap = 0.; self.w = 0.; self.h = 0.; self.map = Map::default();
     }
-    fn paint(&self, g: &Gfx, dc: ID2D1DeviceContext, f: impl FnOnce(&Ctx)) -> Vec<(R, Act)> {
-                let c = Ctx { g, dc, hover: self.hover, hits: Default::default(), tint: Default::default() };
-                let all = r(0., 0., self.w, self.h);
-                // voal inchis pentru lizibilitate, apoi lumina de sus si muchia sticlei
-                let veil = (self.veil * [1., 0.6, 1.5][GLASS.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]).min(0.92);
-                c.fill(all, self.rad, rgb(0x0d1017, if self.blur { veil } else { veil.max(0.68) }));
-                if let Some(t) = self.tint { c.grad(all, self.rad, rgb(t, 0.30), rgb(t, 0.06), false) }
-                c.grad(all, self.rad, rgb(0xffffff, 0.09), rgb(0xffffff, 0.015), false);
-                c.grad(all.inset(0.5), self.rad - 0.5, rgb(0xffffff, 0.38), rgb(0xffffff, 0.09), true);
-                f(&c);
-                c.hits.into_inner()
+    fn ctx<'a>(&self, g: &'a Gfx, dc: ID2D1DeviceContext, pen: Pen) -> Ctx<'a> { Ctx { g, dc, hover: self.hover, hits: Default::default(), tint: Default::default(), pen, clip: Cell::new(r(-1e5, -1e5, 2e5, 2e5)), salt: Cell::new(0) } }
+    fn paint(&self, g: &Gfx, dc: ID2D1DeviceContext, pen: Pen, f: impl Fn(&Ctx)) -> (Pen, Vec<(R, Act)>) {
+        let c = self.ctx(g, dc, pen);
+        f(&c);
+        (c.pen, c.hits.into_inner())
+    }
+    fn dark(&self) -> f32 {
+        let veil = (self.veil * [1., 0.6, 1.5][GLASS.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]).min(0.92);
+        if self.blur { veil } else { veil.max(0.68) }
+    }
+    /// Voal inchis pentru lizibilitate, apoi lumina de sus si muchia sticlei.
+    fn glass(&self, c: &Ctx, w: f32) {
+        let all = r(0., 0., w, self.h);
+        c.fill(all, self.rad, rgb(0x0d1017, self.dark()));
+        if let Some(t) = self.tint { c.grad(all, self.rad, rgb(t, 0.30), rgb(t, 0.06), false) }
+        c.grad(all, self.rad, rgb(0xffffff, 0.09), rgb(0xffffff, 0.015), false);
+        c.grad(all.inset(0.5), self.rad - 0.5, rgb(0xffffff, 0.38), rgb(0xffffff, 0.09), true);
+    }
+    /// Reface fasia de sticla, doar daca trebuie sa arate altfel.
+    fn ground(&mut self, g: &Gfx) -> Result<()> {
+        let (pw, ph) = self.px();
+        // de la stanga la dreapta, intre colturi, sticla e la fel: din mijloc ajung cativa pixeli
+        let side = (self.rad * self.s).ceil() as i32 + 2;
+        let n = pw.min(side * 2 + 4);
+        let w = self.w - (pw - n) as f32 / self.s;
+        let k = key(1, &[n as f32, w, self.h, self.s, self.rad, self.dark(), self.tint.map_or(-1., |t| t as f32)]);
+        if self.look == k || pw < 1 || ph < 1 { return Ok(()) }
+        self.look = k;
+        unsafe {
+            let it: ICompositionDrawingSurfaceInterop = self.strip.cast()?;
+            it.Resize(SIZE { cx: n, cy: ph })?;
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = it.BeginDraw(None, &mut off)?;
+            dc.SetDpi(96. * self.s, 96. * self.s);
+            dc.SetTransform(&Matrix3x2::translation(off.x as f32 / self.s, off.y as f32 / self.s));
+            dc.Clear(None);
+            self.glass(&self.ctx(g, dc, Pen::All), w);
+            it.EndDraw()?;
+        }
+        let side = if n < pw { side as f32 } else { 0. };
+        self.nine.SetLeftInset(side)?; self.nine.SetRightInset(side)
     }
     /// Doar pentru probe: deseneaza intr-un fisier brut BGRA.
     #[cfg(feature = "probe")]
-    pub fn dump(&self, g: &Gfx, path: &str, f: impl FnOnce(&Ctx)) -> Vec<(R, Act)> {
+    pub fn dump(&self, g: &Gfx, path: &str, f: impl Fn(&Ctx)) -> Vec<(R, Act)> {
         unsafe {
             let dc = g.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
             let (w, h) = (self.w as u32 * 2, self.h as u32 * 2);
@@ -489,7 +693,8 @@ impl Glass {
             let t = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &pr).unwrap();
             dc.SetTarget(&t); dc.SetDpi(192., 192.); dc.BeginDraw(); dc.Clear(None);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let hits = self.paint(g, dc.clone(), f);
+            self.glass(&self.ctx(g, dc.clone(), Pen::All), self.w);
+            let hits = self.paint(g, dc.clone(), Pen::All, f).1;
             dc.EndDraw(None, None).unwrap();
             pr.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let c = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &pr).unwrap();
@@ -571,7 +776,7 @@ impl Tile {
                 dc.SetTransform(&Matrix3x2::translation(off.x as f32 / self.s + dx, off.y as f32 / self.s + dy));
                 dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 dc.Clear(None);
-                f(&Ctx { g, dc, hover: None, hits: Default::default(), tint: Default::default() });
+                f(&Ctx { g, dc, hover: None, hits: Default::default(), tint: Default::default(), pen: Pen::All, clip: Cell::new(R::default()), salt: Cell::new(0) });
                 it.EndDraw()
             }
         };
@@ -818,4 +1023,24 @@ impl Pics {
 }
 impl Drop for Pics {
     fn drop(&mut self) { unsafe { let _ = self.root.RemoveAllVisuals(); let _ = self.dev.Commit(); for i in &self.ids { let _ = DwmUnregisterThumbnail(*i); } } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn map(v: &[(R, u64)]) -> Map { let mut m = Map::new(640., 480.); for (a, k) in v { m.add(*a, *k) } m }
+    #[test] fn redraws_only_what_changed() {
+        let (a, b, c) = (r(40., 20., 50., 10.), r(500., 400., 60., 20.), r(0., 0., 640., 480.));
+        let old = map(&[(c, 1), (a, 2), (b, 3)]);
+        // la fel: nimic de desenat
+        assert_eq!(map(&[(c, 1), (a, 2), (b, 3)]).news(&old).unwrap().len(), 0);
+        // doar coltul de jos s-a schimbat, iar bucata il cuprinde intreg
+        let v = map(&[(c, 1), (a, 2), (b, 4)]).news(&old).unwrap();
+        assert!(v.len() == 1 && v[0].x <= b.x && v[0].y <= b.y && v[0].x + v[0].w >= b.x + b.w && v[0].y + v[0].h >= b.y + b.h && v[0].w < 200.);
+        // doua locuri departate raman doua bucati
+        assert_eq!(map(&[(c, 1), (a, 5), (b, 4)]).news(&old).unwrap().len(), 2);
+        // alta ordine inseamna alt desen; totul schimbat sau alta marime inseamna tot
+        assert!(!map(&[(c, 1), (b, 3), (a, 2), (a, 3)]).news(&old).unwrap().is_empty());
+        assert!(map(&[(c, 9)]).news(&old).is_none() && map(&[]).news(&Map::new(320., 480.)).is_none());
+    }
 }

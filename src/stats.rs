@@ -11,8 +11,10 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 
 /// Placa video, citita direct din nucleul Windows, ca in Task Manager. Nu incarcam driverul.
-struct Gpu { h: u32, luid: LUID, segs: u32, nodes: u32, run: Vec<i64>, at: u64, /// cat a lucrat fiecare parte
-    each: Vec<f32> }
+struct Gpu { h: u32, luid: LUID, segs: u32, nodes: u32, /// pe fiecare parte: cat a lucrat de la pornire, si cand am intrebat
+    run: Vec<(i64, u64)>, /// cat a lucrat fiecare parte
+    each: Vec<f32>, /// in cate secunde a adunat ce are nou, de cand s-au numarat programele; 0 daca n-are nimic nou
+    span: Vec<f32>, turn: u32 }
 /// Ce scrie pe placa si in driver.
 #[derive(Default, Debug)]
 pub struct Card { pub name: String, pub bios: String, pub driver: String, pub date: String, pub bus: u32, /// folderul driverului
@@ -49,13 +51,14 @@ impl Gpu {
             if D3DKMTEnumAdapters2(&mut e).is_err() { return None }
             a[..e.NumAdapters as usize].iter().filter_map(|a| {
                 let i = Self::ask(a.AdapterLuid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.QueryResult.AdapterInformation;
-                Some((Self::mem(a.AdapterLuid, i.NbSegments).1, Gpu { h: a.hAdapter, luid: a.AdapterLuid, segs: i.NbSegments, nodes: i.NodeCount, run: vec![], at: 0, each: vec![] }))
+                Some((Self::mem(a.AdapterLuid, i.NbSegments).1, Gpu { h: a.hAdapter, luid: a.AdapterLuid, segs: i.NbSegments, nodes: i.NodeCount, run: vec![(0, 0); i.NodeCount as usize], each: vec![0.; i.NodeCount as usize], span: vec![0.; i.NodeCount as usize], turn: 0 }))
             }).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|x| x.0 > 0.4).map(|x| x.1)
         }
     }
-    /// Cat a lucrat fiecare parte a placii pentru un program.
-    unsafe fn of(&self, p: HANDLE) -> Vec<i64> {
+    /// Cat a lucrat fiecare parte a placii pentru un program. `old`: ce stiam; partile care n-au lucrat deloc nu se mai intreaba.
+    unsafe fn of(&self, p: HANDLE, old: Option<&[i64]>) -> Vec<i64> {
         (0..self.nodes).map(|i| {
+            if let Some(v) = old.and_then(|o| o.get(i as usize)).filter(|_| self.span[i as usize] == 0.) { return *v }
             let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_PROCESS_NODE, AdapterLuid: self.luid, hProcess: p, ..Default::default() };
             *(&mut q.Anonymous as *mut _ as *mut u32) = i;
             let p: *mut D3DKMT_QUERYSTATISTICS = &mut q;
@@ -89,15 +92,26 @@ impl Gpu {
             CardNow { core: (n.Frequency / 1_000_000) as u32, mem: (p.MemoryFrequency / 1_000_000) as u32, fan: p.FanRPM, power: p.Power as f32 / 1000. }
         }
     }
-    /// (ocupare, temperatura, memorie)
-    fn read(&mut self) -> (f32, u32, (f32, f32)) {
+    /// (ocupare, temperatura, memorie). `whole`: cineva se uita la fiecare parte in parte.
+    fn read(&mut self, whole: bool) -> (f32, u32, (f32, f32)) {
         unsafe {
-            let now = crate::app::tick();
-            let run: Vec<i64> = (0..self.nodes).map(|i| Self::ask(self.luid, D3DKMT_QUERYSTATISTICS_NODE, i).map_or(0, |q| q.QueryResult.NodeInformation.GlobalInformation.RunningTime)).collect();
-            let dt = (now - self.at).max(1) as f32 * 10_000.;
-            self.each = run.iter().enumerate().map(|(i, a)| self.run.get(i).map_or(0., |b| ((a - b) as f32 / dt).clamp(0., 1.))).collect();
+            self.turn += 1;
+            for i in 0..self.nodes as usize {
+                // fiecare intrebare trece prin driver si tine o treime de milisecunda: partile care lucreaza le intrebam mereu,
+                // cele care dorm pe rand, iar cele care n-au lucrat niciodata si mai rar
+                let (was, at) = self.run[i];
+                let nap = if self.turn <= 2 || self.each[i] > 0. { 1 } else if was == 0 { 12 } else if whole { 1 } else { 3 };
+                if (self.turn + i as u32) % nap != 0 { continue }
+                let Some(q) = Self::ask(self.luid, D3DKMT_QUERYSTATISTICS_NODE, i as u32) else { continue };
+                let (a, now) = (q.QueryResult.NodeInformation.GlobalInformation.RunningTime, crate::app::tick());
+                if at != 0 {
+                    let dt = (now - at).max(1) as f32 / 1000.;
+                    if a > was { self.span[i] = self.span[i].max(dt) }
+                    self.each[i] = ((a - was) as f32 / dt / 1e7).clamp(0., 1.);
+                }
+                self.run[i] = (a, now);
+            }
             let busy = self.each.iter().copied().fold(0., f32::max);
-            self.run = run; self.at = now;
             let p = self.info(KMTQAITYPE_ADAPTERPERFDATA, D3DKMT_ADAPTER_PERFDATA::default()).unwrap_or_default();
             (busy, p.Temperature / 10, Self::mem(self.luid, self.segs))
         }
@@ -108,21 +122,27 @@ impl Gpu {
 pub struct Stats {
     pub cpu: f32, pub gpu: f32, pub temp: u32, pub vram: (f32, f32), pub ram: (f32, f32), pub disk: (f32, f32),
     pub hcpu: Vec<f32>, pub hgpu: Vec<f32>, pub top: Vec<(String, f32)>,
+    /// cineva se uita la fiecare parte a placii video
+    pub whole: bool,
     last: (u64, u64), nv: Option<Gpu>, tried: bool,
 }
 const G: f32 = 1073741824.;
 impl Stats {
     /// Cifrele de acum, fara legatura cu placa video; bune de trimis intre fire.
     pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disk: self.disk, hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
-    /// Nimic daca nu avem voie sa intrebam despre programul asta.
-    pub fn gpu_of(&self, pid: u32) -> Option<Vec<i64>> {
+    /// Nimic daca nu avem voie sa intrebam despre programul asta. `old`: raspunsul de data trecuta.
+    pub fn gpu_of(&self, pid: u32, old: Option<&[i64]>) -> Option<Vec<i64>> {
         unsafe {
             let (n, p) = (self.nv.as_ref()?, OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?);
-            let v = n.of(p);
+            let v = n.of(p, old);
             let _ = CloseHandle(p);
             Some(v)
         }
     }
+    /// In cate secunde a adunat fiecare parte a placii ce are nou.
+    pub fn spans(&self) -> &[f32] { self.nv.as_ref().map_or(&[], |n| &n.span) }
+    /// Programele au fost numarate: de aici incolo strangem iar ce e nou.
+    pub fn counted(&mut self) { if let Some(n) = &mut self.nv { n.span.fill(0.) } }
     pub fn has_gpu(&self) -> bool { self.nv.is_some() }
     pub fn engines(&self) -> &[f32] { self.nv.as_ref().map_or(&[], |n| &n.each) }
     /// Cat imprumuta placa video din memoria PC-ului, si cat are voie.
@@ -144,7 +164,7 @@ impl Stats {
             if GlobalMemoryStatusEx(&mut m).is_ok() { self.ram = ((m.ullTotalPhys - m.ullAvailPhys) as f32 / G, m.ullTotalPhys as f32 / G) }
             let (mut free, mut tot) = (0, 0);
             if GetDiskFreeSpaceExW(w!("C:\\"), Some(&mut free), Some(&mut tot), None).is_ok() { self.disk = ((tot - free) as f32 / G, tot as f32 / G) }
-            if let Some(n) = &mut self.nv { (self.gpu, self.temp, self.vram) = n.read() }
+            if let Some(n) = &mut self.nv { (self.gpu, self.temp, self.vram) = n.read(self.whole) }
         }
         for (h, v) in [(&mut self.hcpu, self.cpu), (&mut self.hgpu, self.gpu)] {
             if h.len() >= 45 { h.remove(0); }

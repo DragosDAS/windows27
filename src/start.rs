@@ -144,15 +144,15 @@ impl App {
             let (c, w) = (sys::cursor(), self.start.rect());
             let p = ((c.x - w.left) as f32 / self.start.s, (c.y - w.top) as f32 / self.start.s);
             if LIST.has(p) { self.start.hover = self.row_at(p.1).map(Act::Row) }
-            self.start_part(r(LIST.x, LIST.y, LIST.w + 6., LIST.h));
+            self.start_draw();
         }
-        if grid || !busy { self.start_part(r(GX - 8., LIST.y - 8., MW - GX + 6., CH * 4. + 10.)) }
+        if grid || !busy { self.start_draw() }
     }
-    fn start_part(&mut self, a: R) {
+    fn start_draw(&mut self) {
         // SAFETY: la fel ca in `draw`: desenul citeste restul starii, nu fereastra pe care o deseneaza.
         let gl = unsafe { &mut *(&mut self.start as *mut Glass) };
         let me = &*self;
-        gl.draw_in(&me.g, a, |c| me.v_start(c));
+        gl.draw(&me.g, |c| me.v_start(c));
     }
     fn row_at(&self, y: f32) -> Option<usize> {
         let mut t = LIST.y - self.menu.y;
@@ -175,7 +175,7 @@ impl App {
             let n = self.thumb().1;
             self.menu.to = ((p.1 - g - LIST.y) / (LIST.h - n) * self.most()).clamp(0., self.most());
             self.menu.y = self.menu.to;
-            return self.start_part(r(LIST.x, LIST.y, LIST.w + 6., LIST.h));
+            return self.start_draw();
         }
         let n = self.menu.mv.len();
         let Some(h) = &mut self.menu.hold else { return };

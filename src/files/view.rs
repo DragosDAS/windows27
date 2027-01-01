@@ -298,7 +298,7 @@ impl Files {
         let me = &*self;
         let (x, y) = (a.x.max(0.), a.y.max(0.));
         let b = r(x, y, (a.x + a.w).min(gl.w) - x, (a.y + a.h).min(gl.h) - y);
-        if b.w >= gl.w && b.h >= gl.h { gl.draw(&me.g, |c| me.v_chrome(c)) } else if b.w > 0. && b.h > 0. { gl.draw_in(&me.g, b, |c| me.v_chrome(c)) }
+        if b.w > 0. && b.h > 0. { gl.draw(&me.g, |c| me.v_chrome(c)) }
     }
     pub fn chrome_panel(&mut self) { if let Some(p) = self.lay().panel { self.chrome(Some(p)) } }
     fn v_chrome(&self, c: &Ctx) { self.v_side(c); self.v_top(c); self.v_head(c); if let Some(p) = self.lay().panel { self.v_panel(c, p) } }
