@@ -1,0 +1,1625 @@
+//! Starea aplicatiei si toate ecranele. Nimic nu se deseneaza fara un motiv.
+use crate::edit::{Field, To};
+use crate::gfx::*;
+use crate::{apps, media, net, sound, stats::Stats, sys, sys::Cover, tools, tray};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::*};
+use std::sync::{mpsc::Sender, Mutex};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[path = "start.rs"]
+mod start;
+#[path = "switch.rs"]
+mod switch;
+#[path = "lift.rs"]
+mod lift;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City,
+    Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets,
+    Pin(usize), Row(usize), Dir(u8), Power(u8), Roll, Win(usize), Shut(usize),
+}
+pub enum Ui {
+    Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
+    Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), Files(u32, Vec<PathBuf>), Dl(f32, String), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
+}
+static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
+static CTL: AtomicIsize = AtomicIsize::new(0);
+pub fn post(u: Ui) {
+    BOX.lock().unwrap().push(u);
+    unsafe { let _ = PostMessageW(Some(HWND(CTL.load(SeqCst) as _)), A_BOX, WPARAM(0), LPARAM(0)); }
+}
+pub fn ctl() -> HWND { HWND(CTL.load(SeqCst) as _) }
+pub fn tick() -> u64 { unsafe { GetTickCount64() } }
+
+const A_BOX: u32 = WM_APP + 1;
+const A_BAR: u32 = WM_APP + 2;
+const A_TRAY: u32 = WM_APP + 3;
+const A_FG: u32 = WM_APP + 4;
+const A_MOVE: u32 = WM_APP + 5;
+const A_MIN: u32 = WM_APP + 6;
+pub const A_KEY: u32 = WM_APP + 7;
+#[cfg(feature = "probe")]
+const A_TEST: u32 = WM_APP + 9;
+const DOCK_H: f32 = 52.;
+const GAP: f32 = 6.;
+const PW: f32 = 640.;
+const PH: f32 = 236.;
+const SW_: f32 = 620.;
+const SND: f32 = 320.;
+const ICO: f32 = 40.;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(isize)]
+enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky }
+const KS: [K; 17] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky];
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Work, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
+
+struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
+thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
+fn push(k: K, h: HWND, m: u32, w: usize, l: isize) {
+    let first = Q.with_borrow_mut(|q| { q.push_back(Ev { k, h, m, w, l }); q.len() == 1 });
+    if first { unsafe { let _ = PostMessageW(Some(HWND(CTL.load(SeqCst) as _)), WM_NULL, WPARAM(0), LPARAM(0)); } }
+}
+
+/// Unde e iconita fiecarei ferestre, pe ecran.
+static HOME: Mutex<Vec<(isize, RECT)>> = Mutex::new(vec![]);
+static SHELL: AtomicU32 = AtomicU32::new(0);
+static ASK: AtomicIsize = AtomicIsize::new(0);
+/// Windows intreaba "unde se duce fereastra asta cand o minimizez?". Raspundem cu iconita ei din dock.
+unsafe fn homing(l: LPARAM) -> bool {
+    let i = &mut *(l.0 as *mut SHELLHOOKINFO);
+    let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    // pe celalalt monitor raspunde bara Windows de acolo, daca exista
+    if MonitorFromWindow(i.hwnd, MONITOR_DEFAULTTONEAREST) != main && FindWindowW(w!("Shell_SecondaryTrayWnd"), None).is_ok_and(|t| IsWindowVisible(t).as_bool()) { return false }
+    let Some(rc) = HOME.lock().unwrap().iter().find(|x| x.0 == i.hwnd.0 as isize).map(|x| x.1) else { return false };
+    // in ciuda documentatiei, dreptunghiul e pe numere de 16 biti: stanga, sus, dreapta, jos
+    *(&mut i.rc as *mut RECT as *mut [i16; 4]) = [rc.left as i16, rc.top as i16, rc.right as i16, rc.bottom as i16];
+    #[cfg(feature = "probe")]
+    crate::log(&format!("minimizare {:?} -> {},{}", i.hwnd.0, rc.left, rc.top));
+    true
+}
+/// Orice minimizare sau redeschidere asteapta raspunsul de mai sus. Are firul lui, ca o fereastra sa nu stea
+/// niciodata dupa desenele noastre; restul vestilor despre ferestre merg la firul principal.
+fn shell() {
+    let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(|| unsafe {
+        let Ok(me) = GetModuleHandleW(None) else { return };
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(answer), hInstance: me.into(), lpszClassName: w!("AburShell"), ..Default::default() });
+        last_word();
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() { if m.message == WM_APP { last_word() } DispatchMessageW(&m); }
+    });
+}
+/// Windows intreaba pe rand toate ferestrele inscrise si tine ultimul raspuns. Ocupam locurile libere
+/// pana ajungem la coada, dupa Explorer, si pastram doar ultima fereastra.
+unsafe fn last_word() {
+    let out = |h: HWND| { let _ = DeregisterShellHookWindow(h); let _ = DestroyWindow(h); };
+    let old = ASK.swap(0, SeqCst);
+    let mut v: Vec<HWND> = (0..24).filter_map(|_| CreateWindowExW(WS_EX_TOOLWINDOW, w!("AburShell"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok()).collect();
+    for h in &v { let _ = RegisterShellHookWindow(*h); }
+    if let Some(h) = v.pop() { ASK.store(h.0 as isize, SeqCst) }
+    for h in v { out(h) }
+    if old != 0 { out(HWND(old as _)) }
+}
+unsafe extern "system" fn answer(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m >= 0xC000 && m == SHELL.load(Relaxed) {
+        if w.0 == HSHELL_GETMINRECT as usize { return LRESULT((l.0 != 0 && homing(l)) as isize) }
+        if h.0 as isize == ASK.load(Relaxed) { let _ = PostMessageW(Some(HWND(CTL.load(SeqCst) as _)), m, w, l); }
+    }
+    DefWindowProcW(h, m, w, l)
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let id = GetWindowLongPtrW(h, GWLP_USERDATA);
+    let Some(&k) = KS.iter().find(|k| **k as isize == id) else { return DefWindowProcW(h, m, w, l) };
+    match m {
+        WM_ERASEBKGND => return LRESULT(1),
+        // BeginPaint, nu ValidateRect: altfel Windows cere desenul la nesfarsit pentru marginile invizibile
+        WM_PAINT => { let mut p = PAINTSTRUCT::default(); BeginPaint(h, &mut p); let _ = EndPaint(h, &p); return LRESULT(0) }
+        WM_MOUSEACTIVATE if !matches!(k, K::Search | K::Start) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR if matches!(k, K::Search | K::Start) && over_field(h) => { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()); return LRESULT(1) }
+        WM_SETCURSOR => { SetCursor(LoadCursorW(None, IDC_ARROW).ok()); return LRESULT(1) }
+        WM_CLOSE if k != K::Ctl => { if matches!(k, K::Search | K::Start) { push(k, h, m, 0, 0) } return LRESULT(0) }
+        WM_SETTINGCHANGE => { if k == K::Ctl { push(k, h, m, w.0, 0) } return LRESULT(0) }
+        WM_ENDSESSION => if w.0 != 0 { sys::restore() },
+        WM_MOUSEMOVE => {
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+            let _ = TrackMouseEvent(&mut t);
+            push(k, h, m, w.0, l.0);
+        }
+        WM_TIMER => { let _ = KillTimer(Some(h), w.0); push(k, h, m, w.0, l.0); return LRESULT(0) }
+        // starea tastelor de langa se citeste acum, nu cand ajungem la mesaj
+        WM_CHAR | WM_KEYDOWN => {
+            let d = |v: VIRTUAL_KEY| (GetKeyState(v.0 as i32) < 0) as isize;
+            push(k, h, m, w.0, (d(VK_CONTROL) & !d(VK_MENU)) | d(VK_SHIFT) << 1);
+        }
+        WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_HOTKEY | WM_ACTIVATE
+        | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_TIMECHANGE | WM_POWERBROADCAST | WM_CLOSE | A_BOX | A_BAR | A_TRAY | A_FG | A_MOVE | A_MIN | A_KEY => {
+            push(k, h, m, w.0, l.0);
+            if m == WM_CLOSE { return LRESULT(0) }
+        }
+        #[cfg(feature = "probe")]
+        A_TEST => push(k, h, m, w.0, l.0),
+        _ if m >= 0xC000 => push(k, h, m, w.0, l.0),
+        _ => {}
+    }
+    DefWindowProcW(h, m, w, l)
+}
+/// E mouse-ul peste randul in care se scrie?
+unsafe fn over_field(h: HWND) -> bool {
+    let (mut w, p, s) = (RECT::default(), sys::cursor(), windows::Win32::UI::HiDpi::GetDpiForWindow(h) as f32 / 96.);
+    let _ = GetWindowRect(h, &mut w);
+    p.x >= w.left + (FX * s) as i32 - 8 && p.y < w.top + (60. * s) as i32
+}
+unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if obj != 0 { return }
+    match ev {
+        EVENT_OBJECT_SHOW => if Some(h) == sys::taskbar() { push(K::Ctl, h, A_TRAY, 0, 0) },
+        EVENT_SYSTEM_FOREGROUND => push(K::Ctl, h, A_FG, 0, 0),
+        EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => push(K::Ctl, h, A_MIN, (ev == EVENT_SYSTEM_MINIMIZESTART) as usize, 0),
+        EVENT_SYSTEM_MOVESIZEEND => push(K::Ctl, h, A_MOVE, 0, 0),
+        // fereastra activa s-a mutat: ne trezim doar cand trece in sau din maximizat
+        _ => {
+            let now = (h == GetForegroundWindow()) as isize * (1 + IsZoomed(h).as_bool() as isize);
+            if now != 0 && ZOOM.swap(now, SeqCst) != now { push(K::Ctl, h, A_MOVE, 0, 0) }
+        }
+    }
+}
+static ZOOM: AtomicIsize = AtomicIsize::new(0);
+fn window(k: K, ex: WINDOW_EX_STYLE) -> Result<HWND> {
+    unsafe {
+        let h = CreateWindowExW(ex | WS_EX_TOOLWINDOW, w!("Abur"), w!("Abur"), WS_POPUP, 0, 0, 1, 1, None, None, Some(GetModuleHandleW(None)?.into()), None)?;
+        SetWindowLongPtrW(h, GWLP_USERDATA, k as isize);
+        Ok(h)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Spot { x: i32, y: i32, on: bool }
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Pin { name: String, id: String }
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct Cfg { pins: Option<Vec<Pin>>, start: Option<Vec<Pin>>, order: Vec<String>, city: String, lat: f64, lon: f64, spots: HashMap<String, Spot>, turbo: Option<String>, premiere: bool, fmt: u8 }
+impl Cfg {
+    fn file() -> PathBuf { sys::here().join("abur.json") }
+    fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    fn save(&self) { if let Ok(s) = serde_json::to_vec_pretty(self) { let _ = std::fs::write(Self::file(), s); } }
+}
+#[derive(Clone, PartialEq)]
+struct Item { name: String, key: String, wins: Vec<HWND>, pinned: bool }
+/// Iconita pe care o tragi: `grab` e distanta de la marginea ei la mouse.
+struct Drag { i: usize, x0: f32, grab: f32, x: f32, on: bool }
+/// Miscarea unei iconite: loc, aparitie, apasare, saltul la pornire, liniuta de jos, lumina de sub mouse.
+#[derive(Clone, Default)]
+struct Mv { x: f32, s: f32, p: f32, pv: f32, hop: f32, hv: f32, bar: f32, lit: f32 }
+/// Se apropie lin de tinta; spune daca mai are drum.
+fn ease(v: &mut f32, to: f32, k: f32, eps: f32) -> bool { if (*v - to).abs() < eps { *v = to; false } else { *v += (to - *v) * k; true } }
+/// Arc amortizat, cu pasi mici ca sa fie la fel la orice frecventa a ecranului.
+fn spring(v: &mut f32, vel: &mut f32, to: f32, k: f32, c: f32, dt: f32, eps: f32) -> bool {
+    if (*v - to).abs() < eps && vel.abs() < eps * 20. { *v = to; *vel = 0.; return false }
+    for _ in 0..4 { let d = dt / 4.; *vel += (-k * (*v - to) - c * *vel) * d; *v += *vel * d }
+    true
+}
+const ITEMS_X: f32 = 101.;
+const CELL: f32 = 44.;
+enum Res { App(usize), File(PathBuf), Web }
+/// Sub ce nume tinem o iconita ceruta la alta marime decat cea din dock.
+fn sized(key: &str, dip: u8) -> String { if dip == 32 { key.into() } else { format!("{dip}\u{1}{key}") } }
+
+struct App {
+    g: Gfx, cfg: Cfg, ctl: HWND, trig: HWND, foot: HWND, dock_on: bool, peek: bool, loc: HWINEVENTHOOK,
+    dock: Glass, tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, pics: HWND, air: HWND, lift: Option<lift::Lift>,
+    menu: start::Menu, sw: switch::Switch, host: K, listed: u64,
+    fly: Option<K>, away: u8, ico: Vec<tray::Shown>, last: (usize, u64), end: Option<sound::End>, mic: Option<sound::End>, devs: Vec<sound::Dev>, radio: sound::Radios, lvl: (f32, bool, bool),
+    apps: Vec<apps::App>, items: Vec<Item>, mv: Vec<Mv>, gone: Vec<(Item, Mv)>, tw: f32, win: i32, moving: bool, dirty: bool, then: std::time::Instant, press: Option<usize>, drag: Option<Drag>, icons: HashMap<String, Option<Pix>>, asked: HashSet<String>,
+    now: Option<media::Now>, art: Option<Pix>, lyr: net::Lyrics, lyr_for: String, tx: Sender<media::Cmd>,
+    st: Stats, sky: Option<net::Weather>, mins: u32, cov: Cover,
+    tab: u8, open: bool, active: HWND, down: Option<(K, Act)>,
+    q: Field, off: f32, lit: bool, idle: u8, pull: bool, clicks: (u64, f32, u8), sel: usize, res: Vec<Res>, files: Vec<PathBuf>, city: bool, city_msg: &'static str,
+    url: String, dl: Option<(f32, String)>, busy: bool, temp: Option<u64>, sure: bool, temp_msg: String,
+    m_shell: u32, m_tb: u32, quit: bool, hot: &'static str,
+}
+
+pub fn run() -> Result<()> {
+    unsafe {
+        sys::dark_menus();
+        let g = Gfx::new()?;
+        crate::mem("gfx");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None)?.into(), lpszClassName: w!("Abur"), ..Default::default() };
+        RegisterClassW(&wc);
+        let ctl = window(K::Ctl, WINDOW_EX_STYLE(0))?;
+        CTL.store(ctl.0 as isize, SeqCst);
+        let (_, s) = sys::primary();
+        let na = WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        let trig = window(K::Trig, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?;
+        SetLayeredWindowAttributes(trig, COLORREF(0), 1, LWA_ALPHA)?;
+        let foot = window(K::Foot, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?;
+        SetLayeredWindowAttributes(foot, COLORREF(0), 1, LWA_ALPHA)?;
+        let mk = |k, ex, w, h, rad| window(k, ex).and_then(|x| Glass::new(&g, x, w, h, s, rad));
+        let mut dock = mk(K::Dock, na | WS_EX_TOPMOST, 400., DOCK_H, 17.)?;
+        let tip = mk(K::Tip, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED, 80., 28., 9.)?;
+        let mut panel = mk(K::Panel, na | WS_EX_TOPMOST, PW, PH, 24.)?;
+        panel.pad = 10.;
+        dock.foot = GAP;
+        dock.veil = 0.34;
+        let search = mk(K::Search, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, SW_, 60., 20.)?;
+        let mut clock = mk(K::Clock, na, 290., 124., 24.)?;
+        let mut stats = mk(K::Stats, na, 290., 172., 24.)?;
+        let mut music = mk(K::Music, na, 290., 148., 24.)?;
+        for g in [&mut clock, &mut stats, &mut music] { g.veil = 0.42 }
+        let icons_w = mk(K::Icons, na | WS_EX_TOPMOST, 220., 60., 18.)?;
+        let sound_w = mk(K::Sound, na | WS_EX_TOPMOST, SND, 200., 20.)?;
+        let vol_w = mk(K::Vol, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED, 236., 46., 16.)?;
+        let start = mk(K::Start, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, 8., 8., 22.)?;
+        let mut switch_w = mk(K::Switch, na | WS_EX_TOPMOST, 8., 8., 24.)?;
+        switch_w.veil = 0.62;
+        crate::mem("ferestre");
+        let mut a = App {
+            g, cfg: Cfg::load(), ctl, trig, foot, dock_on: false, peek: false, loc: HWINEVENTHOOK::default(), dock, tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
+            menu: Default::default(), sw: Default::default(), host: K::Search, listed: 0,
+            fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
+            apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 0., win: 0, moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
+            now: None, art: None, lyr: vec![], lyr_for: String::new(), tx: media::start(),
+            st: Stats::default(), sky: None, mins: 0, cov: Cover::None,
+            tab: 0, open: false, active: HWND::default(), down: None,
+            q: Field::default(), off: 0., lit: true, idle: 0, pull: false, clicks: (0, 0., 0), sel: 0, res: vec![], files: vec![], city: false, city_msg: "",
+            url: String::new(), dl: None, busy: false, temp: None, sure: false, temp_msg: String::new(),
+            m_shell: RegisterWindowMessageW(w!("SHELLHOOK")), m_tb: RegisterWindowMessageW(w!("TaskbarCreated")), quit: false, hot: "",
+        };
+        if let Some(t) = a.cfg.turbo.take() { if let Ok(g) = GUID::try_from(t.as_str()) { sys::power_set(&g) } a.cfg.save() }
+        SHELL.store(a.m_shell, SeqCst);
+        a.begin();
+        let mut m = MSG::default();
+        while !a.quit {
+            // cat se misca ceva desenam in ritmul ecranului; in rest dormim pana vine un mesaj
+            if a.moving || a.menu.live {
+                if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { a.frame(); let _ = DwmFlush(); continue }
+            } else if !GetMessageW(&mut m, None, 0, 0).as_bool() { break }
+            if m.message == WM_QUIT { break }
+            let _ = TranslateMessage(&m);
+            #[cfg(feature = "probe")]
+            {
+                thread_local! { static C: RefCell<HashMap<(isize, u32, usize), u32>> = RefCell::new(HashMap::new()) }
+                C.with_borrow_mut(|c| { *c.entry((GetWindowLongPtrW(m.hwnd, GWLP_USERDATA), m.message, m.wParam.0)).or_default() += 1; if c.values().sum::<u32>() % 3000 == 0 { let mut v: Vec<_> = c.iter().map(|x| (*x.1, *x.0)).collect(); v.sort(); v.reverse(); crate::log(&format!("MSG {:?}", &v[..v.len().min(6)])); } });
+            }
+            DispatchMessageW(&m);
+            while let Some(e) = Q.with_borrow_mut(|q| q.pop_front()) { a.on(e) }
+        }
+        a.end();
+        Ok(())
+    }
+}
+
+fn timer(h: HWND, t: T, ms: u32) { unsafe { SetTimer(Some(h), t as usize, ms.max(10), None); } }
+fn stop(h: HWND, t: T) { unsafe { let _ = KillTimer(Some(h), t as usize); } }
+fn hm() -> String { let t = unsafe { GetLocalTime() }; format!("{:02}:{:02}", t.wHour, t.wMinute) }
+const DAYS: [&str; 7] = ["duminică", "luni", "marți", "miercuri", "joi", "vineri", "sâmbătă"];
+const MON: [&str; 12] = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"];
+/// unde incepe textul in cautare
+const FX: f32 = 60.;
+const VX: f32 = 62.;
+const VW: f32 = 188.;
+fn vol_at(x: f32) -> f32 { ((x - VX) / VW).clamp(0., 1.) }
+/// Se vede desktopul, deci si widgeturile?
+fn desk(c: Cover) -> bool { matches!(c, Cover::None | Cover::Touch) }
+fn mmss(ms: i64) -> String { format!("{}:{:02}", ms / 60000, ms / 1000 % 60) }
+
+impl App {
+    unsafe fn begin(&mut self) {
+        let _ = sys::me(&["--guard".into(), std::process::id().to_string()]).spawn();
+        shell();
+        let mut pid = 0;
+        let tid = sys::taskbar().map_or(0, |h| GetWindowThreadProcessId(h, Some(&mut pid)));
+        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(hook), pid, tid, WINEVENT_OUTOFCONTEXT);
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        self.hot = [(MOD_ALT, "Alt + Space"), (MOD_ALT | MOD_SHIFT, "Alt + Shift + Space"), (MOD_ALT | MOD_CONTROL, "Ctrl + Alt + Space")].into_iter()
+            .find(|k| RegisterHotKey(Some(self.ctl), 1, k.0 | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok()).map_or("", |k| k.1);
+        // tastele de volum vin la noi, deci indicatorul Windows nu mai apare peste dock
+        for (i, k) in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].into_iter().enumerate() { let _ = RegisterHotKey(Some(self.ctl), 2 + i as i32, HOT_KEY_MODIFIERS(0), k.0 as u32); }
+        crate::mem(self.hot);
+        std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), apps::pinned())));
+        SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        sys::appbar(self.ctl, A_BAR, true);
+        self.blur();
+        self.follow(GetForegroundWindow());
+        self.layout();
+        crate::mem("desen widgeturi");
+        self.minute();
+        self.refresh();
+        crate::mem("dock");
+        self.recheck();
+        self.stat_tick(); self.media_tick();
+        crate::mem("gata");
+        tray::start();
+        crate::keys::start();
+        timer(self.ctl, T::Trim, 5_000);
+    }
+    fn end(&mut self) {
+        tray::close();
+        self.turbo(false);
+        for i in 1..5 { unsafe { let _ = UnregisterHotKey(Some(self.ctl), i); } }
+        sys::appbar(self.ctl, A_BAR, false);
+        sys::restore();
+    }
+    /// Pozitiile tuturor ferestrelor, pe monitorul principal.
+    fn layout(&mut self) {
+        let (m, s) = sys::primary();
+        sys::taskbar_show(false);
+        sys::work_area(true);
+        unsafe {
+            let w = (m.right - m.left) / 4;
+            let _ = SetWindowPos(self.trig, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.top, w, 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let w = (m.right - m.left) * 6 / 10;
+            let _ = SetWindowPos(self.foot, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.bottom - 2, w, 2, SWP_NOACTIVATE);
+        }
+        let x = m.right - ((290. + 24.) * s) as i32;
+        let mut y = m.top + (24. * s) as i32;
+        for (k, h) in [(K::Clock, 124.), (K::Stats, 172.), (K::Music, 148.)] {
+            let sp = self.cfg.spots.entry(format!("{k:?}")).or_insert(Spot { x, y, on: true }).clone();
+            y += ((h + 12.) * s) as i32;
+            let g = self.glass(k).unwrap();
+            g.place(sp.x, sp.y, HWND_BOTTOM);
+            g.show(sp.on);
+        }
+        self.draw(K::Clock); self.draw(K::Stats); self.draw(K::Music);
+    }
+    fn glass(&mut self, k: K) -> Option<&mut Glass> {
+        Some(match k { K::Dock => &mut self.dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, _ => return None })
+    }
+    fn on_widget(&self, k: K) -> bool { self.cfg.spots.get(&format!("{k:?}")).is_some_and(|s| s.on) }
+
+    // ---------- evenimente ----------
+    fn on(&mut self, e: Ev) {
+        match (e.k, e.m) {
+            // panoul Start se stinge; ce mai ajunge la el nu conteaza
+            (K::Start, _) if !self.menu.on => {}
+            (K::Pics | K::Sky, _) => {}
+            (K::Ctl, A_KEY) => if let Some(k) = crate::keys::ALL.into_iter().find(|k| *k as usize == e.w) { self.key(k) },
+            (K::Ctl, A_BOX) => { let v = std::mem::take(&mut *BOX.lock().unwrap()); for u in v { self.ui(u) } }
+            (K::Ctl, A_TRAY) => sys::taskbar_show(false),
+            (K::Ctl, A_BAR) => if e.w == ABN_FULLSCREENAPP as usize { self.recheck() },
+            (K::Ctl, A_FG) => self.foreground(e.h),
+            (K::Ctl, WM_HOTKEY) if e.w > 1 => self.nudge([0.02, -0.02, 0.][e.w - 2]),
+            (K::Ctl, WM_HOTKEY) => if self.search.shown.get() { self.search_close() } else { self.search_open(false) },
+            (K::Ctl, WM_DISPLAYCHANGE) => { self.layout(); self.items.clear(); self.refresh() }
+            (K::Ctl, WM_TIMECHANGE | WM_POWERBROADCAST) => self.minute(),
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 20 => self.dump_all(),
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 30 => self.raise(HWND(e.l as _)),
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) => match e.w { n @ 0..=2 => { self.panel_close(); self.panel_open(); self.act(Act::Tab(n as u8), 0.); stop(self.ctl, T::Leave) } 3 => { self.panel_close(); self.search_open(false); self.q.paste("disc"); tools::find("disc".into()); self.results() } _ => { self.panel_close(); self.search_close() } },
+            (K::Ctl, WM_CLOSE) => self.quit = true,
+            (K::Ctl, WM_TIMER) => self.timer(e.w),
+            (K::Ctl, m) if m == self.m_shell => match e.w as u32 & 0x7fff {
+                1 | 2 => timer(self.ctl, T::Check, 40),
+                4 | 5 => timer(self.ctl, T::Check, 320),
+                _ => {}
+            },
+            (K::Ctl, m) if m == self.m_tb => { self.layout(); let h = ASK.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
+            (K::Trig, WM_MOUSEMOVE) => if !self.open { timer(self.ctl, T::Dwell, 160) },
+            (K::Trig, WM_MOUSELEAVE) => stop(self.ctl, T::Dwell),
+            (K::Trig, WM_LBUTTONDOWN) => unsafe {
+                // clicul era pentru fereastra de dedesubt, i-l dam ei
+                stop(self.ctl, T::Dwell);
+                let _ = ShowWindow(self.trig, SW_HIDE);
+                sys::mouse_down_again();
+                timer(self.ctl, T::Trig, 900);
+            },
+            (K::Ctl, A_MIN) => { if e.w == 1 { self.put_away(e.h) } if e.w == 1 && e.h == self.active { self.active = HWND::default(); self.go() } timer(self.ctl, T::Check, 60) }
+            (K::Ctl, A_MOVE) => timer(self.ctl, T::Check, 60),
+            (K::Ctl, WM_SETTINGCHANGE) => { if e.w == SPI_SETWORKAREA.0 as usize { timer(self.ctl, T::Work, 250) } else if e.w == 0 { self.blur() } }
+            (K::Foot, WM_MOUSEMOVE) => if !self.peek { timer(self.ctl, T::Foot, if self.cov == Cover::Fullscreen { 320 } else { 90 }) },
+            (K::Foot, WM_MOUSELEAVE) => stop(self.ctl, T::Foot),
+            (K::Foot, WM_LBUTTONDOWN) => self.peek_open(),
+            (K::Trig | K::Foot, _) => {}
+            (K::Dock, WM_MOUSEMOVE) if self.drag.is_some() => self.drag_move(self.dock.pt(e.l).0, e.w & 1 != 0),
+            // tragem de volum
+            (K::Sound, WM_MOUSEMOVE) if self.down == Some((K::Sound, Act::Vol)) && e.w & 1 != 0 => self.volume(vol_at(self.sound_w.pt(e.l).0)),
+            (K::Search | K::Start, WM_MOUSEMOVE) if self.pull => if e.w & 1 != 0 { let i = self.under(e.l); self.q.set(i, true); self.edited(false) } else { self.let_go() },
+            (K::Search | K::Start, WM_LBUTTONUP) if self.pull => self.let_go(),
+            (K::Search | K::Start, WM_LBUTTONDOWN) if self.field().pt(e.l).1 < 60. => {
+                let (i, x, now) = (self.under(e.l), self.field().pt(e.l).0, tick());
+                let again = now - self.clicks.0 <= unsafe { GetDoubleClickTime() } as u64 && (x - self.clicks.1).abs() < 5.;
+                self.clicks = (now, x, if again { self.clicks.2 % 3 + 1 } else { 1 });
+                match self.clicks.2 {
+                    2 => self.q.word(i),
+                    3 => self.q.all(),
+                    _ => { self.q.set(i, e.w & 4 != 0); self.pull = true; unsafe { SetCapture(e.h); } }
+                }
+                self.edited(false);
+            }
+            (K::Search | K::Start, WM_RBUTTONUP) if self.field().pt(e.l).1 < 60. => self.field_menu(),
+            (K::Search, WM_CLOSE) => self.search_close(),
+            (K::Start, WM_CLOSE) => self.start_close(true),
+            (K::Start, WM_RBUTTONUP) => self.start_menu(),
+            (K::Start, WM_MOUSEWHEEL) => self.start_wheel((e.w >> 16) as i16),
+            (K::Start, WM_MOUSEMOVE) if self.start_dragging() && e.w & 1 != 0 => { let p = self.start.pt(e.l); self.start_drag(p) }
+            (K::Switch, WM_MOUSEMOVE) => self.switch_hover(e.l),
+            (K::Switch, WM_MBUTTONUP) => if let Some(Act::Win(i) | Act::Shut(i)) = self.switch_w.hover { self.switch_shut(i) },
+            (k, WM_MOUSEMOVE) => {
+                let g = self.glass(k).unwrap();
+                let p = g.pt(e.l);
+                let h = g.at(p).map(|x| x.1);
+                if g.hover != h { g.hover = h; if k == K::Dock { self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
+            }
+            (k, WM_MOUSELEAVE) => {
+                if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.go() } else { self.draw(k) } } }
+                if k == K::Icons { self.tip.show(false) }
+                if k == K::Dock { self.tip.show(false); if self.peek { timer(self.ctl, T::Peek, 380) } }
+                if k == K::Panel { timer(self.ctl, T::Leave, 260) }
+            }
+            (k, WM_LBUTTONDOWN) => {
+                let g = self.glass(k).unwrap();
+                let p = g.pt(e.l);
+                self.down = g.at(p).map(|x| (k, x.1));
+                if k == K::Start {
+                    let used = self.start_down(p, self.down.map(|d| d.1));
+                    if self.start_dragging() { unsafe { SetCapture(e.h); } }
+                    if used { self.down = None; return }
+                }
+                if let Some((K::Dock, Act::Item(i))) = self.down {
+                    self.drag = Some(Drag { i, x0: p.0, grab: p.0 - ITEMS_X - i as f32 * CELL, x: p.0, on: false });
+                    self.press = Some(i);
+                    self.go();
+                    unsafe { SetCapture(e.h); }
+                }
+                if self.down == Some((K::Sound, Act::Vol)) { unsafe { SetCapture(e.h); } self.volume(vol_at(p.0)) }
+                if self.down.is_none() && matches!(k, K::Clock | K::Stats | K::Music) {
+                    unsafe { let _ = ReleaseCapture(); SendMessageW(e.h, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0))); }
+                }
+            }
+            (K::Dock, WM_LBUTTONUP) if self.drag.as_ref().is_some_and(|d| d.on) => self.drag_end(),
+            (K::Sound, WM_LBUTTONUP) if self.down == Some((K::Sound, Act::Vol)) => { self.down = None; unsafe { let _ = ReleaseCapture(); } }
+            (k, WM_LBUTTONUP) => {
+                if k == K::Start && self.start_dragging() {
+                    unsafe { let _ = ReleaseCapture(); }
+                    if self.start_drop() { self.down = None; return self.draw(K::Start) }
+                }
+                if self.drag.take().is_some() { self.press = None; self.go(); unsafe { let _ = ReleaseCapture(); } }
+                let g = self.glass(k).unwrap();
+                let p = g.pt(e.l);
+                let hit = g.at(p);
+                let d = self.down.take();
+                if let Some((a, act)) = hit { if d == Some((k, act)) { self.act(act, ((p.0 - a.x) / a.w).clamp(0., 1.)) } }
+            }
+            (k, WM_EXITSIZEMOVE) => unsafe {
+                let mut w = RECT::default();
+                let _ = GetWindowRect(e.h, &mut w);
+                if let Some(sp) = self.cfg.spots.get_mut(&format!("{k:?}")) { sp.x = w.left; sp.y = w.top; self.cfg.save() }
+                let _ = SetWindowPos(e.h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            },
+            (K::Dock, WM_RBUTTONUP) => match self.dock.hover { Some(Act::Item(i)) => self.item_menu(i), _ => self.main_menu() },
+            (K::Dock, WM_MBUTTONUP) => if let Some(Act::Item(i)) = self.dock.hover { self.launch(i) },
+            (K::Icons, WM_RBUTTONUP) => if let Some(Act::Ico(i)) = self.icons_w.hover { self.tip.show(false); if let Some(x) = self.ico.get(i) { tray::click(x, tray::Click::Right) } },
+            // rotita schimba volumul direct, fara indicatorul Windows
+            (K::Dock | K::Panel | K::Music | K::Sound, WM_MOUSEWHEEL) => self.nudge(if ((e.w >> 16) as i16) > 0 { 0.02 } else { -0.02 }),
+            (K::Clock | K::Stats | K::Music, WM_RBUTTONUP) => self.widget_menu(e.k),
+            (K::Search, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.search_close() },
+            (K::Start, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.start_close(false) },
+            (K::Search | K::Start, WM_CHAR) => self.typed(e.w as u16, e.l & 2 != 0),
+            (K::Search | K::Start, WM_KEYDOWN) => {
+              if e.k == K::Start && self.start_key(VIRTUAL_KEY(e.w as u16)) { return }
+              let (ctrl, keep) = (e.l & 1 != 0, e.l & 2 != 0);
+              let word = |a, b| if ctrl { b } else { a };
+              let n = self.res.len();
+              match VIRTUAL_KEY(e.w as u16) {
+                VK_ESCAPE if e.k == K::Start && !self.q.s.is_empty() => { self.q.all(); let c = self.q.del(To::Left); self.edited(c) }
+                VK_ESCAPE => self.leave(true),
+                VK_TAB if keep && n > 0 => { self.sel = (self.sel + n - 1) % n; self.draw(e.k) }
+                VK_DOWN | VK_TAB => if n > 0 { self.sel = (self.sel + 1) % n; self.draw(e.k) },
+                VK_UP => if n > 0 { self.sel = (self.sel + n - 1) % n; self.draw(e.k) },
+                VK_LEFT => { self.q.go(word(To::Left, To::WordLeft), keep); self.edited(false) }
+                VK_RIGHT => { self.q.go(word(To::Right, To::WordRight), keep); self.edited(false) }
+                VK_HOME => { self.q.go(To::Home, keep); self.edited(false) }
+                VK_END => { self.q.go(To::End, keep); self.edited(false) }
+                VK_DELETE if keep => self.typed(24, false),
+                VK_DELETE => { let c = self.q.del(word(To::Right, To::WordRight)); self.edited(c) }
+                VK_INSERT if ctrl => self.typed(3, false),
+                VK_INSERT if keep => self.typed(22, false),
+                VK_RETURN => self.choose(self.sel),
+                _ => {}
+              }
+            }
+            _ => {}
+        }
+    }
+    fn timer(&mut self, t: usize) {
+        match t {
+            x if x == T::Minute as usize => self.minute(),
+            x if x == T::Stats as usize => self.stat_tick(),
+            x if x == T::Dwell as usize => unsafe {
+                let p = sys::cursor();
+                let mut w = RECT::default();
+                let _ = GetWindowRect(self.trig, &mut w);
+                if PtInRect(&w, p).as_bool() && !sys::button_down() && self.cov != Cover::Fullscreen { self.panel_open() }
+            },
+            x if x == T::Blink as usize => if self.field().shown.get() {
+                self.lit = !self.lit;
+                self.idle += 1;
+                // ca in Windows: dupa cateva secunde fara taste cursorul ramane aprins si nu mai consuma nimic
+                if self.idle >= 10 { self.lit = true } else { self.blink() }
+                self.draw(self.host);
+            },
+            x if x == T::Leave as usize => unsafe {
+                let mut w = RECT::default();
+                let _ = GetWindowRect(self.panel.hwnd, &mut w);
+                if PtInRect(&w, sys::cursor()).as_bool() || sys::button_down() { timer(self.ctl, T::Leave, 300) } else { self.panel_close() }
+            },
+            x if x == T::Hide as usize => if !self.open { self.panel.show(false); timer(self.ctl, T::Trim, 5_000) },
+            x if x == T::Media as usize => self.media_tick(),
+            x if x == T::Check as usize => {
+                // daca n-a ramas nimic in fata, Windows nu mai anunta nimic
+                let f = unsafe { GetForegroundWindow() };
+                if f != self.active { self.active = f; self.go() }
+                self.refresh(); self.recheck(); self.switch_again()
+            }
+            x if x == T::Switch as usize => self.switch_show(),
+            x if x == T::Hold as usize => self.switch_hold(),
+            x if x == T::Gone as usize => self.start_gone(),
+            x if x == T::Lift as usize => self.lift_end(),
+            x if x == T::Trig as usize => unsafe { if self.cov != Cover::Fullscreen { let _ = ShowWindow(self.trig, SW_SHOWNOACTIVATE); } },
+            x if x == T::Foot as usize => unsafe {
+                let mut w = RECT::default();
+                let _ = GetWindowRect(self.foot, &mut w);
+                if PtInRect(&w, sys::cursor()).as_bool() && !sys::button_down() && !(self.cov == Cover::Fullscreen && sys::playing()) { self.peek_open() }
+            },
+            x if x == T::Peek as usize => unsafe {
+                let mut w = self.dock.rect();
+                w.top -= 14;
+                if PtInRect(&w, sys::cursor()).as_bool() || sys::button_down() || self.fly.is_some() || self.menu.on { timer(self.ctl, T::Peek, 300) } else { self.peek = false; self.recheck() }
+            },
+            x if x == T::Osd as usize => { self.vol_w.show(false); if self.fly != Some(K::Sound) { self.end = None } }
+            x if x == T::Fly as usize => if let Some(k) = self.fly {
+                let m = (16. * self.dock.s) as i32;
+                let c = sys::cursor();
+                let near = [self.glass(k).unwrap().rect(), self.dock.rect()].into_iter().any(|mut w| unsafe { let _ = InflateRect(&mut w, m, m); PtInRect(&w, c).as_bool() });
+                self.away = if near || (self.down.is_some() && sys::button_down()) { 0 } else { self.away + 1 };
+                // iese singur cand pleci cu mouse-ul, sau imediat ce dai clic in alta parte
+                if self.away >= 4 || (self.away > 0 && sys::button_down()) { self.fly_close() } else { if k == K::Sound { self.level() } timer(self.ctl, T::Fly, 200) }
+            },
+            x if x == T::DockHide as usize => if !self.dock_on { self.dock.show(false) },
+            x if x == T::Work as usize => sys::work_area(true),
+            x if x == T::Arm as usize => { self.sure = false; self.draw(K::Panel) }
+            x if x == T::Trim as usize => { self.g.tidy(); crate::mem("curatat"); sys::trim() }
+            _ => {}
+        }
+    }
+    fn ui(&mut self, u: Ui) {
+        match u {
+            Ui::Media(n) => {
+                let id = |n: &Option<media::Now>| n.as_ref().map(|n| (n.title.clone(), n.artist.clone()));
+                if id(&n) != id(&self.now) {
+                    self.lyr.clear(); self.lyr_for.clear();
+                    if n.is_none() { self.art = None; self.music.tint = None; self.panel.tint = None }
+                }
+                self.now = n;
+                crate::mem("media");
+                self.media_tick();
+            }
+            Ui::Art(a) => {
+                self.music.tint = a.as_ref().map(media::mood);
+                self.panel.tint = self.music.tint;
+                self.art = a;
+                timer(self.ctl, T::Trim, 5_000);
+                self.draw(K::Music);
+                if self.open { self.draw(K::Panel) }
+            }
+            Ui::Lyrics(k, l) => if k == self.lyr_for { self.lyr = l; self.media_tick() },
+            Ui::Weather(w) => { self.sky = Some(w); self.draw(K::Clock) }
+            Ui::Place(p) => match p {
+                Some((c, la, lo)) => { self.cfg.city = c; self.cfg.lat = la; self.cfg.lon = lo; self.cfg.save(); self.search_close(); self.weather() }
+                None => { self.city_msg = "Nu găsesc orașul. Încearcă alt nume."; self.draw(K::Search) }
+            },
+            Ui::Apps(a, _) if a.is_empty() && !self.apps.is_empty() => {}
+            Ui::Apps(a, pins) => {
+                self.apps = a;
+                crate::mem("lista primita");
+                if self.cfg.pins.is_none() {
+                    self.cfg.pins = Some(pins.iter().filter_map(|n| self.apps.iter().find(|a| sys::same(&a.name, n) || (n == "File Explorer" && a.id == "Microsoft.Windows.Explorer")).map(|a| Pin { name: a.name.clone(), id: a.id.clone() })).collect());
+                    self.cfg.save();
+                }
+                self.refresh();
+                if self.menu.on { self.start_again() }
+                if self.field().shown.get() && !self.q.s.is_empty() { self.results() }
+            }
+            Ui::Icons(v) => { for (k, p) in v { self.icons.insert(k, p); } crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } }
+            Ui::Files(g, f) => if g == tools::GEN.load(SeqCst) && self.field().shown.get() { self.files = f; self.results() },
+            Ui::Tray => if self.fly == Some(K::Icons) { self.icons_fill() },
+            Ui::Sound(d) => { self.devs = d; if self.fly == Some(K::Sound) { self.sound_fit() } }
+            Ui::Radio(r) => { self.radio = r; if self.fly == Some(K::Sound) { self.sound_fit() } }
+            Ui::Dl(p, s) => { self.busy = p >= 0.; self.dl = Some((p, s)); if self.open && self.tab == 2 { self.draw(K::Panel) } }
+            Ui::Temp(b, done) => {
+                if done { self.temp_msg = format!("Am eliberat {}", size(b)); tools::clean(false) } else { self.temp = Some(b) }
+                if self.open && self.tab == 1 { self.draw(K::Panel) }
+            }
+        }
+    }
+    fn act(&mut self, a: Act, at: f32) {
+        use media::Cmd::*;
+        match a {
+            Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
+            Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Roll => self.start_act(a),
+            Act::Win(i) => self.switch_pick(i),
+            Act::Shut(i) => self.switch_shut(i),
+            Act::Find => self.search_open(false),
+            Act::City => self.search_open(true),
+            Act::Clock => { self.tab = 0; if self.open { self.panel_close() } else { self.panel_open(); timer(self.ctl, T::Leave, 2500) } }
+            Act::Item(i) => self.click(i),
+            Act::Quick => self.fly_open(K::Sound),
+            Act::Tray => self.fly_open(K::Icons),
+            Act::Ico(i) => {
+                let t = tick();
+                let twice = self.last.0 == i && t - self.last.1 < unsafe { GetDoubleClickTime() } as u64;
+                self.last = (i, if twice { 0 } else { t });
+                if let Some(x) = self.ico.get(i) { tray::click(x, if twice { tray::Click::Double } else { tray::Click::Left }) }
+            }
+            Act::Vol => self.volume(at),
+            Act::Mute => { if let Some(e) = &self.end { e.set_mute(!e.mute()) } self.level() }
+            Act::Mic => { if let Some(e) = &self.mic { e.set_mute(!e.mute()) } self.level() }
+            Act::Dev(i) => if let Some(d) = self.devs.get(i) {
+                if let Err(e) = sound::choose(&d.id) { crate::log(&format!("iesire audio: {e}")) }
+                self.end = sound::out();
+                self.devs = sound::devs();
+                self.level();
+                self.draw(K::Sound);
+            },
+            Act::Bt | Act::Wifi => {
+                let wifi = a == Act::Wifi;
+                let r = if wifi { &mut self.radio.wifi } else { &mut self.radio.bt };
+                if let Some(on) = r { *on = !*on; let v = *on; std::thread::spawn(move || { sound::radio_set(wifi, v); post(Ui::Radio(sound::radio())) }); }
+                self.draw(K::Sound);
+            }
+            Act::Mixer => { self.fly_close(); sys::open("ms-settings:apps-volume") }
+            Act::Sets => { self.fly_close(); sys::open("ms-settings:"); self.start_close(false) }
+            Act::Play => { let _ = self.tx.send(Toggle); }
+            Act::Prev => { let _ = self.tx.send(Prev); }
+            Act::Next => { let _ = self.tx.send(Next); }
+            Act::Seek => if let Some(n) = &mut self.now {
+                n.pos = (n.len as f32 * at) as i64; n.at = tick();
+                let _ = self.tx.send(Seek(n.pos));
+                self.media_tick();
+            },
+            Act::Tab(t) => {
+                self.tab = t;
+                if t == 1 { self.temp_msg.clear(); self.stat_tick(); tools::clean(false) }
+                if t == 0 { self.media_tick() }
+                self.draw(K::Panel);
+            }
+            Act::Turbo => { let on = self.cfg.turbo.is_none(); self.turbo(on); self.draw(K::Panel) }
+            Act::Clean => {
+                if self.sure { self.sure = false; self.temp = None; tools::clean(true) } else if self.temp.is_some_and(|t| t > 0) { self.sure = true; timer(self.ctl, T::Arm, 4000) }
+                self.draw(K::Panel);
+            }
+            Act::Paste => {
+                let c = sys::clipboard().unwrap_or_default().trim().to_string();
+                if (c.starts_with("https://") || c.starts_with("http://")) && !c.contains(char::is_whitespace) { self.url = c; self.dl = None } else { self.dl = Some((-1., "În clipboard nu e un link".into())) }
+                self.draw(K::Panel);
+            }
+            Act::Fmt(f) => { self.cfg.fmt = f; self.cfg.save(); self.draw(K::Panel) }
+            Act::Prem => { self.cfg.premiere = !self.cfg.premiere; self.cfg.save(); self.draw(K::Panel) }
+            Act::Download => if !self.busy && !self.url.is_empty() {
+                self.busy = true; self.dl = Some((0., "Pornesc…".into()));
+                tools::download(self.url.clone(), self.cfg.fmt, self.cfg.premiere);
+                self.draw(K::Panel);
+            },
+            Act::Folder => { let d = tools::out_dir(); let _ = std::fs::create_dir_all(&d); sys::open(&d.to_string_lossy()); self.panel_close() }
+            Act::Shot => { self.panel_close(); sys::open("ms-screenclip:") }
+            Act::Res(i) => self.choose(i),
+        }
+    }
+    fn turbo(&mut self, on: bool) {
+        if on {
+            if let Some(g) = sys::power_get() { if sys::power_high() { self.cfg.turbo = Some(format!("{g:?}")) } }
+        } else if let Some(t) = self.cfg.turbo.take() { if let Ok(g) = GUID::try_from(t.as_str()) { sys::power_set(&g) } } else { return }
+        self.cfg.save();
+    }
+
+    // ---------- ce e pe ecran ----------
+    fn peek_open(&mut self) {
+        stop(self.ctl, T::Foot);
+        self.peek = true;
+        self.recheck();
+        timer(self.ctl, T::Peek, 900);
+    }
+    fn blur(&mut self) {
+        let on = sys::transparency();
+        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch) { self.draw(k) } }
+    }
+    /// Ascultam miscarile doar pentru fereastra activa.
+    fn follow(&mut self, h: HWND) {
+        unsafe {
+            if !self.loc.is_invalid() { let _ = UnhookWinEvent(self.loc); }
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(h, Some(&mut pid));
+            self.loc = if tid == 0 { HWINEVENTHOOK::default() } else { SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(hook), pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+        }
+    }
+    fn dock_zone(&self) -> RECT {
+        let (m, s) = sys::primary();
+        let (w, x) = ((self.tw * s) as i32, (m.left + m.right) / 2);
+        RECT { left: x - w / 2, right: x + w / 2, top: m.bottom - ((DOCK_H + GAP) * s) as i32, bottom: m.bottom }
+    }
+    fn dock_show(&mut self, on: bool) {
+        let veil = if self.cov == Cover::None { 0.38 } else { 0.60 };
+        let same = self.dock.veil == veil;
+        self.dock.veil = veil;
+        if self.dock_on == on { if on && !same { self.draw(K::Dock) } return }
+        self.dock_on = on;
+        if !self.moving { self.dock.trim(self.win, self.tw) }
+        let far = DOCK_H + GAP + 4.;
+        if on {
+            self.draw(K::Dock);
+            let _ = self.dock.slide(&self.g, far, 0., 340);
+            self.dock.show(true);
+        } else {
+            self.tip.show(false);
+            let _ = self.dock.slide(&self.g, 0., far, 240);
+            timer(self.ctl, T::DockHide, 260);
+        }
+    }
+    fn foreground(&mut self, h: HWND) {
+        if self.active != h { self.active = h; self.go() }
+        tray::front();
+        self.used(h);
+        self.fly_close();
+        self.follow(h);
+        unsafe {
+            if sys::is_desktop(h) {
+                // dupa Win+D desktopul vine in fata: punem widgeturile inapoi peste el
+                for k in [K::Clock, K::Stats, K::Music] {
+                    let w = self.glass(k).unwrap().hwnd;
+                    let (mut c, mut above) = (GetTopWindow(None).unwrap_or_default(), false);
+                    while !c.is_invalid() && c != w { if c == h { above = true; break } c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default() }
+                    if above { let _ = SetWindowPos(w, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+                }
+            } else {
+                for k in [K::Clock, K::Stats, K::Music] { let w = self.glass(k).unwrap().hwnd; let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            }
+        }
+        timer(self.ctl, T::Check, 60);
+    }
+    fn recheck(&mut self) {
+        let c = sys::cover(self.dock_zone());
+        let was = self.cov;
+        self.cov = c;
+        let full = c == Cover::Fullscreen;
+        if full { self.panel_close() }
+        self.dock_show(c == Cover::None || self.peek);
+        unsafe { let _ = ShowWindow(self.foot, if c != Cover::None && !self.peek { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
+        unsafe { let _ = ShowWindow(self.trig, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
+        let (a, b) = (desk(was), desk(c));
+        if a != b { self.stat_arm(); if b { self.draw(K::Clock); self.stat_tick() } self.media_tick() }
+    }
+    fn stat_wanted(&self) -> bool { self.cov != Cover::Fullscreen && ((desk(self.cov) && self.on_widget(K::Stats)) || (self.open && self.tab == 1)) }
+    fn stat_arm(&self) { if self.stat_wanted() { timer(self.ctl, T::Stats, 2000) } else { stop(self.ctl, T::Stats) } }
+    fn stat_tick(&mut self) {
+        if !self.stat_wanted() { return }
+        let p = self.open && self.tab == 1;
+        self.st.sample(p);
+        crate::mem("stats");
+        if desk(self.cov) { self.draw(K::Stats) }
+        if p { self.draw(K::Panel) }
+        self.stat_arm();
+    }
+    fn minute(&mut self) {
+        let t = unsafe { GetLocalTime() };
+        timer(self.ctl, T::Minute, (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30);
+        if self.mins % 30 == 0 && self.cov != Cover::Fullscreen { self.weather() }
+        self.mins += 1;
+        if self.cov != Cover::Fullscreen { self.draw(K::Dock); self.draw(K::Clock) }
+    }
+    fn weather(&self) {
+        if self.cfg.city.is_empty() { return }
+        let (a, b) = (self.cfg.lat, self.cfg.lon);
+        std::thread::spawn(move || if let Some(w) = net::weather(a, b) { post(Ui::Weather(w)) });
+    }
+    fn pos(&self) -> i64 { self.now.as_ref().map_or(0, |n| { let p = n.pos + if n.playing { (tick() - n.at) as i64 } else { 0 }; if n.len > 0 { p.min(n.len) } else { p } }) }
+    fn line(&self) -> Option<usize> { let p = self.pos() + 150; self.lyr.iter().rposition(|l| l.0 <= p) }
+    fn media_tick(&mut self) {
+        let panel = self.open && self.tab == 0;
+        let widget = desk(self.cov) && self.on_widget(K::Music);
+        stop(self.ctl, T::Media);
+        if !panel && !widget { return }
+        if panel { self.draw(K::Panel) }
+        if widget { self.draw(K::Music) }
+        let Some(n) = &self.now else { return };
+        let key = format!("{}\u{1}{}", n.title, n.artist);
+        if self.lyr_for != key && !n.title.is_empty() && !n.artist.is_empty() {
+            self.lyr_for = key.clone();
+            let (t, a, l) = (n.title.clone(), n.artist.clone(), n.len / 1000);
+            std::thread::spawn(move || post(Ui::Lyrics(key, net::lyrics(&t, &a, l))));
+        }
+        if n.playing {
+            let p = self.pos();
+            let next = self.lyr.iter().find(|l| l.0 > p + 150).map_or(1000, |l| l.0 - p - 140);
+            timer(self.ctl, T::Media, next.clamp(40, 1000) as u32);
+        }
+    }
+
+    // ---------- dock ----------
+    fn refresh(&mut self) {
+        if self.drag.is_some() { return timer(self.ctl, T::Check, 400) }
+        let mut v: Vec<Item> = self.cfg.pins.iter().flatten().map(|p| Item { name: p.name.clone(), key: p.id.clone(), wins: vec![], pinned: true }).collect();
+        for w in sys::windows() {
+            let (name, key) = match apps::of(&self.apps, &w) { Some(a) => (a.name.clone(), a.id.clone()), None if w.exe.is_empty() => continue, None => (apps::exe_name(&w.exe), w.exe.clone()) };
+            match v.iter_mut().find(|i| sys::same(&i.key, &key)) { Some(i) => i.wins.push(w.h), None => v.push(Item { name, key, wins: vec![w.h], pinned: false }) }
+        }
+        // ordinea aleasa de tine; ce e nou vine la coada, in ordinea in care a aparut
+        let old: HashMap<String, usize> = self.items.iter().enumerate().map(|(n, i)| (i.key.clone(), n)).collect();
+        let set: HashMap<&String, usize> = self.cfg.order.iter().enumerate().map(|(n, k)| (k, n)).collect();
+        v.sort_by_key(|i| set.get(&i.key).copied().unwrap_or(if i.pinned { 5000 } else { 6000 + old.get(&i.key).copied().unwrap_or(999) }));
+        for i in &mut v { i.wins.sort_by_key(|h| h.0 as usize) }
+        if v == self.items { return }
+        let mut old: HashMap<String, (Item, Mv)> = std::mem::take(&mut self.items).into_iter().zip(std::mem::take(&mut self.mv)).map(|x| (x.0.key.clone(), x)).collect();
+        // ce exista isi pastreaza locul si aluneca; ce e nou creste din nimic; ce a disparut se stinge
+        self.mv = v.iter().enumerate().map(|(i, x)| old.remove(&x.key).map_or(Mv { x: i as f32 * CELL, p: 1., ..Default::default() }, |o| o.1)).collect();
+        self.gone.extend(old.into_values());
+        self.items = v;
+        self.press = None;
+        self.want_icons(self.items.iter().map(|i| i.key.clone()).collect(), 32);
+        self.dock_fit();
+        self.homes();
+        self.dirty = true;
+        self.go();
+    }
+    /// Latimea tinta a dock-ului; fereastra lui e mai lata si nu se misca niciodata.
+    fn dock_fit(&mut self) {
+        self.tw = 8. + 42. * 2. + 9. + CELL * self.items.len() as f32 + 9. + 30. + 30. + 76. + 8.;
+        let (m, s) = sys::primary();
+        self.win = ((m.right - m.left) * 6 / 10).max((self.tw * s) as i32 + 40) & !1;
+        let h = ((DOCK_H + GAP) * s) as i32;
+        unsafe { let _ = SetWindowPos(self.dock.hwnd, Some(HWND_TOPMOST), (m.left + m.right - self.win) / 2, m.bottom - h, self.win, h, SWP_NOACTIVATE); }
+        self.dock.center(self.win, !self.moving);
+        self.dock.trim(self.win, self.tw.max(self.dock.w));
+    }
+    fn homes(&self) {
+        let (z, s) = (self.dock_zone(), self.dock.s);
+        let mut h = HOME.lock().unwrap();
+        h.clear();
+        for (i, it) in self.items.iter().enumerate() {
+            let x = z.left + ((ITEMS_X + i as f32 * CELL + 6.) * s) as i32;
+            let rc = RECT { left: x, top: z.top + (8. * s) as i32, right: x + (32. * s) as i32, bottom: z.top + (40. * s) as i32 };
+            h.extend(it.wins.iter().map(|w| (w.0 as isize, rc)));
+        }
+    }
+    /// S-a schimbat ceva in dock: porneste miscarea. Cat e ascuns, totul sare direct la loc.
+    fn go(&mut self) {
+        if !self.moving { self.moving = true; self.then = std::time::Instant::now() }
+        if !self.dock_on { self.step(10.); self.moving = false; self.rest() }
+    }
+    fn frame(&mut self) {
+        let dt = self.then.elapsed().as_secs_f32();
+        if dt < 0.0055 { return }
+        #[cfg(feature = "probe")]
+        if dt > 0.014 && dt < 1. { crate::log(&format!("cadru {}: {:.0} ms", tick(), dt * 1000.)) }
+        self.then = std::time::Instant::now();
+        if self.menu.live { self.start_step(dt.min(0.032)) }
+        if !self.moving { return }
+        let w = self.dock.w;
+        let busy = self.step(dt.min(0.032));
+        if self.dock.w != w { self.dock.center(self.win, false) }
+        if !busy { self.moving = false; self.rest() }
+        if busy || self.dirty { self.dirty = false; self.draw(K::Dock) }
+    }
+    fn rest(&mut self) { self.dock.center(self.win, true); self.dock.trim(self.win, self.tw) }
+    /// Muta totul cu `dt` secunde; spune daca mai e ceva de miscat.
+    fn step(&mut self, dt: f32) -> bool {
+        let k = |t: f32| 1. - (-dt / t).exp();
+        let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
+        let snap = dt > 1.;
+        let mut busy = false;
+        for i in 0..self.mv.len() {
+            let it = &self.items[i];
+            let ready = self.icons.contains_key(&it.key);
+            let bar = if it.wins.is_empty() { 0. } else if it.wins.contains(&self.active) { 16. } else { 5. };
+            let lit = (held.is_none() && self.dock.hover == Some(Act::Item(i))) as i32 as f32;
+            let p = if self.press == Some(i) && held.is_none() { 0.84 } else { 1. };
+            let m = &mut self.mv[i];
+            if Some(i) != held { busy |= ease(&mut m.x, i as f32 * CELL, k(0.055), 0.3) }
+            if ready { busy |= ease(&mut m.s, 1., k(0.075), 0.01) }
+            busy |= ease(&mut m.bar, bar, k(0.055), 0.2);
+            busy |= ease(&mut m.lit, lit, k(0.045), 0.02);
+            if snap { m.p = p; m.pv = 0.; m.hop = 0.; m.hv = 0. } else {
+                busy |= spring(&mut m.p, &mut m.pv, p, 620., 27., dt, 0.003);
+                busy |= spring(&mut m.hop, &mut m.hv, 0., 300., 17., dt, 0.1);
+            }
+        }
+        self.gone.retain_mut(|g| { ease(&mut g.1.s, 0., k(0.05), 0.03); g.1.s > 0. });
+        busy |= !self.gone.is_empty();
+        let mut w = self.dock.w;
+        if w != self.tw { busy |= ease(&mut w, self.tw, k(0.07), 0.3); let _ = self.dock.stretch(w, DOCK_H); self.dirty = true }
+        if busy { self.dirty = true }
+        busy
+    }
+    fn drag_move(&mut self, x: f32, held: bool) {
+        if !held { return self.drag_end() }
+        let n = self.items.len();
+        let Some(d) = &mut self.drag else { return };
+        d.x = x;
+        if !d.on {
+            if (x - d.x0).abs() < 6. { return }
+            d.on = true;
+            self.dock.hover = None;
+            self.tip.show(false);
+        }
+        let to = ((x - d.grab - ITEMS_X) / CELL).round().clamp(0., n as f32 - 1.) as usize;
+        if to != d.i {
+            let it = self.items.remove(d.i); self.items.insert(to, it);
+            let a = self.mv.remove(d.i); self.mv.insert(to, a);
+            d.i = to;
+        }
+        self.mv[d.i].x = (x - d.grab - ITEMS_X).clamp(-6., (n as f32 - 1.) * CELL + 6.);
+        self.press = None;
+        self.dirty = true;
+        self.go();
+    }
+    fn drag_end(&mut self) {
+        unsafe { let _ = ReleaseCapture(); }
+        let moved = self.drag.take().is_some_and(|d| d.on);
+        self.down = None;
+        if moved {
+            let mut o: Vec<String> = self.items.iter().map(|i| i.key.clone()).collect();
+            o.extend(self.cfg.order.iter().filter(|k| !self.items.iter().any(|i| &i.key == *k)).cloned().collect::<Vec<_>>());
+            self.cfg.order = o;
+            self.cfg.save();
+        }
+        self.press = None;
+        self.homes();
+        self.dirty = true;
+        self.go();
+    }
+    fn want_icons(&mut self, keys: Vec<String>, dip: u8) {
+        let k: Vec<String> = keys.into_iter().filter(|k| self.asked.insert(sized(k, dip))).collect();
+        if k.is_empty() { return }
+        let px = (dip as f32 * self.dock.s) as i32;
+        std::thread::spawn(move || for k in k.chunks(40) {
+            let mut v = apps::ask_icons(k.to_vec(), px);
+            // fara raspuns aratam litera, nu un loc gol
+            for k in k { if !v.iter().any(|x| x.0 == *k) { v.push((k.clone(), None)) } }
+            post(Ui::Icons(v.into_iter().map(|x| (sized(&x.0, dip), x.1)).collect()))
+        });
+    }
+    fn tooltip(&mut self, k: K) {
+        let Some(a) = self.glass(k).and_then(|g| g.hover) else { return self.tip.show(false) };
+        let t = match a {
+            Act::Start => "Start".into(), Act::Find => format!("Caută   {}", self.hot).trim().to_string(),
+            Act::Tray => "Pictograme sistem".into(), Act::Quick => "Volum și conexiuni".into(),
+            Act::Item(i) => self.items[i].name.clone(),
+            Act::Ico(i) => self.ico.get(i).map(|x| x.tip.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        // sub panoul deschis nu mai punem eticheta butonului care l-a deschis
+        if t.is_empty() || (k == K::Dock && self.fly.is_some()) { return self.tip.show(false) }
+        self.tip_at(k, a, &t);
+    }
+    fn tip_at(&mut self, k: K, a: Act, t: &str) {
+        let g = self.glass(k).unwrap();
+        let (b, rc) = (g.rect(), g.hits.iter().find(|h| h.1 == a).map(|h| h.0));
+        let Some(rc) = rc else { return };
+        let w = (self.g.measure(t, 12.5, 500) + 24.).ceil().min(420.);
+        let _ = self.tip.size(w, 28.);
+        self.tip.draw(&self.g, |c| c.text(t, r(8., 0., w - 16., 27.), 12.5, 500, WHITE, Al::C));
+        let s = self.dock.s;
+        let (m, _) = sys::primary();
+        let x = (b.left + ((rc.x + rc.w / 2. - w / 2.) * s) as i32).clamp(m.left + 4, m.right - (w * s) as i32 - 4);
+        self.tip.place(x, b.top + ((rc.y.max(0.) - if k == K::Dock { 36. } else { 30. }) * s) as i32, HWND_TOPMOST);
+        self.tip.show(true);
+    }
+
+    // ---------- panourile de deasupra dock-ului ----------
+    fn fly_open(&mut self, k: K) {
+        let was = self.fly;
+        self.fly_close();
+        self.start_close(true);
+        if was == Some(k) { return }
+        self.tip.show(false);
+        self.fly = Some(k);
+        self.away = 0;
+        if k == K::Icons { tray::OPEN.store(true, SeqCst); self.icons_fill() } else {
+            self.end = sound::out();
+            self.mic = sound::mic();
+            self.level();
+            self.sound_fit();
+            std::thread::spawn(|| unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                post(Ui::Sound(sound::devs()));
+                post(Ui::Radio(sound::radio()));
+            });
+        }
+        let g = if k == K::Icons { &self.icons_w } else { &self.sound_w };
+        let _ = g.fade(&self.g, 140);
+        g.show(true);
+        timer(self.ctl, T::Fly, 200);
+    }
+    fn fly_close(&mut self) {
+        let Some(k) = self.fly.take() else { return };
+        tray::OPEN.store(false, SeqCst);
+        stop(self.ctl, T::Fly);
+        self.tip.show(false);
+        let g = self.glass(k).unwrap();
+        g.hover = None;
+        g.show(false);
+        self.ico.clear();
+        self.end = None; self.mic = None; self.down = None;
+        timer(self.ctl, T::Trim, 5_000);
+    }
+    /// Panoul sta centrat pe butonul lui, cu marginea de jos lipita de dock.
+    fn fly_place(&mut self, k: K, a: Act) {
+        let z = self.dock_zone();
+        let s = self.dock.s;
+        let c = self.dock.hits.iter().find(|h| h.1 == a).map_or(0., |h| h.0.x + h.0.w / 2.);
+        let g = self.glass(k).unwrap();
+        let (w, h) = g.px();
+        g.place(z.left + (c * s) as i32 - w / 2, z.top - h - (8. * s) as i32, HWND_TOPMOST);
+        self.draw(k);
+    }
+    fn icons_fill(&mut self) {
+        self.ico = tray::list();
+        let n = self.ico.len().max(1);
+        let (cols, rows) = (n.min(6) as f32, n.div_ceil(6) as f32);
+        let _ = self.icons_w.size(if self.ico.is_empty() { 180. } else { cols * ICO + 16. }, rows * ICO + 16.);
+        self.fly_place(K::Icons, Act::Tray);
+    }
+    fn sound_fit(&mut self) {
+        let _ = self.sound_w.size(SND, 66. + self.devs.len() as f32 * 36. + if self.devs.is_empty() { 0. } else { 12. } + self.tiles().len().div_ceil(2) as f32 * 46. + 8.);
+        self.fly_place(K::Sound, Act::Quick);
+    }
+    /// Taste sau rotita: schimba volumul si arata indicatorul nostru. 0 = pornit/oprit.
+    fn nudge(&mut self, d: f32) {
+        if self.end.is_none() { self.end = sound::out() }
+        let Some(x) = &self.end else { return };
+        if d == 0. { x.set_mute(!x.mute()) } else { x.set(((x.vol() + d) * 50.).round() / 50.) }
+        self.level();
+        if self.fly == Some(K::Sound) { return }
+        let (m, s) = sys::primary();
+        let (w, h) = self.vol_w.px();
+        let up = if self.dock_on { DOCK_H + GAP + 8. } else { 28. };
+        self.vol_w.place((m.left + m.right - w) / 2, m.bottom - h - (up * s) as i32, HWND_TOPMOST);
+        self.draw(K::Vol);
+        self.vol_w.show(true);
+        timer(self.ctl, T::Osd, 1300);
+    }
+    fn volume(&mut self, v: f32) { if let Some(e) = &self.end { e.set(v) } self.level() }
+    /// Citeste volumul real; il pot schimba si tastele sau alte programe.
+    fn level(&mut self) {
+        let n = (self.end.as_ref().map_or(0., |e| e.vol()), self.end.as_ref().is_some_and(|e| e.mute()), self.mic.as_ref().is_some_and(|e| e.mute()));
+        if n != self.lvl { self.lvl = n; if self.fly == Some(K::Sound) { self.draw(K::Sound) } }
+    }
+    fn tiles(&self) -> Vec<(char, &'static str, Act, bool)> {
+        let mut v = vec![];
+        if self.mic.is_some() { v.push(if self.lvl.2 { ('\u{EC54}', "Microfon oprit", Act::Mic, false) } else { ('\u{E720}', "Microfon", Act::Mic, true) }) }
+        if let Some(on) = self.radio.bt { v.push(('\u{E702}', "Bluetooth", Act::Bt, on)) }
+        if let Some(on) = self.radio.wifi { v.push(('\u{E701}', "Wi-Fi", Act::Wifi, on)) }
+        v.push(('\u{E9E9}', "Pe aplicații", Act::Mixer, false));
+        v.push(('\u{E713}', "Setări", Act::Sets, false));
+        v
+    }
+    fn launch(&mut self, i: usize) { self.mv[i].hv = -190.; self.go(); sys::open(&apps::path(&self.items[i].key)) }
+    fn click(&mut self, i: usize) {
+        let w = self.items[i].wins.clone();
+        let fg = unsafe { GetForegroundWindow() };
+        match w.iter().position(|h| *h == fg) {
+            _ if w.is_empty() => self.launch(i),
+            Some(_) if w.len() == 1 => unsafe { let _ = ShowWindowAsync(w[0], SW_MINIMIZE); },
+            Some(p) => self.raise(w[(p + 1) % w.len()]),
+            None => self.raise(w[0]),
+        }
+    }
+    fn item_menu(&mut self, i: usize) {
+        self.tip.show(false);
+        let it = self.items[i].clone();
+        let mut m: Vec<(String, bool)> = it.wins.iter().map(|h| (sys::title_of(*h).chars().take(60).collect(), *h == self.active)).collect();
+        let n = m.len();
+        if n > 0 { m.push((String::new(), false)) }
+        let b = m.len();
+        m.push(("Deschide o fereastră nouă".into(), false));
+        m.push((if it.pinned { "Scoate din dock" } else { "Păstrează în dock" }.into(), false));
+        if n > 0 { m.push((if n > 1 { "Închide ferestrele" } else { "Închide" }.into(), false)) }
+        match sys::menu(self.ctl, &m) {
+            Some(x) if x < n => self.raise(it.wins[x]),
+            Some(x) if x == b => self.launch(i),
+            Some(x) if x == b + 1 => {
+                let p = self.cfg.pins.get_or_insert_default();
+                if it.pinned { p.retain(|p| p.id != it.key) } else { p.push(Pin { name: it.name, id: it.key }) }
+                self.cfg.save();
+                self.refresh();
+            }
+            Some(_) => for h in it.wins { unsafe { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } },
+            None => {}
+        }
+    }
+    fn main_menu(&mut self) {
+        let on = |k| self.on_widget(k);
+        let auto = sys::autostart();
+        let gap = || (String::new(), false);
+        let m = [("Task Manager".to_string(), false), gap(), ("Ceas și vreme".into(), on(K::Clock)), ("Statistici PC".into(), on(K::Stats)), ("Muzică".into(), on(K::Music)), gap(), ("Schimbă orașul".into(), false), ("Pornește cu Windows".into(), auto), gap(), ("Închide Abur".into(), false)];
+        match sys::menu(self.ctl, &m) {
+            Some(0) => sys::open("taskmgr.exe"),
+            Some(n @ 2..=4) => self.toggle([K::Clock, K::Stats, K::Music][n - 2]),
+            Some(6) => self.search_open(true),
+            Some(7) => sys::autostart_set(!auto),
+            Some(9) => self.quit = true,
+            _ => {}
+        }
+    }
+    fn widget_menu(&mut self, k: K) {
+        let mut m = vec![("Ascunde".to_string(), false)];
+        if k == K::Clock { m.push(("Schimbă orașul".into(), false)) }
+        match sys::menu(self.ctl, &m) { Some(0) => self.toggle(k), Some(1) => self.search_open(true), _ => {} }
+    }
+    fn toggle(&mut self, k: K) {
+        let on = !self.on_widget(k);
+        if let Some(s) = self.cfg.spots.get_mut(&format!("{k:?}")) { s.on = on }
+        self.cfg.save();
+        self.draw(k);
+        self.glass(k).unwrap().show(on);
+        self.stat_arm(); self.media_tick();
+    }
+
+    // ---------- panoul de sus ----------
+    fn panel_open(&mut self) {
+        if self.open { return }
+        self.open = true;
+        let (m, s) = sys::primary();
+        if self.tab == 1 { self.st.sample(true); tools::clean(false) }
+        self.draw(K::Panel);
+        self.panel.place((m.left + m.right) / 2 - (PW * s / 2.) as i32, m.top, HWND_TOPMOST);
+        let _ = self.panel.slide(&self.g, -PH, 10., 420);
+        self.panel.show(true);
+        self.stat_arm(); self.media_tick();
+        timer(self.ctl, T::Leave, 700);
+    }
+    fn panel_close(&mut self) {
+        if !self.open { return }
+        self.open = false; self.sure = false; self.panel.hover = None;
+        let _ = self.panel.slide(&self.g, 10., -PH - 12., 300);
+        timer(self.ctl, T::Hide, 320);
+        self.stat_arm(); self.media_tick();
+    }
+
+    // ---------- cautare ----------
+    /// Panoul in care se scrie acum: cautarea sau meniul Start.
+    fn field(&self) -> &Glass { if self.host == K::Start { &self.start } else { &self.search } }
+    fn leave(&mut self, back: bool) { if self.host == K::Start { self.start_close(back) } else { self.search_close() } }
+    fn search_open(&mut self, city: bool) {
+        self.start_close(false);
+        self.host = K::Search;
+        self.city = city; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
+        self.panel_close();
+        let _ = self.search.size(SW_, 60.);
+        self.draw(K::Search);
+        self.search_place();
+        let _ = self.search.fade(&self.g, 140);
+        self.search.show(true);
+        self.off = 0.; self.lit = true; self.idle = 0; self.blink();
+        sys::front(self.search.hwnd);
+    }
+    fn search_place(&self) {
+        let (m, s) = sys::primary();
+        self.search.place((m.left + m.right) / 2 - (SW_ * s / 2.) as i32, m.top + (m.bottom - m.top) / 4, HWND_TOPMOST);
+    }
+    fn search_close(&mut self) { stop(self.ctl, T::Blink); if self.pull { self.let_go() } tools::GEN.fetch_add(1, SeqCst); self.search.show(false); self.files.clear(); self.res.clear() }
+    fn typed(&mut self, c: u16, shift: bool) {
+        let new = match c {
+            1 => { self.q.all(); false }
+            3 | 24 => {
+                let t = self.q.picked();
+                if t.is_empty() || !sys::copy(self.field().hwnd, t) { return }
+                c == 24 && self.q.del(To::Left)
+            }
+            22 => sys::clipboard().is_some_and(|t| self.q.paste(&t)),
+            25 => self.q.back(true),
+            26 => self.q.back(shift),
+            8 => self.q.del(To::Left),
+            127 => self.q.del(To::WordLeft),
+            0..=31 => return,
+            _ => self.q.typed(c),
+        };
+        self.edited(new);
+    }
+    fn blink(&self) { let t = unsafe { GetCaretBlinkTime() }; if t != u32::MAX && t > 0 { timer(self.ctl, T::Blink, t) } }
+    fn field_w(&self) -> f32 { if self.host == K::Start { start::MW - FX - 24. } else if self.city_msg.is_empty() { SW_ - FX - 24. } else { 230. } }
+    /// Pozitia din text de sub mouse.
+    fn under(&self, l: isize) -> usize { self.q.snap(self.g.index(&self.q.s, self.field().pt(l).0 - FX + self.off, 19., 500)) }
+    fn let_go(&mut self) { self.pull = false; unsafe { let _ = ReleaseCapture(); } }
+    /// Dupa orice miscare: cursorul ramane aprins si la vedere; daca s-a schimbat textul, cautam iar.
+    fn edited(&mut self, new: bool) {
+        #[cfg(feature = "probe")]
+        crate::log(&format!("camp [{}] {:?}", self.q.s, self.q.sel()));
+        if new { self.sel = 0; self.files.clear(); self.city_msg = ""; }
+        self.lit = true; self.idle = 0; self.blink();
+        let (x, all, w) = (self.g.caret(&self.q.s, self.q.cur, 19., 500), self.g.measure(&self.q.s, 19., 500), self.field_w());
+        if x - self.off > w - 2. { self.off = x - w + 2. }
+        if x < self.off { self.off = x - 60. }
+        self.off = self.off.min(all - w + 2.).max(0.);
+        if !new { self.draw(self.host); return }
+        if !self.city && self.q.s.trim().chars().count() >= 2 { tools::find(self.q.s.trim().to_string()) } else { tools::GEN.fetch_add(1, SeqCst); }
+        self.results();
+    }
+    fn field_menu(&mut self) {
+        let (some, full) = (!self.q.picked().is_empty(), !self.q.s.is_empty());
+        let mut m: Vec<(&str, u16)> = vec![];
+        if self.q.can() { m.push(("Anulează", 26)) }
+        if some { m.extend([("Decupează", 24), ("Copiază", 3)]) }
+        m.push(("Lipește", 22));
+        if some { m.push(("Șterge", 8)) }
+        if full { m.push(("Selectează tot", 1)) }
+        let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
+        if let Some(i) = sys::menu(self.field().hwnd, &v) { self.typed(m[i].1, false) }
+    }
+    fn results(&mut self) {
+        let q = self.q.s.trim().to_lowercase();
+        self.res.clear();
+        if !self.city && !q.is_empty() {
+            let mut v: Vec<(i32, usize)> = self.apps.iter().enumerate().filter_map(|(i, a)| {
+                let n = a.name.to_lowercase();
+                let s = if n == q { 0 } else if n.starts_with(&q) { 1 } else if n.split([' ', '-', '.']).any(|w| w.starts_with(&q)) { 2 } else if n.contains(&q) { 3 } else { return None };
+                Some((s * 1000 + n.len() as i32, i))
+            }).collect();
+            v.sort();
+            self.res.extend(v.iter().take(5).map(|x| Res::App(x.1)));
+            self.res.extend(self.files.iter().take(4).cloned().map(Res::File));
+            self.res.push(Res::Web);
+        }
+        let k: Vec<String> = self.res.iter().filter_map(|x| match x { Res::App(i) => Some(self.apps[*i].id.clone()), _ => None }).collect();
+        self.want_icons(k, 32);
+        self.sel = self.sel.min(self.res.len().saturating_sub(1));
+        if self.host == K::Start { return self.draw(K::Start) }
+        let n = self.res.len() as f32;
+        let _ = self.search.size(SW_, if n > 0. { 60. + n * 46. + 10. } else { 60. });
+        self.search_place();
+        self.draw(K::Search);
+    }
+    fn choose(&mut self, i: usize) {
+        if self.city {
+            let c = self.q.s.trim().to_string();
+            if c.is_empty() { return }
+            self.city_msg = "Caut…";
+            self.draw(K::Search);
+            std::thread::spawn(move || post(Ui::Place(net::place(&c))));
+            return;
+        }
+        let Some(x) = self.res.get(i) else { return };
+        match x {
+            Res::App(i) => sys::open(&apps::path(&self.apps[*i].id)),
+            Res::File(p) => sys::open(&p.to_string_lossy()),
+            Res::Web => sys::open(&format!("https://www.google.com/search?q={}", net::enc(self.q.s.trim()))),
+        }
+        self.leave(false);
+    }
+
+    // ---------- desen ----------
+    fn draw(&mut self, k: K) {
+        if k == K::Dock && !self.dock_on { return }
+        let Some(mut gl) = self.glass(k).map(|g| g as *mut Glass) else { return };
+        // SAFETY: `views` citeste restul starii, niciodata fereastra pe care o desenam.
+        let gl = unsafe { &mut *std::mem::replace(&mut gl, std::ptr::null_mut()) };
+        let me = &*self;
+        gl.draw(&me.g, |c| match k {
+            K::Dock => me.v_dock(c), K::Panel => me.v_panel(c), K::Search => me.v_search(c),
+            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), _ => {}
+        });
+    }
+    #[cfg(feature = "probe")]
+    fn dump_all(&mut self) {
+        let d = std::env::temp_dir().join("abur_").to_string_lossy().to_string();
+        self.now = Some(media::Now { title: "Piesă de probă cu titlu lung".into(), artist: "Artist".into(), playing: true, pos: 61_000, len: 200_000, at: tick() });
+        self.lyr = (0..9).map(|i| (i * 15_000, format!("Versul de probă numărul {i}, destul de lung"))).collect();
+        self.sky = Some(net::Weather { now: 3.4, code: 61, day: true, hi: 6., lo: -1. });
+        self.cfg.city = "Oraș".into();
+        self.st.sample(true); std::thread::sleep(std::time::Duration::from_millis(300)); self.st.sample(true);
+        self.temp = Some(1_300_000_000); self.url = "https://example.com/video/123".into(); self.dl = Some((0.42, "42%  8.1MiB/s".into()));
+        self.q.paste("disc"); self.results();
+        let me = &*self;
+        me.dock.dump(&me.g, &(d.clone() + "dock"), |c| me.v_dock(c));
+        me.clock.dump(&me.g, &(d.clone() + "clock"), |c| me.v_clock(c));
+        me.stats.dump(&me.g, &(d.clone() + "stats"), |c| me.v_stats(c));
+        me.music.dump(&me.g, &(d.clone() + "music"), |c| me.v_music(c));
+        me.search.dump(&me.g, &(d.clone() + "search"), |c| me.v_search(c));
+        me.panel.dump(&me.g, &(d.clone() + "p0"), |c| me.p_dump(c, 0));
+        me.panel.dump(&me.g, &(d.clone() + "p1"), |c| me.p_dump(c, 1));
+        me.panel.dump(&me.g, &(d + "p2"), |c| me.p_dump(c, 2));
+    }
+    #[cfg(feature = "probe")]
+    fn p_dump(&self, c: &Ctx, t: u8) { self.tabs(c, t) }
+    fn v_icons(&self, c: &Ctx) {
+        if self.ico.is_empty() { return c.text("Nicio pictogramă", r(0., 0., 180., 56.), 13., 500, SOFT, Al::C) }
+        for (i, x) in self.ico.iter().enumerate() {
+            let b = r(8. + (i % 6) as f32 * ICO, 8. + (i / 6) as f32 * ICO, ICO, ICO);
+            if c.hit(b, Act::Ico(i)) { c.fill(b.inset(1.), 10., rgb(0xffffff, 0.15)) }
+            let Some(p) = &x.pix else { continue };
+            // la marimea lor, ca sa nu se incetoseze
+            let d = (p.w as f32 / self.dock.s).clamp(16., 20.);
+            c.image(p, r((b.x + (ICO - d) / 2.).round(), (b.y + (ICO - d) / 2.).round(), d, d), 0.);
+        }
+    }
+    fn v_vol(&self, c: &Ctx) {
+        let (v, mute, _) = self.lvl;
+        c.icon(self.speaker(), r(10., 0., 32., 46.), 17., WHITE);
+        c.bar(r(50., 20., 126., 6.), v, if mute { DIM } else { ACC });
+        if mute { c.text("Oprit", r(180., 0., 44., 45.), 13., 600, SOFT, Al::R) } else { c.text(&format!("{:.0}%", v * 100.), r(180., 0., 44., 45.), 13.5, 600, WHITE, Al::R) }
+    }
+    fn speaker(&self) -> char {
+        let (v, mute, _) = self.lvl;
+        if mute { '\u{E74F}' } else if v < 0.01 { '\u{E992}' } else if v < 0.34 { '\u{E993}' } else if v < 0.67 { '\u{E994}' } else { '\u{E995}' }
+    }
+    fn v_sound(&self, c: &Ctx) {
+        let (v, mute, _) = self.lvl;
+        let ic = self.speaker();
+        c.ibtn(r(12., 14., 38., 38.), ic, 17., Act::Mute, mute);
+        let h = c.hit(r(VX - 8., 14., VW + 16., 38.), Act::Vol);
+        c.bar(r(VX, 30., VW, 6.), v, if mute { DIM } else { ACC });
+        let d = if h { 18. } else { 16. };
+        c.fill(r(VX + VW * v - d / 2., 33. - d / 2., d, d), d / 2., WHITE);
+        c.text(&format!("{:.0}%", v * 100.), r(258., 23., 46., 20.), 13.5, 600, WHITE, Al::R);
+        let mut y = 62.;
+        for (i, x) in self.devs.iter().enumerate() {
+            let b = r(10., y, SND - 20., 36.);
+            if c.hit(b, Act::Dev(i)) || x.on { c.fill(b.inset(1.), 10., rgb(0xffffff, if x.on { 0.15 } else { 0.10 })) }
+            c.icon('\u{E7F5}', r(b.x + 6., y, 28., 36.), 14., if x.on { ACC } else { SOFT });
+            c.text(&x.name, r(b.x + 40., y, b.w - 76., 35.), 13., if x.on { 600 } else { 400 }, if x.on { WHITE } else { SOFT }, Al::L);
+            if x.on { c.icon('\u{E73E}', r(b.x + b.w - 32., y, 24., 36.), 12., ACC) }
+            y += 36.;
+        }
+        if !self.devs.is_empty() { y += 12. }
+        for (i, (ch, t, a, on)) in self.tiles().into_iter().enumerate() {
+            let b = r(12. + (i % 2) as f32 * 150., y + (i / 2) as f32 * 46., 146., 40.);
+            let h = c.hit(b, a);
+            c.fill(b, 12., if on { rgb(0x8fc7ff, if h { 0.42 } else { 0.32 }) } else { rgb(0xffffff, if h { 0.18 } else { 0.10 }) });
+            c.icon(ch, r(b.x + 8., b.y, 28., 40.), 15., WHITE);
+            c.text(t, r(b.x + 42., b.y, b.w - 48., 39.), 13., 500, WHITE, Al::L);
+        }
+    }
+    fn v_dock(&self, c: &Ctx) {
+        let y = 5.;
+        let mut x = 8.;
+        let cell = |x: f32, w: f32, a: Act| { let b = r(x, y, w, 42.); if c.hit(r(x, 0., w, DOCK_H + GAP), a) { c.fill(b.inset(1.), 11., rgb(0xffffff, 0.13)) } b };
+        let b = cell(x, 42., Act::Start);
+        for (i, j) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] { c.fill(r(b.x + 12.5 + i * 9., b.y + 12.5 + j * 9., 8., 8.), 1.8, ACC) }
+        x += 42.;
+        c.icon('\u{E721}', cell(x, 42., Act::Find), 17., WHITE);
+        x += 42. + 4.;
+        c.fill(r(x, 15., 1., 22.), 0., rgb(0xffffff, 0.18));
+        x += 5.;
+        let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
+        let one = |it: &Item, m: &Mv, on: bool, up: bool| {
+            let b = r(x + m.x, y, CELL, 42.);
+            if up { c.fill(b.inset(1.), 11., rgb(0xffffff, 0.24)) } else if m.lit > 0. { c.fill(r(b.x + 1., b.y + 1., 42., 40.), 11., rgb(0xffffff, 0.13 * m.lit)) }
+            let (q, al) = (m.p * (0.4 + 0.6 * m.s), m.s);
+            let ic = r(b.x + 6., b.y + 3. + m.hop, 32., 32.);
+            if al > 0. {
+                match self.icons.get(&it.key) {
+                    Some(Some(p)) => c.sprite(p, ic, q, al),
+                    Some(None) => { c.fill(ic.inset(2. + 16. * (1. - q)), 8., rgb(0xffffff, 0.18 * al)); c.text(&it.name.chars().take(1).collect::<String>().to_uppercase(), ic, 14., 600, rgb(0xffffff, 0.96 * al), Al::C) }
+                    None => {}
+                }
+            }
+            let w = m.bar * m.s;
+            if w > 0.5 { c.fill(r(b.x + 22. - w / 2., b.y + 38., w, 3.), 1.5, if on { ACC } else { SOFT }) }
+        };
+        for g in &self.gone { one(&g.0, &g.1, false, false) }
+        for i in 0..self.items.len() { c.hit(r(x + i as f32 * CELL, 0., CELL, DOCK_H + GAP), Act::Item(i)); }
+        // cea trasa se deseneaza ultima, ca sa treaca peste celelalte
+        for i in (0..self.items.len()).filter(|i| Some(*i) != held).chain(held) { one(&self.items[i], &self.mv[i], self.items[i].wins.contains(&self.active), Some(i) == held) }
+        // partea din dreapta tine de marginea sticlei, deci merge odata cu ea
+        x = self.dock.w - 153.;
+        x += 4.;
+        c.fill(r(x, 15., 1., 22.), 0., rgb(0xffffff, 0.18));
+        x += 5.;
+        c.icon('\u{E70E}', cell(x, 30., Act::Tray), 11., WHITE);
+        x += 30.;
+        c.icon('\u{E767}', cell(x, 30., Act::Quick), 15., WHITE);
+        x += 30.;
+        let b = cell(x, 76., Act::Clock);
+        let t = unsafe { GetLocalTime() };
+        c.text(&hm(), r(b.x, b.y + 4., b.w, 19.), 14., 600, WHITE, Al::C);
+        c.text(&format!("{} {}.", t.wDay, &MON[t.wMonth as usize - 1][..3]), r(b.x, b.y + 21., b.w, 16.), 12., 400, SOFT, Al::C);
+    }
+    fn v_clock(&self, c: &Ctx) {
+        let t = unsafe { GetLocalTime() };
+        c.text(&hm(), r(20., 12., 180., 62.), 54., 350, WHITE, Al::L);
+        c.text(&format!("{}, {} {}", DAYS[t.wDayOfWeek as usize], t.wDay, MON[t.wMonth as usize - 1]), r(22., 80., 180., 24.), 13.5, 500, SOFT, Al::L);
+        let b = r(186., 14., 92., 96.);
+        let h = c.hit(b, Act::City);
+        if h { c.fill(b, 16., rgb(0xffffff, 0.08)) }
+        match &self.sky {
+            Some(w) => {
+                let (ic, name) = net::sky(w.code, w.day);
+                c.icon(ic, r(190., 18., 34., 34.), 19., ACC);
+                c.text(&format!("{:.0}°", w.now), r(218., 18., 54., 34.), 24., 500, WHITE, Al::R);
+                c.text(name, r(190., 52., 82., 18.), 12.5, 500, WHITE, Al::R);
+                c.text(&format!("{:.0}° / {:.0}°", w.hi, w.lo), r(190., 68., 82., 18.), 12.5, 400, SOFT, Al::R);
+                c.text(&self.cfg.city, r(190., 84., 82., 18.), 12.5, 400, DIM, Al::R);
+            }
+            None => c.wrap(if self.cfg.city.is_empty() { "Alege orașul pentru vreme" } else { "Aștept vremea…" }, r(192., 20., 80., 84.), 12., 500, SOFT, Al::C),
+        }
+    }
+    fn v_stats(&self, c: &Ctx) {
+        let s = &self.st;
+        let gpu = if s.has_gpu() { format!("{:.0}%   {}°C", s.gpu * 100., s.temp) } else { "—".into() };
+        let rows = [
+            ("CPU", s.cpu, format!("{:.0}%", s.cpu * 100.)), ("GPU", s.gpu, gpu),
+            ("RAM", s.ram.0 / s.ram.1.max(1.), format!("{:.1} / {:.0} GB", s.ram.0, s.ram.1)),
+            ("Disc C", s.disk.0 / s.disk.1.max(1.), format!("{:.0} GB liberi", s.disk.1 - s.disk.0)),
+        ];
+        for (i, (n, v, t)) in rows.iter().enumerate() {
+            let y = 14. + i as f32 * 37.;
+            c.text(n, r(20., y, 80., 20.), 13., 600, WHITE, Al::L);
+            c.text(t, r(100., y, 170., 20.), 13., 500, SOFT, Al::R);
+            c.bar(r(20., y + 23., 250., 5.), *v, if *v > 0.9 { rgb(0xff8f7a, 1.) } else { ACC });
+        }
+    }
+    fn cover_art(&self, c: &Ctx, a: R, rad: f32) {
+        match &self.art { Some(p) => c.image(p, a, rad), None => { c.fill(a, rad, rgb(0xffffff, 0.10)); c.icon('\u{EC4F}', a, a.w * 0.34, SOFT) } }
+    }
+    fn controls(&self, c: &Ctx, x: f32, y: f32, d: f32) {
+        let on = self.now.as_ref().is_some_and(|n| n.playing);
+        c.ibtn(r(x, y, d, d), '\u{E892}', d * 0.42, Act::Prev, false);
+        c.ibtn(r(x + d + 6., y, d, d), if on { '\u{E769}' } else { '\u{E768}' }, d * 0.48, Act::Play, true);
+        c.ibtn(r(x + 2. * d + 12., y, d, d), '\u{E893}', d * 0.42, Act::Next, false);
+    }
+    fn progress(&self, c: &Ctx, a: R) {
+        let Some(n) = self.now.as_ref().filter(|n| n.len > 0) else { return };
+        let h = c.hit(r(a.x, a.y - 7., a.w, a.h + 14.), Act::Seek);
+        let a = if h { r(a.x, a.y - 1., a.w, a.h + 2.) } else { a };
+        c.bar(a, self.pos() as f32 / n.len as f32, WHITE);
+    }
+    fn v_music(&self, c: &Ctx) {
+        let Some(n) = &self.now else {
+            self.cover_art(c, r(16., 16., 56., 56.), 12.);
+            c.text("Nu se aude nimic", r(86., 22., 190., 22.), 14.5, 600, WHITE, Al::L);
+            c.text("Pornește o piesă în orice aplicație", r(86., 44., 190., 20.), 12., 400, SOFT, Al::L);
+            return;
+        };
+        self.cover_art(c, r(16., 16., 56., 56.), 12.);
+        c.text(&n.title, r(84., 20., 190., 24.), 15., 650, WHITE, Al::L);
+        c.text(&n.artist, r(84., 43., 190., 20.), 12.5, 400, SOFT, Al::L);
+        let l = self.line().map(|i| self.lyr[i].1.as_str()).filter(|s| !s.is_empty());
+        self.controls(c, 16., 88., 32.);
+        c.wrap(l.unwrap_or(if self.lyr.is_empty() { "" } else { "♪" }), r(138., 84., 138., 36.), 12.5, 550, WHITE, Al::L);
+        self.progress(c, r(20., 133., 250., 3.));
+    }
+    fn v_panel(&self, c: &Ctx) { self.tabs(c, self.tab) }
+    fn tabs(&self, c: &Ctx, tab: u8) {
+        for (i, (ic, n)) in [('\u{EC4F}', "Muzică"), ('\u{E950}', "PC"), ('\u{E714}', "Creație")].iter().enumerate() {
+            let w = 40. + self.g.measure(n, 12.5, 600);
+            let x = 14. + [0., 92., 160.][i];
+            let b = r(x, 11., w + 4., 30.);
+            let (on, h) = (tab == i as u8, c.hit(b, Act::Tab(i as u8)));
+            if on || h { c.fill(b, 15., rgb(0xffffff, if on { 0.18 } else { 0.09 })) }
+            let col = if on { WHITE } else { SOFT };
+            c.icon(*ic, r(b.x + 9., b.y, 18., 30.), 14., col);
+            c.text(n, r(b.x + 32., b.y, w, 29.), 12.5, 600, col, Al::L);
+        }
+        c.text(&hm(), r(PW - 90., 11., 72., 30.), 13.5, 600, SOFT, Al::R);
+        match tab { 0 => self.p_music(c), 1 => self.p_pc(c), _ => self.p_make(c) }
+    }
+    fn p_music(&self, c: &Ctx) {
+        self.cover_art(c, r(18., 56., 92., 92.), 16.);
+        let Some(n) = &self.now else {
+            c.text("Nu se aude nimic", r(126., 72., 400., 28.), 18., 600, WHITE, Al::L);
+            c.text("Pornește o piesă în orice aplicație și apare aici.", r(126., 100., 420., 22.), 13., 400, SOFT, Al::L);
+            return;
+        };
+        c.text(&n.title, r(124., 62., 190., 28.), 17.5, 650, WHITE, Al::L);
+        c.text(&n.artist, r(124., 88., 190., 22.), 13., 400, SOFT, Al::L);
+        self.controls(c, 92., 160., 38.);
+        self.progress(c, r(18., 211., 296., 4.));
+        if n.len > 0 {
+            c.text(&mmss(self.pos()), r(18., 186., 60., 20.), 12., 500, DIM, Al::L);
+            c.text(&mmss(n.len), r(254., 186., 60., 20.), 12., 500, DIM, Al::R);
+        }
+        c.fill(r(334., 60., 1., 156.), 0., rgb(0xffffff, 0.12));
+        let b = r(352., 52., PW - 352. - 20., 172.);
+        if self.lyr.is_empty() { c.text("Fără versuri pentru piesa asta", b, 13., 500, DIM, Al::C); return }
+        let cur = self.line().map_or(-1, |i| i as i32);
+        for k in -2..=2i32 {
+            let Some((_, t)) = usize::try_from(cur + k).ok().and_then(|i| self.lyr.get(i)) else { continue };
+            let t = if t.is_empty() { "♪" } else { t };
+            let y = b.y + 69. + k as f32 * 34.;
+            if k == 0 { c.wrap(t, r(b.x, y - 3., b.w, 41.), 14.5, 680, WHITE, Al::L) } else { c.text(t, r(b.x, y, b.w, 34.), 14., 500, rgb(0xffffff, if k.abs() == 1 { 0.5 } else { 0.25 }), Al::L) }
+        }
+    }
+    fn p_pc(&self, c: &Ctx) {
+        let s = &self.st;
+        let w = (PW - 36. - 30.) / 4.;
+        let t = [
+            ("CPU", format!("{:.0}%", s.cpu * 100.), String::new(), Some(&s.hcpu), s.cpu),
+            ("GPU", format!("{:.0}%", s.gpu * 100.), if s.has_gpu() { format!("{}°C", s.temp) } else { "—".into() }, Some(&s.hgpu), s.gpu),
+            ("RAM", format!("{:.1} GB", s.ram.0), format!("din {:.0}", s.ram.1), None, s.ram.0 / s.ram.1.max(1.)),
+            ("VRAM", format!("{:.1} GB", s.vram.0), format!("din {:.0}", s.vram.1), None, s.vram.0 / s.vram.1.max(1.)),
+        ];
+        for (i, (n, v, sub, h, f)) in t.iter().enumerate() {
+            let b = r(18. + i as f32 * (w + 10.), 54., w, 92.);
+            c.fill(b, 15., rgb(0xffffff, 0.07));
+            c.text(n, r(b.x + 12., b.y + 8., 60., 18.), 12., 600, SOFT, Al::L);
+            c.text(sub, r(b.x + w - 82., b.y + 8., 70., 18.), 12., 500, SOFT, Al::R);
+            c.text(v, r(b.x + 12., b.y + 26., w - 20., 30.), 21., 600, WHITE, Al::L);
+            match h { Some(h) => c.spark(h, r(b.x + 12., b.y + 62., w - 24., 20.), ACC), None => c.bar(r(b.x + 12., b.y + 72., w - 24., 5.), *f, ACC) }
+        }
+        c.pill(r(18., 160., 150., 30.), if self.cfg.turbo.is_some() { "Turbo pornit" } else { "Mod turbo" }, Act::Turbo, self.cfg.turbo.is_some());
+        let l = match self.temp { _ if self.sure => "Sigur le șterg?".into(), None => "Calculez…".into(), Some(0) => "Temporare: curat".into(), Some(b) => format!("Curăță {}", size(b)) };
+        c.pill(r(176., 160., 150., 30.), &l, Act::Clean, self.sure);
+        let msg = if self.temp_msg.is_empty() { "Turbo = plan de energie pentru performanță" } else { &self.temp_msg };
+        c.text(msg, r(20., 195., 306., 22.), 12.5, 400, DIM, Al::L);
+        c.text("Cel mai mult RAM", r(346., 154., 274., 18.), 12.5, 600, DIM, Al::L);
+        for (i, (n, v)) in s.top.iter().enumerate() {
+            let b = r(346. + (i % 2) as f32 * 140., 174. + (i / 2) as f32 * 22., 134., 20.);
+            c.text(n, r(b.x, b.y, 78., 20.), 12.5, 500, WHITE, Al::L);
+            c.text(&format!("{v:.1} GB"), r(b.x + 70., b.y, 62., 20.), 12.5, 400, SOFT, Al::R);
+        }
+    }
+    fn p_make(&self, c: &Ctx) {
+        let b = r(18., 54., PW - 36. - 92., 36.);
+        c.fill(b, 18., rgb(0x000000, 0.22));
+        c.text(if self.url.is_empty() { "Copiază un link video și apasă Lipește" } else { &self.url }, r(b.x + 16., b.y, b.w - 30., 35.), 13., 500, if self.url.is_empty() { DIM } else { WHITE }, Al::L);
+        c.pill(r(PW - 18. - 84., 54., 84., 36.), "Lipește", Act::Paste, false);
+        for (i, (n, x, w)) in [("1080p", 18., 66.), ("4K", 90., 50.), ("Doar sunet", 146., 96.)].iter().enumerate() { c.pill(r(*x, 102., *w, 30.), n, Act::Fmt(i as u8), self.cfg.fmt == i as u8) }
+        c.pill(r(258., 102., 130., 30.), if self.cfg.premiere { "Pentru Premiere ✓" } else { "Pentru Premiere" }, Act::Prem, self.cfg.premiere);
+        if !self.url.is_empty() { c.pill(r(PW - 18. - 110., 102., 110., 30.), if self.busy { "Se descarcă" } else { "Descarcă" }, Act::Download, !self.busy) }
+        if let Some((p, s)) = &self.dl {
+            if *p >= 0. { c.bar(r(18., 148., PW - 36., 5.), *p, ACC) }
+            c.text(s, r(20., 156., PW - 40., 22.), 12.5, 500, SOFT, Al::L);
+        }
+        c.pill(r(18., 188., 150., 30.), "Captură de ecran", Act::Shot, false);
+        c.pill(r(176., 188., 160., 30.), "Deschide folderul", Act::Folder, false);
+    }
+    fn v_search(&self, c: &Ctx) {
+        self.v_field(c, if self.city { "Scrie orașul tău și apasă Enter" } else { "Caută aplicații și fișiere" });
+        if !self.city_msg.is_empty() { c.text(self.city_msg, r(300., 0., SW_ - 320., 58.), 12.5, 500, SOFT, Al::R) }
+        self.v_results(c, SW_, 60.);
+    }
+    /// Randul in care se scrie, cu textul ales si cursorul.
+    fn v_field(&self, c: &Ctx, hint: &str) {
+        c.icon(if self.city { '\u{E707}' } else { '\u{E721}' }, r(18., 0., 30., 60.), 19., SOFT);
+        let t = &self.q.s;
+        let at = |i| FX - self.off + self.g.caret(t, i, 19., 500);
+        c.inside(r(FX - 1., 0., self.field_w() + 2., 60.), || {
+            let (a, b) = self.q.sel();
+            if a != b { let x = at(a); c.fill(r(x, 17., at(b) - x, 26.), 4., Col { a: 0.36, ..ACC }) }
+            if t.is_empty() { c.text(hint, r(FX + 2., 0., 500., 58.), 19., 400, DIM, Al::L) } else { c.text(t, r(FX - self.off, 0., 9000., 58.), 19., 500, WHITE, Al::L) }
+            if self.lit { c.fill(r(at(self.q.cur), 19., 1.5, 22.), 0., ACC) }
+        });
+    }
+    fn v_results(&self, c: &Ctx, w: f32, y: f32) {
+        for (i, x) in self.res.iter().enumerate() {
+            let b = r(8., y + i as f32 * 46., w - 16., 44.);
+            let h = c.hit(b, Act::Res(i));
+            if i == self.sel { c.fill(b, 13., rgb(0xffffff, 0.16)) } else if h { c.fill(b, 13., rgb(0xffffff, 0.08)) }
+            let ic = r(b.x + 10., b.y + 6., 32., 32.);
+            let (n, d): (String, String) = match x {
+                Res::App(i) => {
+                    let a = &self.apps[*i];
+                    if let Some(Some(p)) = self.icons.get(&a.id) { c.image(p, ic, 0.) }
+                    (a.name.clone(), "Aplicație".into())
+                }
+                Res::File(p) => {
+                    c.icon(if p.extension().is_none() { '\u{E8B7}' } else { '\u{E8A5}' }, ic, 19., ACC);
+                    ({ let n = p.file_name().unwrap_or_default().to_string_lossy(); n.strip_suffix(".lnk").or(n.strip_suffix(".url")).unwrap_or(&n).into() }, p.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into())
+                }
+                Res::Web => { c.icon('\u{E774}', ic, 19., ACC); (format!("Caută „{}” pe Google", self.q.s.trim()), String::new()) }
+            };
+            c.text(&n, r(b.x + 54., b.y, b.w - 204., 43.), 14.5, 550, WHITE, Al::L);
+            c.text(&d, r(b.x + b.w - 144., b.y, 128., 43.), 12., 400, DIM, Al::R);
+        }
+    }
+}
+fn size(b: u64) -> String { let m = b as f64 / 1048576.; if m >= 1024. { format!("{:.1} GB", m / 1024.) } else { format!("{m:.0} MB") } }

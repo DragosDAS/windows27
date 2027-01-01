@@ -1,0 +1,9 @@
+/target
+
+# the built program
+/Abur.*
+
+# personal settings and logs
+/abur.json
+/fisiere.json
+/abur.log

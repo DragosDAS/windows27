@@ -1,0 +1,369 @@
+//! Meniul Start: cautare, toate aplicatiile, cele fixate, foldere si oprirea PC-ului, intr-o singura vedere.
+use super::*;
+
+pub enum Row { Head(char), App(usize) }
+/// Iconita fixata pe care o tragi.
+pub struct Hold { i: usize, from: (f32, f32), grab: (f32, f32), on: bool }
+#[derive(Default)]
+pub struct Menu {
+    pub on: bool, rows: Vec<Row>, y: f32, to: f32, pub live: bool, mv: Vec<(f32, f32)>, pub hold: Option<Hold>,
+    /// butoanele de oprire sunt la vedere
+    pow: bool, /// ales din sageti: (fixate sau lista, al catelea)
+    cur: Option<(bool, usize)>, bar: Option<f32>, back: HWND, who: String,
+}
+
+pub const MW: f32 = 720.;
+const MH: f32 = 584.;
+/// lista din stanga
+const LIST: R = r(10., 100., 256., 418.);
+const ROW: f32 = 38.;
+const HEAD: f32 = 28.;
+/// grila din dreapta
+const GX: f32 = 284.;
+const CW: f32 = 105.;
+const CH: f32 = 85.;
+const MAX: usize = 16;
+const DIRS: [(char, &str); 5] = [('\u{E896}', "Descărcări"), ('\u{E8A5}', "Documente"), ('\u{E8B9}', "Imagini"), ('\u{E714}', "Video"), ('\u{E977}', "Acest PC")];
+const POWER: [(&str, f32); 4] = [("Blochează", 88.), ("Repaus", 76.), ("Repornește", 96.), ("Oprește", 82.)];
+
+fn slot(i: usize) -> (f32, f32) { (GX + (i % 4) as f32 * CW, LIST.y + (i / 4) as f32 * CH) }
+fn letter(s: &str) -> char {
+    let c = s.chars().next().unwrap_or('#').to_uppercase().next().unwrap_or('#');
+    match c { 'Ă' | 'Â' => 'A', 'Î' => 'I', 'Ș' | 'Ş' => 'S', 'Ț' | 'Ţ' => 'T', c if c.is_alphabetic() => c, _ => '#' }
+}
+
+impl App {
+    pub fn start_open(&mut self) {
+        if self.menu.on { return }
+        #[cfg(feature = "probe")]
+        let t = std::time::Instant::now();
+        if self.search.shown.get() { self.search_close() }
+        self.fly_close(); self.panel_close(); self.tip.show(false);
+        self.host = K::Start;
+        self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
+        self.off = 0.; self.lit = true; self.idle = 0; self.blink();
+        let who = if self.menu.who.is_empty() { sys::user() } else { std::mem::take(&mut self.menu.who) };
+        self.menu = Menu { on: true, back: unsafe { GetForegroundWindow() }, who, ..Default::default() };
+        self.start_fill();
+        // ce s-a instalat intre timp apare singur, fara sa asteptam dupa lista
+        if tick() - self.listed > 60_000 { self.listed = tick(); std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), vec![]))); }
+        // dock-ul vine si el, chiar daca o aplicatie e pe tot ecranul
+        self.peek = true;
+        self.recheck();
+        timer(self.ctl, T::Peek, 900);
+        let _ = self.start.size(MW, MH);
+        let (m, s) = sys::primary();
+        let (w, h) = self.start.px();
+        self.start.hover = None;
+        self.draw(K::Start);
+        self.start.place((m.left + m.right - w) / 2, self.dock_zone().top - h - (8. * s) as i32, HWND_TOPMOST);
+        let _ = self.start.pop(&self.g, true, 220, (0.5, 1.));
+        self.start.show(true);
+        stop(self.ctl, T::Gone);
+        sys::front(self.start.hwnd);
+        #[cfg(feature = "probe")]
+        crate::log(&format!("start: deschis in {:?}, {} aplicatii", t.elapsed(), self.apps.len()));
+    }
+    /// `back`: fereastra de dinainte redevine activa.
+    pub fn start_close(&mut self, back: bool) {
+        if !self.menu.on { return }
+        self.menu.on = false;
+        self.menu.live = false;
+        self.menu.hold = None;
+        stop(self.ctl, T::Blink);
+        if self.pull { self.let_go() }
+        tools::GEN.fetch_add(1, SeqCst);
+        self.tip.show(false);
+        let _ = self.start.pop(&self.g, false, 120, (0.5, 1.));
+        if back && !self.menu.back.is_invalid() { unsafe { let _ = SetForegroundWindow(self.menu.back); } }
+        timer(self.ctl, T::Gone, 130);
+        timer(self.ctl, T::Peek, 300);
+    }
+    pub fn start_gone(&mut self) {
+        if self.menu.on { return }
+        self.start.show(false);
+        self.start.free();
+        self.files.clear(); self.res.clear(); self.menu.rows.clear(); self.menu.mv.clear();
+        timer(self.ctl, T::Trim, 5_000);
+    }
+    /// A venit o lista noua de aplicatii cat meniul e deschis.
+    pub fn start_again(&mut self) { let y = self.menu.y; self.menu.hold = None; self.menu.cur = None; self.start.hover = None; self.start_fill(); self.menu.y = y.min(self.most()); self.menu.to = self.menu.y; self.draw(K::Start) }
+    pub fn start_fill(&mut self) {
+        if self.cfg.start.is_none() && !self.apps.is_empty() {
+            // prima data: ce ai in dock, apoi ce deschizi cel mai des
+            let mut v: Vec<Pin> = self.cfg.pins.iter().flatten().cloned().collect();
+            for (id, n) in sys::used() {
+                if v.len() >= 12 || n < 3 { break }
+                if let Some(a) = self.apps.iter().find(|a| sys::same(&a.id, &id) || sys::same(&a.target, &id)) { if !v.iter().any(|p| sys::same(&p.id, &a.id)) { v.push(Pin { name: a.name.clone(), id: a.id.clone() }) } }
+            }
+            v.truncate(MAX);
+            self.cfg.start = Some(v);
+            self.cfg.save();
+        }
+        let mut last = '\0';
+        self.menu.rows.clear();
+        let mut all: Vec<(char, usize)> = self.apps.iter().enumerate().map(|(i, a)| (letter(&a.name), i)).collect();
+        all.sort_by_key(|x| (x.0 != '#', x.0));
+        for (c, i) in all { if c != last { self.menu.rows.push(Row::Head(c)); last = c } self.menu.rows.push(Row::App(i)) }
+        let pins: Vec<String> = self.start_pins().iter().map(|p| p.id.clone()).collect();
+        self.menu.mv = (0..pins.len()).map(slot).collect();
+        self.want_icons(pins, 40);
+        self.want_icons(self.apps.iter().map(|a| a.id.clone()).collect(), 24);
+    }
+    fn start_pins(&self) -> &[Pin] { let v = self.cfg.start.as_deref().unwrap_or(&[]); &v[..v.len().min(MAX)] }
+    fn tall(&self) -> f32 { self.menu.rows.iter().map(|r| if matches!(r, Row::Head(_)) { HEAD } else { ROW }).sum() }
+    fn most(&self) -> f32 { (self.tall() - LIST.h).max(0.) }
+    /// Bara de derulare: (unde incepe, cat e de lunga).
+    fn thumb(&self) -> (f32, f32) { let n = (LIST.h * LIST.h / self.tall().max(1.)).max(36.); (LIST.y + (LIST.h - n) * self.menu.y / self.most().max(1.), n) }
+    fn wake(&mut self) { if !self.menu.live && !self.moving { self.then = std::time::Instant::now() } self.menu.live = true }
+    pub fn start_wheel(&mut self, d: i16) {
+        if !self.q.s.is_empty() { return }
+        self.menu.to = (self.menu.to - d as f32 / 120. * 3. * ROW).clamp(0., self.most());
+        self.wake();
+    }
+    /// Un cadru de miscare: lista care curge si iconitele care isi fac loc.
+    pub fn start_step(&mut self, dt: f32) {
+        let k = |t: f32| 1. - (-dt / t).exp();
+        let (y, to) = (self.menu.y, self.menu.to);
+        let mut busy = ease(&mut self.menu.y, to, k(0.06), 0.4);
+        let roll = y != self.menu.y;
+        let held = self.menu.hold.as_ref().filter(|h| h.on).map(|h| h.i);
+        let mut grid = held.is_some();
+        for (i, m) in self.menu.mv.iter_mut().enumerate() {
+            if Some(i) == held { continue }
+            let s = slot(i);
+            let a = ease(&mut m.0, s.0, k(0.06), 0.3) | ease(&mut m.1, s.1, k(0.06), 0.3);
+            busy |= a; grid |= a;
+        }
+        self.menu.live = busy;
+        if !self.q.s.is_empty() { return }
+        if roll {
+            // ce e sub mouse se schimba si cand sta mouse-ul pe loc
+            let (c, w) = (sys::cursor(), self.start.rect());
+            let p = ((c.x - w.left) as f32 / self.start.s, (c.y - w.top) as f32 / self.start.s);
+            if LIST.has(p) { self.start.hover = self.row_at(p.1).map(Act::Row) }
+            self.start_part(r(LIST.x, LIST.y, LIST.w + 6., LIST.h));
+        }
+        if grid || !busy { self.start_part(r(GX - 8., LIST.y - 8., MW - GX + 6., CH * 4. + 10.)) }
+    }
+    fn start_part(&mut self, a: R) {
+        // SAFETY: la fel ca in `draw`: desenul citeste restul starii, nu fereastra pe care o deseneaza.
+        let gl = unsafe { &mut *(&mut self.start as *mut Glass) };
+        let me = &*self;
+        gl.draw_in(&me.g, a, |c| me.v_start(c));
+    }
+    fn row_at(&self, y: f32) -> Option<usize> {
+        let mut t = LIST.y - self.menu.y;
+        for x in &self.menu.rows { let h = if matches!(x, Row::Head(_)) { HEAD } else { ROW }; if y >= t && y < t + h { return match x { Row::App(i) => Some(*i), _ => None } } t += h }
+        None
+    }
+
+    // ---------- mouse ----------
+    /// Spune daca apasarea a fost folosita aici.
+    pub fn start_down(&mut self, p: (f32, f32), act: Option<Act>) -> bool {
+        match act {
+            Some(Act::Pin(i)) => { let m = self.menu.mv[i]; self.menu.hold = Some(Hold { i, from: p, grab: (p.0 - m.0, p.1 - m.1), on: false }); false }
+            Some(Act::Roll) => { let (t, n) = self.thumb(); self.menu.bar = Some(if p.1 >= t && p.1 < t + n { p.1 - t } else { n / 2. }); self.start_drag(p); true }
+            _ => { if self.menu.pow && !matches!(act, Some(Act::Power(_))) { self.menu.pow = false; self.draw(K::Start) } false }
+        }
+    }
+    pub fn start_dragging(&self) -> bool { self.menu.bar.is_some() || self.menu.hold.is_some() }
+    pub fn start_drag(&mut self, p: (f32, f32)) {
+        if let Some(g) = self.menu.bar {
+            let n = self.thumb().1;
+            self.menu.to = ((p.1 - g - LIST.y) / (LIST.h - n) * self.most()).clamp(0., self.most());
+            self.menu.y = self.menu.to;
+            return self.start_part(r(LIST.x, LIST.y, LIST.w + 6., LIST.h));
+        }
+        let n = self.menu.mv.len();
+        let Some(h) = &mut self.menu.hold else { return };
+        if !h.on {
+            if (p.0 - h.from.0).abs() + (p.1 - h.from.1).abs() < 7. { return }
+            h.on = true;
+            self.start.hover = None;
+        }
+        let at = (p.0 - h.grab.0, p.1 - h.grab.1);
+        let (cx, cy) = (((at.0 - GX) / CW).round().clamp(0., 3.) as usize, ((at.1 - LIST.y) / CH).round().clamp(0., 3.) as usize);
+        let to = (cy * 4 + cx).min(n - 1);
+        if to != h.i {
+            let v = self.cfg.start.as_mut().unwrap();
+            let x = v.remove(h.i); v.insert(to, x);
+            let m = self.menu.mv.remove(h.i); self.menu.mv.insert(to, m);
+            h.i = to;
+        }
+        self.menu.mv[to] = at;
+        self.wake();
+    }
+    /// S-a ridicat butonul; spune daca a fost o tragere, nu un clic.
+    pub fn start_drop(&mut self) -> bool {
+        if self.menu.bar.take().is_some() { return true }
+        let Some(h) = self.menu.hold.take() else { return false };
+        if h.on { self.down = None; self.cfg.save(); self.wake() }
+        h.on
+    }
+
+    // ---------- tastatura ----------
+    /// Sageti si Enter cat timp nu s-a scris nimic.
+    pub fn start_key(&mut self, v: VIRTUAL_KEY) -> bool {
+        if !self.q.s.is_empty() { return false }
+        let (pins, n) = (self.menu.mv.len(), self.menu.rows.len());
+        let app = |rows: &[Row], i: usize, by: i32| { let mut i = i as i32 + by; while i >= 0 && i < n as i32 { if matches!(rows[i as usize], Row::App(_)) { return Some(i as usize) } i += by.signum() } None };
+        let rows = &self.menu.rows;
+        // primul rand vizibil din lista
+        let top = { let (mut t, mut f) = (0., 0); for (i, x) in rows.iter().enumerate() { if t >= self.menu.to && matches!(x, Row::App(_)) { f = i; break } t += if matches!(x, Row::Head(_)) { HEAD } else { ROW } } f };
+        let side = (n > 0).then_some((true, top));
+        let next = match (self.menu.cur, v) {
+            (None, VK_LEFT) => side,
+            (None, VK_DOWN | VK_RIGHT | VK_UP | VK_TAB) => if pins > 0 { Some((false, 0)) } else { side },
+            (Some((false, i)), VK_LEFT) => if i % 4 == 0 { side } else { Some((false, i - 1)) },
+            (Some((false, i)), VK_RIGHT) => Some((false, (i + 1).min(pins - 1))),
+            (Some((false, i)), VK_DOWN) => Some((false, if i + 4 < pins { i + 4 } else { i })),
+            (Some((false, i)), VK_UP) => Some((false, if i >= 4 { i - 4 } else { i })),
+            (Some((false, _)), VK_TAB) => side,
+            (Some((true, i)), VK_DOWN) => app(rows, i, 1).map(|i| (true, i)).or(self.menu.cur),
+            (Some((true, i)), VK_UP) => app(rows, i, -1).map(|i| (true, i)).or(self.menu.cur),
+            (Some((true, i)), VK_NEXT) => app(rows, (i + 10).min(n.saturating_sub(2)), 1).map(|i| (true, i)).or(self.menu.cur),
+            (Some((true, i)), VK_PRIOR) => app(rows, i.saturating_sub(10).max(1), -1).or(app(rows, 0, 1)).map(|i| (true, i)),
+            (Some((true, i)), VK_RIGHT | VK_TAB) => if pins > 0 { Some((false, 0)) } else { Some((true, i)) },
+            (Some((z, i)), VK_RETURN) => {
+                let id = if z { match rows[i] { Row::App(a) => self.apps[a].id.clone(), _ => return true } } else { self.start_pins()[i].id.clone() };
+                self.start_run(&id);
+                return true;
+            }
+            _ => return false,
+        };
+        self.menu.cur = next;
+        if let Some((true, i)) = next {
+            let t: f32 = self.menu.rows[..i].iter().map(|r| if matches!(r, Row::Head(_)) { HEAD } else { ROW }).sum();
+            if t - HEAD < self.menu.to { self.menu.to = (t - HEAD).max(0.) } else if t + ROW > self.menu.to + LIST.h { self.menu.to = t + ROW - LIST.h }
+            if self.menu.to != self.menu.y { self.wake() }
+        }
+        self.draw(K::Start);
+        true
+    }
+    fn start_run(&mut self, id: &str) { sys::open(&apps::path(id)); self.start_close(false) }
+    pub fn start_act(&mut self, a: Act) {
+        match a {
+            Act::Pin(i) => { let id = self.start_pins()[i].id.clone(); self.start_run(&id) }
+            Act::Row(i) => { let id = self.apps[i].id.clone(); self.start_run(&id) }
+            Act::Dir(i) => {
+                let f = [&FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Videos];
+                match f.get(i as usize) { Some(f) => sys::open(&sys::folder(f).to_string_lossy()), None => sys::open("shell:MyComputerFolder") }
+                self.start_close(false);
+            }
+            Act::Power(9) => { self.menu.pow = !self.menu.pow; self.draw(K::Start) }
+            Act::Power(n) => { self.start_close(false); sys::power(n) }
+            _ => {}
+        }
+    }
+    pub fn start_menu(&mut self) {
+        let (name, id) = match self.start.hover {
+            Some(Act::Pin(i)) => { let p = &self.start_pins()[i]; (p.name.clone(), p.id.clone()) }
+            Some(Act::Row(i)) => (self.apps[i].name.clone(), self.apps[i].id.clone()),
+            Some(Act::Res(i)) => match self.res.get(i) { Some(super::Res::App(a)) => (self.apps[*a].name.clone(), self.apps[*a].id.clone()), _ => return },
+            _ => return,
+        };
+        let has = |v: &Option<Vec<Pin>>| v.iter().flatten().any(|p| p.id == id);
+        let (here, dock) = (has(&self.cfg.start), has(&self.cfg.pins));
+        let file = self.apps.iter().find(|a| a.id == id).map(|a| a.target.clone()).filter(|t| t.contains(":\\"));
+        let mut m: Vec<(&str, u8)> = vec![("Deschide ca administrator", 0), ("", 9)];
+        if here { m.push(("Scoate din Start", 1)) } else if self.menu.mv.len() < MAX { m.push(("Fixează în Start", 1)) }
+        m.push((if dock { "Scoate din dock" } else { "Păstrează în dock" }, 2));
+        m.push(("", 9));
+        if file.is_some() { m.push(("Arată fișierul în folder", 3)) }
+        m.push(("Dezinstalează…", 4));
+        let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
+        let Some(n) = sys::menu(self.start.hwnd, &v) else { return };
+        let flip = |v: &mut Option<Vec<Pin>>, on: bool| { let v = v.get_or_insert_default(); if on { v.retain(|p| p.id != id) } else { v.push(Pin { name: name.clone(), id: id.clone() }) } };
+        match m[n].1 {
+            0 => { sys::open_admin(&apps::path(&id)); self.start_close(false) }
+            1 => { flip(&mut self.cfg.start, here); self.cfg.save(); self.start_again() }
+            2 => { flip(&mut self.cfg.pins, dock); self.cfg.save(); self.refresh() }
+            3 => { if let Some(f) = file { sys::reveal(&f) } self.start_close(false) }
+            _ => { sys::open("ms-settings:appsfeatures"); self.start_close(false) }
+        }
+    }
+
+    // ---------- desen ----------
+    pub fn v_start(&self, c: &Ctx) {
+        self.v_field(c, "Scrie ca să cauți aplicații și fișiere");
+        c.fill(r(16., 60., MW - 32., 1.), 0., rgb(0xffffff, 0.12));
+        if self.q.s.is_empty() { self.v_apps(c); self.v_pins(c) } else { self.v_results(c, MW, 66.) }
+        self.v_foot(c);
+    }
+    fn mark(&self, c: &Ctx, b: R, rad: f32, over: bool, cur: bool) {
+        if cur { c.fill(b, rad, rgb(0xffffff, 0.18)) } else if over { c.fill(b, rad, rgb(0xffffff, 0.11)) }
+    }
+    fn v_apps(&self, c: &Ctx) {
+        c.text("Toate aplicațiile", r(LIST.x + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
+        if self.menu.rows.is_empty() { return c.text("Se încarcă…", r(LIST.x + 12., LIST.y, 200., 30.), 13., 400, DIM, Al::L) }
+        c.inside(LIST, || {
+            let mut y = LIST.y - self.menu.y;
+            for (n, x) in self.menu.rows.iter().enumerate() {
+                let h = if matches!(x, Row::Head(_)) { HEAD } else { ROW };
+                let t = y;
+                y += h;
+                if t + h <= LIST.y { continue }
+                if t >= LIST.y + LIST.h { break }
+                match x {
+                    Row::Head(l) => c.text(&l.to_string(), r(LIST.x + 13., t + 6., 40., 20.), 12., 650, ACC, Al::L),
+                    Row::App(i) => {
+                        let b = r(LIST.x, t, LIST.w - 12., ROW);
+                        let (a, z) = (t.max(LIST.y), (t + ROW).min(LIST.y + LIST.h));
+                        let over = c.hit(r(b.x, a, b.w, z - a), Act::Row(*i));
+                        self.mark(c, r(b.x, b.y + 1., b.w, ROW - 2.), 10., over, self.menu.cur == Some((true, n)));
+                        let app = &self.apps[*i];
+                        if let Some(Some(p)) = self.icons.get(&sized(&app.id, 24)) { c.image(p, r(b.x + 11., (b.y + 7.).round(), 24., 24.), 0.) }
+                        c.text(&app.name, r(b.x + 46., b.y, b.w - 54., ROW - 1.), 13.5, 450, WHITE, Al::L);
+                    }
+                }
+            }
+        });
+        if self.most() > 0. {
+            let (t, n) = self.thumb();
+            let over = c.hit(r(LIST.x + LIST.w - 10., LIST.y, 14., LIST.h), Act::Roll) || self.menu.bar.is_some();
+            let w = if over { 6. } else { 3. };
+            c.fill(r(LIST.x + LIST.w - 1. - w / 2. - 2., t, w, n), w / 2., rgb(0xffffff, if over { 0.5 } else { 0.26 }));
+        }
+    }
+    fn v_pins(&self, c: &Ctx) {
+        c.text("Fixate", r(GX + 12., 70., 200., 26.), 12.5, 600, SOFT, Al::L);
+        let pins = self.start_pins();
+        if pins.is_empty() { c.wrap("Clic dreapta pe o aplicație din listă și alege „Fixează în Start”.", r(GX + 12., LIST.y + 4., 380., 50.), 13., 400, DIM, Al::L) }
+        let held = self.menu.hold.as_ref().filter(|h| h.on).map(|h| h.i);
+        for i in (0..pins.len()).filter(|i| Some(*i) != held).chain(held) {
+            let (Some(p), Some(m)) = (pins.get(i), self.menu.mv.get(i)) else { continue };
+            let b = r(m.0, m.1, CW, CH).inset(2.);
+            let over = c.hit(b, Act::Pin(i)) && held.is_none();
+            if Some(i) == held { c.fill(b, 14., rgb(0xffffff, 0.24)) } else { self.mark(c, b, 14., over, self.menu.cur == Some((false, i))) }
+            let ic = r((b.x + (b.w - 40.) / 2.).round(), (b.y + 10.).round(), 40., 40.);
+            match self.icons.get(&sized(&p.id, 40)) {
+                Some(Some(x)) => c.image(x, ic, 0.),
+                Some(None) => { c.fill(ic.inset(2.), 10., rgb(0xffffff, 0.18)); c.text(&p.name.chars().take(1).collect::<String>().to_uppercase(), ic, 17., 600, WHITE, Al::C) }
+                None => {}
+            }
+            c.text(&p.name, r(b.x + 5., b.y + 54., b.w - 10., 20.), 12., 500, WHITE, Al::C);
+        }
+        for (i, (ch, t)) in DIRS.iter().enumerate() {
+            let b = r(GX + i as f32 * 84., 460., 80., 54.);
+            let over = c.hit(b, Act::Dir(i as u8));
+            c.fill(b, 13., rgb(0xffffff, if over { 0.17 } else { 0.08 }));
+            c.icon(*ch, r(b.x, b.y + 7., b.w, 22.), 16., ACC);
+            c.text(t, r(b.x + 2., b.y + 30., b.w - 4., 18.), 11.5, 500, WHITE, Al::C);
+        }
+    }
+    fn v_foot(&self, c: &Ctx) {
+        let y = MH - 58.;
+        c.fill(r(16., y, MW - 32., 1.), 0., rgb(0xffffff, 0.12));
+        let b = r(20., y + 12., 34., 34.);
+        c.fill(b, 17., Col { a: 0.34, ..ACC });
+        c.text(&self.menu.who.chars().take(1).collect::<String>().to_uppercase(), r(b.x, b.y - 1., b.w, b.h), 15., 650, WHITE, Al::C);
+        c.text(&self.menu.who, r(64., y + 12., 200., 33.), 13.5, 550, WHITE, Al::L);
+        let x = MW - 20. - 36.;
+        c.ibtn(r(x, y + 11., 36., 36.), if self.menu.pow { '\u{E711}' } else { '\u{E7E8}' }, if self.menu.pow { 12. } else { 16. }, Act::Power(9), self.menu.pow);
+        if self.menu.pow {
+            let mut x = x - 8.;
+            for (i, (t, w)) in POWER.iter().enumerate().rev() { x -= w; c.pill(r(x, y + 13., *w, 32.), t, Act::Power(i as u8), false); x -= 8. }
+        } else { c.ibtn(r(x - 42., y + 11., 36., 36.), '\u{E713}', 16., Act::Sets, false) }
+    }
+}

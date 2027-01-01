@@ -1,0 +1,60 @@
+#![windows_subsystem = "windows"]
+#![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals)]
+mod app; mod apps; mod edit; mod gfx; mod keys; mod media; mod net; mod sound; mod stats; mod sys; mod tools; mod tray;
+use std::io::Write;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
+
+/// Calea oficiala RivaTuner de a cere "nu te atasa la mine" (vezi build.rs).
+#[no_mangle]
+#[used]
+pub static RTSSHooksCompatibility: u32 = 0;
+
+pub fn log(s: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(sys::here().join("abur.log")) { let _ = writeln!(f, "{s}"); }
+}
+#[cfg(feature = "probe")]
+pub fn mem(s: &str) {
+    use windows::Win32::System::ProcessStatus::*;
+    unsafe {
+        let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+        let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as _, size_of_val(&c) as u32);
+        log(&format!("{s}: {:.1} MB", c.PrivateUsage as f32 / 1048576.));
+    }
+}
+#[cfg(not(feature = "probe"))]
+pub fn mem(_: &str) {}
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if apps::helper(&a) { return }
+    // proba izolata: cat ocupa un proces gol cu fereastra, cu RivaTuner pornit
+    #[cfg(feature = "probe")]
+    if a.get(1).is_some_and(|x| x == "--mem") {
+        unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let _ = windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow(); }
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        mem("proba");
+        return;
+    }
+    // paznicul: daca aplicatia moare oricum, taskbar-ul Windows tot se intoarce
+    if a.len() == 3 && a[1] == "--guard" {
+        unsafe {
+            if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, a[2].parse().unwrap_or(0)) { sys::trim(); WaitForSingleObject(p, INFINITE); }
+        }
+        sys::restore();
+        return;
+    }
+    mem("intrare");
+    unsafe {
+        let _ = CreateMutexW(None, true, w!("Abur.unic"));
+        if GetLastError() == ERROR_ALREADY_EXISTS { return }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        mem("dpi");
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    std::panic::set_hook(Box::new(|i| { sys::restore(); log(&format!("panica: {i}")) }));
+    mem("start");
+    if let Err(e) = app::run() { sys::restore(); log(&format!("eroare: {e}")) }
+}
