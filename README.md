@@ -71,7 +71,7 @@ Right-click an empty part of the dock for widgets, **Start with Windows** and **
 
 - Nothing in Windows is replaced for good. The taskbar comes back when you quit, and a tiny helper process brings it back even if Abur crashes.
 - For the glass look, turn on **Settings › Personalization › Colors › Transparency effects**.
-- Abur listens for a few keys (below) and is not signed, so an antivirus may warn you about it.
+- Abur listens for a few keys (below) and is not signed, so Microsoft Defender may mistake it for malware and quarantine it. All the code is here if you want to check it first.
 
 ## Shortcuts
 
