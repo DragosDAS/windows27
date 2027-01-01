@@ -246,6 +246,9 @@ impl Ctx<'_> {
     }
 }
 
+/// Cat de inchisa vrei sticla: 0 normal, 1 mai limpede, 2 mai inchis.
+pub static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub struct Glass {
     pub hwnd: HWND,
     _target: DesktopWindowTarget,
@@ -400,7 +403,8 @@ impl Glass {
                 let c = Ctx { g, dc, hover: self.hover, hits: Default::default() };
                 let all = r(0., 0., self.w, self.h);
                 // voal inchis pentru lizibilitate, apoi lumina de sus si muchia sticlei
-                c.fill(all, self.rad, rgb(0x0d1017, if self.blur { self.veil } else { self.veil.max(0.68) }));
+                let veil = (self.veil * [1., 0.6, 1.5][GLASS.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]).min(0.92);
+                c.fill(all, self.rad, rgb(0x0d1017, if self.blur { veil } else { veil.max(0.68) }));
                 if let Some(t) = self.tint { c.grad(all, self.rad, rgb(t, 0.30), rgb(t, 0.06), false) }
                 c.grad(all, self.rad, rgb(0xffffff, 0.09), rgb(0xffffff, 0.015), false);
                 c.grad(all.inset(0.5), self.rad - 0.5, rgb(0xffffff, 0.38), rgb(0xffffff, 0.09), true);
