@@ -71,7 +71,7 @@ enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Ico
 const KS: [K; 17] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky];
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Work, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift }
 
 struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
 thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
@@ -363,8 +363,8 @@ impl App {
     /// Pozitiile tuturor ferestrelor, pe monitorul principal.
     fn layout(&mut self) {
         let (m, s) = sys::primary();
+        sys::taskbar_auto(true);
         sys::taskbar_show(false);
-        sys::work_area(true);
         unsafe {
             let w = (m.right - m.left) / 4;
             let _ = SetWindowPos(self.trig, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.top, w, 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -427,7 +427,7 @@ impl App {
             },
             (K::Ctl, A_MIN) => { if e.w == 1 { self.put_away(e.h) } if e.w == 1 && e.h == self.active { self.active = HWND::default(); self.go() } timer(self.ctl, T::Check, 60) }
             (K::Ctl, A_MOVE) => timer(self.ctl, T::Check, 60),
-            (K::Ctl, WM_SETTINGCHANGE) => { if e.w == SPI_SETWORKAREA.0 as usize { timer(self.ctl, T::Work, 250) } else if e.w == 0 { self.blur() } }
+            (K::Ctl, WM_SETTINGCHANGE) => { if e.w == 0 { self.blur() } }
             (K::Foot, WM_MOUSEMOVE) => if !self.peek { timer(self.ctl, T::Foot, if self.cov == Cover::Fullscreen { 320 } else { 90 }) },
             (K::Foot, WM_MOUSELEAVE) => stop(self.ctl, T::Foot),
             (K::Foot, WM_LBUTTONDOWN) => self.peek_open(),
@@ -599,7 +599,6 @@ impl App {
                 if self.away >= 4 || (self.away > 0 && sys::button_down()) { self.fly_close() } else { if k == K::Sound { self.level() } timer(self.ctl, T::Fly, 200) }
             },
             x if x == T::DockHide as usize => if !self.dock_on { self.dock.show(false) },
-            x if x == T::Work as usize => sys::work_area(true),
             x if x == T::Arm as usize => { self.sure = false; self.draw(K::Panel) }
             x if x == T::Trim as usize => { self.g.tidy(); crate::mem("curatat"); sys::trim() }
             _ => {}

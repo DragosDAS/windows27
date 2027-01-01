@@ -30,7 +30,7 @@ pub fn taskbar_show(on: bool) {
     if let Some(h) = taskbar() { unsafe { let _ = ShowWindow(h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
 }
 /// Desktopul Windows asa cum era inainte de noi.
-pub fn restore() { taskbar_show(true); work_area(false); }
+pub fn restore() { taskbar_show(true); taskbar_auto(false); }
 
 /// Monitorul principal: dreptunghi complet si scara.
 pub fn primary() -> (RECT, f32) {
@@ -51,25 +51,18 @@ pub fn appbar(hwnd: HWND, msg: u32, on: bool) {
         SHAppBarMessage(if on { ABM_NEW } else { ABM_REMOVE }, &mut d);
     }
 }
-/// Cu dock-ul nostru, ferestrele maximizate folosesc tot monitorul. La iesire punem la loc spatiul taskbar-ului.
-pub fn work_area(full: bool) {
-    unsafe {
-        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(m, &mut i);
-        let mut want = i.rcMonitor;
-        if !full {
-            let mut t = RECT::default();
-            if let Some(h) = taskbar() { let _ = GetWindowRect(h, &mut t); }
-            // o bara care se ascunde singura nu ocupa loc
-            let mut b = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
-            if SHAppBarMessage(ABM_GETSTATE, &mut b) as u32 & ABS_AUTOHIDE == 0 { want.bottom -= (t.bottom - t.top).clamp(0, 200) }
-        }
-        if i.rcWork != want {
-            let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut want as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            // anuntam pe toata lumea fara sa asteptam raspuns
-            let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
-        }
+/// Cat suntem porniti, bara din Explorer "se ascunde singura": asa chiar el lasa tot ecranul ferestrelor maximizate.
+/// Daca am schimba noi spatiul de lucru, el l-ar pune la loc si ne-am certa la nesfarsit.
+/// Fisierul spune ca setarea e schimbata de noi, ca sa o punem la loc si dupa o cadere sau o pana de curent.
+pub fn taskbar_auto(on: bool) {
+    if taskbar().is_none() { return }
+    let ask = |m: u32, v: u32| unsafe { SHAppBarMessage(m, &mut APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, lParam: LPARAM(v as isize), ..Default::default() }) as u32 };
+    let (now, mark) = (ask(ABM_GETSTATE, 0), here().join("abur.bara"));
+    if on {
+        if now & ABS_AUTOHIDE == 0 && std::fs::write(&mark, "").is_ok() { ask(ABM_SETSTATE, now | ABS_AUTOHIDE); }
+    } else if mark.exists() {
+        ask(ABM_SETSTATE, now & !ABS_AUTOHIDE);
+        let _ = std::fs::remove_file(mark);
     }
 }
 /// "Efecte de transparenta" din Setari. Oprit inseamna ca Windows da negru in loc de blur.
