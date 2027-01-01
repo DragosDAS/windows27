@@ -71,7 +71,7 @@ cargo build --release
 .\target\release\abur.exe
 ```
 
-Right-click an empty part of the dock for widgets, **Start with Windows** and **Quit Abur**.
+Right-click an empty part of the dock for widgets, **Start with Windows**, **Settings** and **Quit Abur**.
 
 - Nothing in Windows is replaced for good. The taskbar comes back when you quit, and a tiny helper process brings it back even if Abur crashes.
 - For the glass look, turn on **Settings › Personalization › Colors › Transparency effects**.

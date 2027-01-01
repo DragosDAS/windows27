@@ -34,6 +34,8 @@ pub enum Act {
     Pin(usize), Row(usize), Dir(u8), Power(u8), Roll, Win(usize), Shut(usize),
     /// fereastra de fisiere
     F(crate::files::F),
+    /// pagina de setari: widgetul, pornirea cu Windows, (care setare, ce valoare)
+    Wid(u8), Auto, Opt(u8, u8),
 }
 pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
@@ -64,6 +66,8 @@ const PH: f32 = 236.;
 const SW_: f32 = 620.;
 const SND: f32 = 320.;
 const ICO: f32 = 40.;
+/// dupa cat timp fara muzica pleaca widgetul ei de pe desktop
+const REST: u64 = 10 * 60_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(isize)]
@@ -197,7 +201,7 @@ struct Spot { x: i32, y: i32, on: bool }
 struct Pin { name: String, id: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-struct Cfg { pins: Option<Vec<Pin>>, start: Option<Vec<Pin>>, order: Vec<String>, city: String, lat: f64, lon: f64, spots: HashMap<String, Spot>, turbo: Option<String>, premiere: bool, fmt: u8 }
+struct Cfg { pins: Option<Vec<Pin>>, start: Option<Vec<Pin>>, order: Vec<String>, city: String, lat: f64, lon: f64, spots: HashMap<String, Spot>, turbo: Option<String>, premiere: bool, fmt: u8, keep: bool, stay: bool, glass: u8 }
 impl Cfg {
     fn file() -> PathBuf { sys::here().join("abur.json") }
     fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
@@ -236,6 +240,8 @@ struct App {
     q: Field, off: f32, lit: bool, idle: u8, pull: bool, clicks: (u64, f32, u8), sel: usize, res: Vec<Res>, files: Vec<PathBuf>, city: bool, city_msg: &'static str,
     url: String, dl: Option<(f32, String)>, busy: bool, temp: Option<u64>, sure: bool, temp_msg: String,
     m_shell: u32, m_tb: u32, quit: bool, hot: &'static str,
+    /// cand s-a auzit ultima data ceva
+    quiet: u64,
 }
 
 pub fn run() -> Result<()> {
@@ -282,10 +288,11 @@ pub fn run() -> Result<()> {
             tab: 0, open: false, active: HWND::default(), down: None,
             q: Field::default(), off: 0., lit: true, idle: 0, pull: false, clicks: (0, 0., 0), sel: 0, res: vec![], files: vec![], city: false, city_msg: "",
             url: String::new(), dl: None, busy: false, temp: None, sure: false, temp_msg: String::new(),
-            m_shell: RegisterWindowMessageW(w!("SHELLHOOK")), m_tb: RegisterWindowMessageW(w!("TaskbarCreated")), quit: false, hot: "",
+            m_shell: RegisterWindowMessageW(w!("SHELLHOOK")), m_tb: RegisterWindowMessageW(w!("TaskbarCreated")), quit: false, hot: "", quiet: tick(),
         };
         if let Some(t) = a.cfg.turbo.take() { if let Ok(g) = GUID::try_from(t.as_str()) { sys::power_set(&g) } a.cfg.save() }
         SHELL.store(a.m_shell, SeqCst);
+        GLASS.store(a.cfg.glass, SeqCst);
         a.begin();
         let mut m = MSG::default();
         while !a.quit {
@@ -371,6 +378,7 @@ impl App {
             let w = (m.right - m.left) * 6 / 10;
             let _ = SetWindowPos(self.foot, Some(HWND_TOPMOST), m.left + (m.right - m.left - w) / 2, m.bottom - 2, w, 2, SWP_NOACTIVATE);
         }
+        let rest = self.resting();
         let x = m.right - ((290. + 24.) * s) as i32;
         let mut y = m.top + (24. * s) as i32;
         for (k, h) in [(K::Clock, 124.), (K::Stats, 172.), (K::Music, 148.)] {
@@ -378,7 +386,7 @@ impl App {
             y += ((h + 12.) * s) as i32;
             let g = self.glass(k).unwrap();
             g.place(sp.x, sp.y, HWND_BOTTOM);
-            g.show(sp.on);
+            g.show(sp.on && !(rest && k == K::Music));
         }
         self.draw(K::Clock); self.draw(K::Stats); self.draw(K::Music);
     }
@@ -612,6 +620,7 @@ impl App {
                     self.lyr.clear(); self.lyr_for.clear();
                     if n.is_none() { self.art = None; self.music.tint = None; self.panel.tint = None }
                 }
+                if self.on_air() || n.as_ref().is_some_and(|n| n.playing) { self.quiet = tick() }
                 self.now = n;
                 crate::mem("media");
                 self.media_tick();
@@ -717,6 +726,13 @@ impl App {
                 self.draw(K::Panel);
             }
             Act::Fmt(f) => { self.cfg.fmt = f; self.cfg.save(); self.draw(K::Panel) }
+            Act::Wid(i) => { self.toggle([K::Clock, K::Stats, K::Music][i as usize]); self.draw(K::Panel) }
+            Act::Auto => { sys::autostart_set(!sys::autostart()); self.draw(K::Panel) }
+            Act::Opt(o, v) => {
+                match o { 0 => self.cfg.keep = v == 1, 1 => self.cfg.stay = v == 1, _ => { self.cfg.glass = v; GLASS.store(v, SeqCst) } }
+                self.cfg.save();
+                self.recheck(); self.media_tick(); self.blur();
+            }
             Act::Prem => { self.cfg.premiere = !self.cfg.premiere; self.cfg.save(); self.draw(K::Panel) }
             Act::Download => if !self.busy && !self.url.is_empty() {
                 self.busy = true; self.dl = Some((0., "Pornesc…".into()));
@@ -805,8 +821,9 @@ impl App {
         self.cov = c;
         let full = c == Cover::Fullscreen;
         if full { self.panel_close() }
-        self.dock_show(c == Cover::None || self.peek);
-        unsafe { let _ = ShowWindow(self.foot, if c != Cover::None && !self.peek { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
+        let up = c == Cover::None || self.peek || (self.cfg.stay && !full);
+        self.dock_show(up);
+        unsafe { let _ = ShowWindow(self.foot, if !up { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
         unsafe { let _ = ShowWindow(self.trig, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
         let (a, b) = (desk(was), desk(c));
         if a != b { self.stat_arm(); if b { self.draw(K::Clock); self.stat_tick() } self.media_tick() }
@@ -836,11 +853,17 @@ impl App {
     }
     fn pos(&self) -> i64 { self.now.as_ref().map_or(0, |n| { let p = n.pos + if n.playing { (tick() - n.at) as i64 } else { 0 }; if n.len > 0 { p.min(n.len) } else { p } }) }
     fn line(&self) -> Option<usize> { let p = self.pos() + 150; self.lyr.iter().rposition(|l| l.0 <= p) }
+    fn on_air(&self) -> bool { self.now.as_ref().is_some_and(|n| n.playing) }
+    /// Nu s-a mai auzit nimic de mult: Windows tine minte si un video oprit de ore intregi.
+    fn resting(&self) -> bool { !self.cfg.keep && !self.on_air() && tick() - self.quiet >= REST }
     fn media_tick(&mut self) {
         let panel = self.open && self.tab == 0;
         let widget = desk(self.cov) && self.on_widget(K::Music);
         stop(self.ctl, T::Media);
+        let rest = self.resting();
+        if self.on_widget(K::Music) { self.music.show(!rest) }
         if !panel && !widget { return }
+        if !self.on_air() && !rest && !self.cfg.keep { timer(self.ctl, T::Media, (self.quiet + REST).saturating_sub(tick()) as u32 + 50) }
         if panel { self.draw(K::Panel) }
         if widget { self.draw(K::Music) }
         let Some(n) = &self.now else { return };
@@ -1153,13 +1176,15 @@ impl App {
         let on = |k| self.on_widget(k);
         let auto = sys::autostart();
         let gap = || (String::new(), false);
-        let m = [("Task Manager".to_string(), false), gap(), ("Clock and weather".into(), on(K::Clock)), ("PC stats".into(), on(K::Stats)), ("Music".into(), on(K::Music)), gap(), ("Change city".into(), false), ("Start with Windows".into(), auto), gap(), ("Quit Abur".into(), false)];
+        let m = [("Task Manager".to_string(), false), gap(), ("Clock and weather".into(), on(K::Clock)), ("PC stats".into(), on(K::Stats)), ("Music".into(), on(K::Music)), gap(), ("Change city".into(), false), ("Start with Windows".into(), auto), ("Settings".into(), false), gap(), ("Quit Abur".into(), false)];
         match crate::menu::pick(&self.g, self.ctl, &m, true) {
             Some(0) => sys::open("taskmgr.exe"),
             Some(n @ 2..=4) => self.toggle([K::Clock, K::Stats, K::Music][n - 2]),
             Some(6) => self.search_open(true),
             Some(7) => sys::autostart_set(!auto),
-            Some(9) => self.quit = true,
+            // e jos mouse-ul, deci lasam timp sa ajunga la panou
+            Some(8) => { self.panel_open(); self.act(Act::Tab(3), 0.); timer(self.ctl, T::Leave, 4000) }
+            Some(10) => self.quit = true,
             _ => {}
         }
     }
@@ -1171,6 +1196,7 @@ impl App {
     fn toggle(&mut self, k: K) {
         let on = !self.on_widget(k);
         if let Some(s) = self.cfg.spots.get_mut(&format!("{k:?}")) { s.on = on }
+        if k == K::Music { self.quiet = tick() }
         self.cfg.save();
         self.draw(k);
         self.glass(k).unwrap().show(on);
@@ -1519,9 +1545,9 @@ impl App {
     }
     fn v_panel(&self, c: &Ctx) { self.tabs(c, self.tab) }
     fn tabs(&self, c: &Ctx, tab: u8) {
-        for (i, (ic, n)) in [('\u{EC4F}', "Music"), ('\u{E950}', "PC"), ('\u{E714}', "Create")].iter().enumerate() {
+        for (i, (ic, n)) in [('\u{EC4F}', "Music"), ('\u{E950}', "PC"), ('\u{E714}', "Create"), ('\u{E713}', "Settings")].iter().enumerate() {
             let w = 40. + self.g.measure(n, 12.5, 600);
-            let x = 14. + [0., 92., 160.][i];
+            let x = 14. + [0., 92., 160., 250.][i];
             let b = r(x, 11., w + 4., 30.);
             let (on, h) = (tab == i as u8, c.hit(b, Act::Tab(i as u8)));
             if on || h { c.fill(b, 15., rgb(0xffffff, if on { 0.18 } else { 0.09 })) }
@@ -1530,7 +1556,7 @@ impl App {
             c.text(n, r(b.x + 32., b.y, w, 29.), 12.5, 600, col, Al::L);
         }
         c.text(&hm(), r(PW - 90., 11., 72., 30.), 13.5, 600, SOFT, Al::R);
-        match tab { 0 => self.p_music(c), 1 => self.p_pc(c), _ => self.p_make(c) }
+        match tab { 0 => self.p_music(c), 1 => self.p_pc(c), 2 => self.p_make(c), _ => self.p_sets(c) }
     }
     fn p_music(&self, c: &Ctx) {
         self.cover_art(c, r(18., 56., 92., 92.), 16.);
@@ -1601,6 +1627,24 @@ impl App {
         }
         c.pill(r(18., 188., 150., 30.), "Screenshot", Act::Shot, false);
         c.pill(r(176., 188., 160., 30.), "Open folder", Act::Folder, false);
+    }
+    fn p_sets(&self, c: &Ctx) {
+        let head = |x: f32, y: f32, t: &str| c.text(t, r(x + 2., y, 290., 18.), 12., 600, DIM, Al::L);
+        let row = |x: f32, y: f32, v: &[(&str, f32, Act, bool)]| { let mut x = x; for (t, w, a, on) in v { c.pill(r(x, y + 20., *w, 30.), t, *a, *on); x += w + 6. } };
+        let f = &self.cfg;
+        head(18., 48., "Widgets on the desktop");
+        row(18., 48., &[("Clock", 68., Act::Wid(0), self.on_widget(K::Clock)), ("PC stats", 84., Act::Wid(1), self.on_widget(K::Stats)), ("Music", 68., Act::Wid(2), self.on_widget(K::Music))]);
+        head(18., 108., "After 10 minutes without music");
+        row(18., 108., &[("Hide the widget", 130., Act::Opt(0, 0), !f.keep), ("Keep it", 80., Act::Opt(0, 1), f.keep)]);
+        head(18., 168., "City for the weather");
+        row(18., 168., &[(if f.city.is_empty() { "Choose a city" } else { &f.city }, 216., Act::City, false)]);
+        c.fill(r(319., 54., 1., 164.), 0., rgb(0xffffff, 0.12));
+        head(338., 48., "Dock");
+        row(338., 48., &[("Hide behind windows", 160., Act::Opt(1, 0), !f.stay), ("Always visible", 112., Act::Opt(1, 1), f.stay)]);
+        head(338., 108., "Glass");
+        row(338., 108., &[("Clear", 70., Act::Opt(2, 1), f.glass == 1), ("Normal", 78., Act::Opt(2, 0), f.glass == 0), ("Dark", 66., Act::Opt(2, 2), f.glass == 2)]);
+        head(338., 168., "Windows");
+        row(338., 168., &[("Start with Windows", 150., Act::Auto, sys::autostart())]);
     }
     fn v_search(&self, c: &Ctx) {
         self.v_field(c, if self.city { "Type your city and press Enter" } else { "Search apps and files" });
