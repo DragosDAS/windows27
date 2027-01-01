@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 1.1 MB program.**
+**A better UI & UX for Windows 11, in a 1.3 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -15,13 +15,20 @@ widgets and file window, written in Rust and made to use as little of your PC as
 
 | | |
 |---|---|
-| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them, pin apps, pick one of several open windows. It hides behind maximized and full-screen apps and comes back when you reach for it. |
+| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them, pin apps, pick one of several open windows. It hides behind maximized and full-screen apps and comes back when you reach for it, or stays visible if you prefer. Click the clock for a small calendar. |
+| **Several monitors** | Every monitor gets its own dock and top panel. Plug one in or take it out and Abur follows. |
 | **Start menu** | All your apps, the pinned ones, your folders and the power buttons in one view. Just start typing to search apps and files. |
 | **Alt+Tab** | Live previews of your windows, in the order you last used them. |
-| **File window** | Tabs, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo. |
-| **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats, and tools for creators. |
+| **File window** | Tabs, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
+| **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats, tools for creators, and the settings. |
 | **Widgets** | Clock and weather, PC stats, music. Move them anywhere on the desktop, or hide them. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
+
+### On every monitor
+
+<img src="docs/monitors.jpg" alt="Two monitors, each with its own dock; the top panel is open on the left one" width="100%">
+
+Start, search, sound and the top panel open on the monitor you are using. A minimized window goes to the dock of the monitor it was on.
 
 ### The file window
 
@@ -33,6 +40,18 @@ The right-click menu is drawn by Abur too, and still lists the options your own 
 
 <img src="docs/menu.jpg" alt="The glass right-click menu over a video file" width="70%">
 
+### Copying, replacing and deleting
+
+<img src="docs/replace.jpg" alt="Abur asking which of two files with the same name to keep" width="100%">
+
+When a name is already taken you see both files side by side, with the newer and the larger one marked. The one you replace goes to the Recycle Bin.
+
+<img src="docs/dialogs.png" alt="The delete question, a file that could not be deleted, and the copy progress card" width="100%">
+
+- Copies show their speed and time left, and you can **pause** them.
+- If something can't be deleted, Abur names the program that keeps it open.
+- Windows deletes files for good when they don't fit in the Recycle Bin. Abur checks first and **asks before anything is lost**.
+
 ### The top panel
 
 <img src="docs/panel.jpg" alt="The Music and PC tabs of the top panel" width="100%">
@@ -40,12 +59,15 @@ The right-click menu is drawn by Abur too, and still lists the options your own 
 - **Music** controls whatever is playing and follows the lyrics line by line.
 - **PC** shows CPU, GPU, RAM and VRAM, switches to the high performance power plan, and clears temporary files older than two days.
 - **Create** downloads a video or just its audio from a link (needs [yt-dlp](https://github.com/yt-dlp/yt-dlp)) and takes screenshots.
+- **Settings** has the widgets, your city, the dock, how dark the glass is, and **Start with Windows**.
+
+<img src="docs/settings.jpg" alt="The Settings tab, and the calendar above the dock" width="100%">
 
 ## How light is it?
 
 | | |
 |---|---|
-| Program size | 1.1 MB, one file |
+| Program size | 1.3 MB, one file |
 | Memory: dock, panel, widgets, Start, Alt+Tab | about 33 MB |
 | Memory: one file window | about 30 MB, only while it is open |
 | CPU when idle | about 0.5% of one core |
@@ -73,7 +95,7 @@ cargo build --release
 
 Right-click an empty part of the dock for widgets, **Start with Windows**, **Settings** and **Quit Abur**.
 
-- Nothing in Windows is replaced for good. The taskbar comes back when you quit, and a tiny helper process brings it back even if Abur crashes.
+- Nothing in Windows is replaced for good. While Abur runs, the Windows taskbar is set to hide itself. It comes back when you quit, and a tiny helper process brings it back even if Abur crashes.
 - For the glass look, turn on **Settings › Personalization › Colors › Transparency effects**.
 - Abur listens for a few keys (below) and is not signed, so Microsoft Defender may mistake it for malware and quarantine it. All the code is here if you want to check it first.
 
@@ -111,13 +133,15 @@ Every stage is a commit, so you can [follow it from the start](https://github.co
 2. **The file window**, with its own glass right-click menus.
 3. **Everything in English**, plus smoother scrolling and lower memory use.
 4. **Icons or a list for every folder at once**, and the first release.
+5. **Several monitors**, Abur's own copy and delete windows, and the first contributions: a calendar, a settings page and important fixes, from [MrTuNNe](https://github.com/MrTuNNe).
 
 ## Good to know
 
 This is a young personal project, built for one PC and shared as it grows.
 
+- Some windows are still the Windows ones, such as file Properties and the administrator prompt.
 - There is no installer: it is one file you can delete when you no longer want it.
 - Folders opened by other programs still open in Windows Explorer.
 - The comments in the code are in Romanian.
 
-<sub>The pictures use made-up music, files and numbers. The widget and panel pictures are Abur's own drawing placed over a sample background.</sub>
+<sub>The pictures use made-up music, files and numbers. The pictures of widgets, panels and monitors are Abur's own drawing placed over a sample background.</sub>
