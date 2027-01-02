@@ -853,7 +853,8 @@ impl App {
             Act::Shut(i) => self.switch_shut(i),
             Act::Pick(i) => self.hover_pick(i),
             Act::End(i) => self.hover_shut(i),
-            Act::Find => self.search_open(false),
+            // a doua apasare o inchide, ca la panourile din dock; cea pentru oras se schimba in cautare
+            Act::Find => if self.search.shown.get() && !self.city && self.pop == self.here() { self.search_close() } else { self.search_open(false) },
             Act::City => self.search_open(true),
             Act::Wx => self.sky_open(),
             Act::Clock => self.fly_open(K::Cal),
