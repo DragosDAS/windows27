@@ -18,12 +18,12 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 
 pub enum Shot { Png(Vec<u8>), Bmp(Vec<u8>) }
 
-fn png() -> u32 { unsafe { RegisterClipboardFormatW(w!("PNG")) } }
+fn kind() -> u32 { unsafe { RegisterClipboardFormatW(w!("PNG")) } }
 /// Se poate lipi ca poza? Un tabel sau un text formatat vine si el cu o poza a lui; pe acela nu-l luam.
 pub fn there() -> bool {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        !has(CF_HDROP.0 as u32) && (has(png()) || has(CF_DIB.0 as u32)) && !(has(CF_UNICODETEXT.0 as u32) && has(RegisterClipboardFormatW(w!("Rich Text Format"))))
+        !has(CF_HDROP.0 as u32) && (has(kind()) || has(CF_DIB.0 as u32)) && !(has(CF_UNICODETEXT.0 as u32) && has(RegisterClipboardFormatW(w!("Rich Text Format"))))
     }
 }
 pub fn grab(h: HWND) -> Option<Shot> {
@@ -46,7 +46,7 @@ pub fn held(most: usize) -> Option<Shot> {
             let _ = GlobalUnlock(g);
             Some(v)
         };
-        take(png()).filter(|v| v.starts_with(b"\x89PNG")).map(|mut v| {
+        take(kind()).filter(|v| v.starts_with(b"\x89PNG")).map(|mut v| {
             // memoria din clipboard e rotunjita in sus; fisierul se termina la IEND
             if let Some(i) = v.windows(4).rposition(|w| w == b"IEND") { v.truncate(i + 8) }
             Shot::Png(v)
@@ -70,6 +70,19 @@ unsafe fn to_png(v: &[u8]) -> Result<Vec<u8>> {
     let d = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
     let c = f.CreateFormatConverter()?;
     c.Initialize(&d, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0., WICBitmapPaletteTypeCustom)?;
+    pack(&f, &c.cast()?)
+}
+/// Pixelii fara transparenta, ca PNG.
+pub fn png(p: &Pix) -> Result<Vec<u8>> {
+    unsafe {
+        let f = wic()?;
+        let b = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppBGR, p.w * 4, &p.data)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&b, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0., WICBitmapPaletteTypeCustom)?;
+        pack(&f, &c.cast()?)
+    }
+}
+unsafe fn pack(f: &IWICImagingFactory, c: &IWICBitmapSource) -> Result<Vec<u8>> {
     let out = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
     let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
     e.Initialize(&out, WICBitmapEncoderNoCache)?;
@@ -77,7 +90,7 @@ unsafe fn to_png(v: &[u8]) -> Result<Vec<u8>> {
     e.CreateNewFrame(&mut p, std::ptr::null_mut())?;
     let p = p.ok_or(E_FAIL)?;
     p.Initialize(None)?;
-    p.WriteSource(&c, std::ptr::null())?;
+    p.WriteSource(c, std::ptr::null())?;
     p.Commit()?;
     e.Commit()?;
     let mut n = 0;
@@ -93,10 +106,14 @@ fn write(to: &Path, s: Shot) -> std::io::Result<PathBuf> {
     let v = match s { Shot::Png(v) => v, Shot::Bmp(v) => unsafe { to_png(&v) }.map_err(std::io::Error::other)? };
     let t = unsafe { GetLocalTime() };
     let n = format!("Image {}-{:02}-{:02} {:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    keep(to, &n, &v)
+}
+/// Un PNG nou in `to`; daca numele e luat, primeste un numar.
+pub fn keep(to: &Path, n: &str, v: &[u8]) -> std::io::Result<PathBuf> {
     for i in 1.. {
         let p = to.join(if i == 1 { format!("{n}.png") } else { format!("{n} ({i}).png") });
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => return match f.write_all(&v) { Ok(_) => Ok(p), Err(e) => { drop(f); let _ = std::fs::remove_file(&p); Err(e) } },
+            Ok(mut f) => return match f.write_all(v) { Ok(_) => Ok(p), Err(e) => { drop(f); let _ = std::fs::remove_file(&p); Err(e) } },
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }

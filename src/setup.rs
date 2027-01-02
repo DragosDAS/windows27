@@ -177,6 +177,8 @@ const PARTS: &[Part] = &[
     Part { page: 6, head: "Shortcuts", lines: &[
         l("Win + E opens Abur's files", "", Flip(S::WinE)),
         l("Win + V opens Abur's clipboard history", "The last 50 things you copied, kept only until you quit. Off: the Windows one.", Flip(S::WinV)),
+        l("Win + Shift + S takes a picture with Abur", "Pick an area, draw on it, copy or save it. It reads QR codes too. Off: the Windows one.", Flip(S::Snip)),
+        l("Print Screen does the same", "Off: what Windows does with it.", Flip(S::PrtSc)),
         l("Win + 1 to 9 opens apps from the dock", "", Flip(S::WinNum)),
         l("Ctrl + Shift + Esc opens Abur's Task Manager", "", Flip(S::TaskKey)),
     ] },

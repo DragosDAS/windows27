@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(usize)]
-pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files, Tasks, Clips, /** a cata iconita din dock, de la 0; cu 100 in plus, o fereastra noua */ Nth }
-pub const ALL: [Key; 14] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files, Key::Tasks, Key::Clips, Key::Nth];
+pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files, Tasks, Clips, Snip, /** a cata iconita din dock, de la 0; cu 100 in plus, o fereastra noua */ Nth }
+pub const ALL: [Key; 15] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files, Key::Tasks, Key::Clips, Key::Snip, Key::Nth];
 
 /// Comutatorul de ferestre: 0 inchis, 1 deschis cat tii Alt, 2 ramane deschis (Ctrl+Alt+Tab).
 static SWITCH: AtomicU8 = AtomicU8::new(0);
@@ -123,6 +123,13 @@ unsafe fn take(k: &KBDLLHOOKSTRUCT, press: bool) -> bool {
         hold();
         send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
         return say(Key::Clips);
+    }
+    // Win+Shift+S: captura de ecran; Print Screen, la fel
+    let win = down(VK_LWIN) || down(VK_RWIN);
+    if (v == VK_S && win && shift() && opts::on(S::Snip) || v == VK_SNAPSHOT && !win && !shift() && opts::on(S::PrtSc)) && !down(VK_CONTROL) && !down(VK_MENU) && !IsHungAppWindow(ctl).as_bool() {
+        hold();
+        if win { send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]) }
+        return say(Key::Snip);
     }
     // Win+1…9: a cata iconita din dock; cu Shift, o fereastra noua a ei
     if (VK_1.0..=VK_9.0).contains(&v.0) && opts::on(S::WinNum) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !IsHungAppWindow(ctl).as_bool() {

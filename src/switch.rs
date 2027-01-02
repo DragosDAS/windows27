@@ -16,6 +16,8 @@ impl App {
         match k {
             Key::Tasks => { if self.menu.on { self.start_close(false) } crate::task::open() }
             Key::Clips => self.clips_key(),
+            // meniul deschis ramane in poza
+            Key::Snip => crate::shot::open(0),
             // in ordinea din dock; dupa ultima iconita nu e nimic de facut
             Key::Nth => if at % 100 < self.items.len() {
                 if self.menu.on { self.start_close(false) }

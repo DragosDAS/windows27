@@ -24,6 +24,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
 | **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
 | **Clipboard history** | <kbd>Win</kbd>+<kbd>V</kbd> shows the last 50 texts, pictures and files you copied, right where you type. Search them, pin the ones you need often, and press <kbd>Enter</kbd> to paste. |
+| **Screenshots** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>: pick an area or click a window, draw on it, hide what others shouldn't see, then copy or save. QR codes on the screen are found by themselves: one click opens the link or copies the text. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
 | **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. The screen (resolution, scale, refresh rate) and the desktop background are there too. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
@@ -92,6 +93,17 @@ The Recycle Bin opens in the same window: from its icon on the desktop, the side
 with where each file came from. **Restore** puts it back, even if the folder is gone, and asks when the name is taken. You can also
 drag a file straight to another folder, delete it forever, or empty the whole bin. Abur borrows the desktop icon only while it runs; when you quit,
 it opens the Windows one again.
+
+### Screenshots
+
+Press <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>, then drag over an area or click a window. Draw on it with a pen, a marker, an arrow or a box.
+The crossed-out eye hides what others shouldn't see: it shuffles the colors, so what was under it can't be worked out.
+
+<img src="docs/shot.png" alt="A screenshot with a marked line, an arrow and a hidden door code, and the tools below it" width="80%">
+
+QR codes on the screen get a frame by themselves. Click one to see what it says; a link opens only when you click **Open link**.
+
+<img src="docs/qr.png" alt="A QR code found on the screen, with its link and the buttons Open link and Copy" width="100%">
 
 ### The Task Manager
 
@@ -189,6 +201,7 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Switch windows, <kbd>Del</kbd> closes the selected one |
 | <kbd>Win</kbd>+<kbd>E</kbd> | File window |
 | <kbd>Win</kbd>+<kbd>V</kbd> | Clipboard history: <kbd>Enter</kbd> pastes, <kbd>Shift</kbd>+<kbd>Enter</kbd> pastes only the text, <kbd>Del</kbd> forgets it |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>Print Screen</kbd> | Screenshot: <kbd>Enter</kbd> copies, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves, <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the last drawing |
 | <kbd>Win</kbd>+<kbd>1</kbd> … <kbd>9</kbd> | The app in that place in the dock, with <kbd>Shift</kbd> a new window of it |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> | Task Manager |
 

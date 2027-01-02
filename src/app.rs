@@ -46,6 +46,8 @@ use tune::{bring, of};
 pub enum Act {
     /// fereastra de sarcini
     T(crate::task::A),
+    /// captura de ecran
+    Q(crate::shot::A),
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Paste, Fmt(u8), Prem, Download, Folder, Shot, Res(usize), City, Wx,
     Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets, Month(i8),
     Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
@@ -871,7 +873,7 @@ impl App {
             Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
             Act::Clip(_) | Act::Keep(_) | Act::Drop(_) | Act::Wipe => self.clips_act(a),
             Act::Win(i) => self.switch_pick(i),
-            Act::F(_) | Act::T(_) | Act::S(_) => {}
+            Act::F(_) | Act::T(_) | Act::S(_) | Act::Q(_) => {}
             Act::News(n) => self.news_act(n),
             Act::Shut(i) => self.switch_shut(i),
             Act::Pick(i) => self.hover_pick(i),
@@ -943,7 +945,7 @@ impl App {
                 self.draw(K::Panel);
             },
             Act::Folder => { let d = tools::out_dir(); let _ = std::fs::create_dir_all(&d); sys::open(&d.to_string_lossy()); self.panel_close() }
-            Act::Shot => { self.panel_close(); sys::open("ms-screenclip:") }
+            Act::Shot => { self.panel_close(); if opts::on(S::Snip) { crate::shot::open(opts::ms(250) as u32) } else { sys::open("ms-screenclip:") } }
             Act::Res(i) => self.choose(i),
         }
     }

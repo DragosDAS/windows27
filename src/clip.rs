@@ -68,7 +68,7 @@ fn brief(s: &str) -> (String, String) {
     let most = a.char_indices().nth(COLS + 1).map_or(a.len(), |c| c.0);
     a[..most].rfind(' ').map_or((a.clone(), b), |i| (a[..i].into(), a[i + 1..].into()))
 }
-fn link(s: &str) -> bool { let s = s.trim(); (s.starts_with("https://") || s.starts_with("http://")) && s.len() < 2048 && !s.contains(char::is_whitespace) }
+pub fn link(s: &str) -> bool { let s = s.trim(); (s.starts_with("https://") || s.starts_with("http://")) && s.len() < 2048 && !s.contains(char::is_whitespace) }
 /// Latimea si inaltimea stau la inceputul oricarui PNG.
 fn dims(p: &[u8]) -> (u32, u32) { let n = |i: usize| p.get(i..i + 4).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap())); (n(16), n(20)) }
 
@@ -251,6 +251,11 @@ unsafe fn write(h: HWND, c: &Clip, plain: bool) -> bool {
         if !c.rtf.is_empty() { v.push((named(w!("Rich Text Format")), c.rtf.clone())) }
     }
     v.push((mine(), c.id.to_le_bytes().to_vec()));
+    fill(h, &v)
+}
+/// O captura: istoricul o ia apoi ca pe orice poza copiata.
+pub fn shot(h: HWND, png: &[u8], p: &Pix) -> bool { unsafe { fill(h, &[(named(w!("PNG")), png.to_vec()), (CF_DIB.0 as u32, dib(p))]) } }
+unsafe fn fill(h: HWND, v: &[(u32, Vec<u8>)]) -> bool {
     if !open(h) { return false }
     let mut ok = EmptyClipboard().is_ok();
     for (i, (f, b)) in v.iter().enumerate() {
