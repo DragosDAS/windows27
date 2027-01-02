@@ -272,14 +272,14 @@ unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, t
         Some((c, h))
     };
     let Some((c, h)) = ask(0) else { return menu::feed(gen, 0, vec![]) };
-    let rows = read(&c, h, !all, 0);
+    let rows = menu::signed(read(&c, h, !all, 0), true);
     let mut known: Vec<String> = rows.iter().map(|r| r.text.clone()).collect();
     menu::feed(gen, 0, rows);
     // a doua intrebare; submeniurile ei sunt tinute minte, ca sa stim cui ii cerem randurile
     let (mut more, mut subs): (Option<(IContextMenu, HMENU)>, Vec<isize>) = (None, vec![]);
     let (mut left, wait) = (if COLD.load(SeqCst) { 2 } else { 0 }, if COLD.load(SeqCst) { SetTimer(None, 0, 350, None) } else { 0 });
     #[cfg(feature = "probe")]
-    crate::log(&format!("meniu: {}", read(&c, h, false, 0).iter().map(|r| format!("{}{}", r.text, if r.sub.is_some() { ">" } else { "" })).collect::<Vec<_>>().join(" | ")));
+    crate::log(&format!("meniu: {}", menu::signed(read(&c, h, false, 0), true).iter().map(|r| format!("{}{}{}", r.text, if r.sub.is_some() { ">" } else { "" }, match r.glyph { Some(g) => format!(" [{:X}]", g as u32), None if r.pic.is_some() => " [poza]".into(), _ => String::new() })).collect::<Vec<_>>().join(" | ")));
     #[cfg(feature = "probe")]
     crate::log(&format!("meniu: programele au raspuns in {:?}", t0.elapsed()));
     let ran = loop {
@@ -287,7 +287,9 @@ unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, t
             Ok(Want::Sub((k, n))) => {
                 let (c, from) = match &more { Some(m) if subs.contains(&k) => (&m.0, MORE), _ => (&c, 0) };
                 relay(c, WM_INITMENUPOPUP, k as usize, n as isize);
-                let v = read(c, HMENU(k as _), false, from);
+                let v = menu::signed(read(c, HMENU(k as _), false, from), false);
+                #[cfg(feature = "probe")]
+                crate::log(&format!("submeniu: {}", v.iter().map(|r| format!("{} [{}]", r.text, r.glyph.map_or(if r.pic.is_some() { "poza".into() } else { String::new() }, |g| format!("{:X}", g as u32)))).collect::<Vec<_>>().join(" | ")));
                 if from > 0 { subs.extend(v.iter().filter_map(|r| r.sub.map(|s| s.0))) }
                 menu::feed(gen, k, v)
             }
@@ -305,7 +307,7 @@ unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, t
             if let Some(a) = ask(MORE) {
                 #[cfg(feature = "probe")]
                 crate::log(&format!("meniu, a doua oara la {:?}: {}", t0.elapsed(), read(&a.0, a.1, false, MORE).iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" | ")));
-                let v: Vec<Row> = read(&a.0, a.1, !all, MORE).into_iter().filter(|r| !r.gap && !known.contains(&r.text)).collect();
+                let v: Vec<Row> = menu::signed(read(&a.0, a.1, !all, MORE), true).into_iter().filter(|r| !r.gap && !known.contains(&r.text)).collect();
                 if v.is_empty() { let _ = DestroyMenu(a.1); } else {
                     known.extend(v.iter().map(|r| r.text.clone()));
                     subs.extend(v.iter().filter_map(|r| r.sub.map(|s| s.0)));
@@ -355,7 +357,8 @@ unsafe fn read(c: &IContextMenu, m: HMENU, skip: bool, from: usize) -> Vec<Row> 
         if it.fType.contains(MFT_SEPARATOR) { if out.last().is_some_and(|r| !r.gap) { out.push(menu::gap()) } continue }
         let id = it.wID as usize;
         let cmd = it.hSubMenu.is_invalid() && (from + 1..=from + MORE).contains(&id);
-        if skip && cmd && DROP.contains(&name(c, id - from - 1, GCS_VERBW).to_lowercase().as_str()) { continue }
+        let verb = if skip && cmd { name(c, id - from - 1, GCS_VERBW) } else { String::new() };
+        if DROP.contains(&verb.to_lowercase().as_str()) { continue }
         b[299] = 0;
         let raw = PCWSTR(b.as_ptr()).to_string().unwrap_or_default();
         let (t, hint) = raw.split_once('\t').unwrap_or((&raw, ""));
@@ -363,7 +366,8 @@ unsafe fn read(c: &IContextMenu, m: HMENU, skip: bool, from: usize) -> Vec<Row> 
         let mut text = t.replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&").trim().to_string();
         if text.is_empty() && cmd { text = name(c, id - from - 1, GCS_HELPTEXTW) }
         if text.is_empty() { #[cfg(feature = "probe")] crate::log(&format!("meniu: rand fara text, id {id}")); continue }
-        out.push(Row { id, text, hint: hint.into(), pic: picture(c, m, &it), on: it.fState.contains(MFS_CHECKED), off: it.fState.0 & MFS_DISABLED.0 != 0, sub: (!it.hSubMenu.is_invalid()).then_some((it.hSubMenu.0 as isize, i as u16)), ..Default::default() });
+        let pic = picture(c, m, &it);
+        out.push(Row { id, glyph: if pic.is_some() { None } else { menu::sign(&verb, &text) }, text, hint: hint.into(), on: it.fState.contains(MFS_CHECKED) && !(pic.is_some() && it.hbmpItem.0.is_null()), pic, off: it.fState.0 & MFS_DISABLED.0 != 0, sub: (!it.hSubMenu.is_invalid()).then_some((it.hSubMenu.0 as isize, i as u16)), ..Default::default() });
     }
     while out.last().is_some_and(|r| r.gap) { out.pop(); }
     out
@@ -372,7 +376,8 @@ unsafe fn picture(c: &IContextMenu, m: HMENU, it: &MENUITEMINFOW) -> Option<Pix>
     match it.hbmpItem.0 as isize {
         -1 => drawn(c, m, it),
         1..=11 => None,
-        0 => if it.hbmpUnchecked.is_invalid() { None } else { crate::apps::pixels(it.hbmpUnchecked) },
+        // unele isi pun iconita in locul bifei; atunci „bifat” nu inseamna nimic
+        0 => [it.hbmpUnchecked, it.hbmpChecked].into_iter().find(|b| !b.is_invalid()).and_then(|b| crate::apps::pixels(b)),
         _ => crate::apps::pixels(it.hbmpItem),
     }
 }

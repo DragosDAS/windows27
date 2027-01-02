@@ -93,8 +93,9 @@ pub fn read(d: HWND) -> Option<Asked> {
         let at = (say(list, CB_GETCURSEL, 0, 0).unwrap_or(0).max(0) as usize).min(types.len().saturating_sub(1));
         let bar = v.iter().filter(|k| k.1 == "ToolbarWindow32").find(|k| GetParent(k.0).is_ok_and(|p| sys::class_of(p) == "Breadcrumb Parent")).map(|k| k.0);
         veil(d, true);
+        // ramane pe ecran, nevazuta si activa, pana apare fereastra noastra: aplicatia e blocata cat intreaba, iar daca i-am
+        // ascunde-o acum, Windows ar aduce in fata alt program
         let many = kind == Kind::Open && several(d);
-        let _ = ShowWindowAsync(d, SW_HIDE);
         // folderul ei vine putin dupa fereastra
         let t = std::time::Instant::now();
         let mut dir = None;
@@ -278,11 +279,22 @@ impl Files {
             }
         };
         self.leave(false);
+        self.make_way();
         // e deja in folderul cerut: nu mai scriem nimic, il da pe cel deschis
         let here = k == Kind::Dir && self.ask.as_ref().unwrap().at_dir(Path::new(&text));
         if let (Kind::Dir, false, Some(a)) = (k, here, &mut self.ask) { a.goal = Some(PathBuf::from(&text)) }
         let ok = unsafe { self.ask.as_mut().unwrap().send(if here { "" } else { &text }) };
         if ok { self.hide_till(false) } else { self.tell("The app isn't answering. Try again.".into(), false) }
+    }
+    /// Locul din fata trece la ferestruica ei, tot nevazuta: cand se inchide, Windows il da aplicatiei, nu altui program.
+    fn make_way(&self) {
+        let Some(a) = &self.ask else { return };
+        unsafe {
+            let _ = ShowWindowAsync(a.dlg, SW_SHOWNA);
+            let t = std::time::Instant::now();
+            while !IsWindowVisible(a.dlg).as_bool() && t.elapsed().as_millis() < 200 { std::thread::sleep(std::time::Duration::from_millis(3)) }
+            if GetForegroundWindow() == self.h { let _ = SetForegroundWindow(a.dlg); }
+        }
     }
     /// Ne ascundem si asteptam sa se inchida ferestruica ei; daca intreaba ceva (fisierul exista), raspunzi acolo.
     fn hide_till(&mut self, no: bool) {
@@ -293,7 +305,7 @@ impl Files {
     /// „Cancel”, Esc sau X. Spune daca fereastra noastra se poate inchide pe loc.
     pub fn refuse(&mut self) -> bool {
         let Some(a) = &self.ask else { return true };
-        if a.sent.is_none() { unsafe { let _ = PostMessageW(Some(a.dlg), WM_COMMAND, WPARAM(2), LPARAM(0)); } self.hide_till(true) }
+        if a.sent.is_none() { self.make_way(); unsafe { let _ = PostMessageW(Some(a.dlg), WM_COMMAND, WPARAM(2), LPARAM(0)); } self.hide_till(true) }
         false
     }
     /// Butonul aplicatiei deschide ceva de-al ei: ii dam inapoi fereastra si apasam acolo.
@@ -317,8 +329,8 @@ impl Files {
                 return;
             }
             let Some(t) = a.sent else {
-                // abia pornita, se arata singura inca o data dupa ce am ascuns-o
-                if IsWindowVisible(a.dlg).as_bool() { let _ = ShowWindowAsync(a.dlg, SW_HIDE); if GetForegroundWindow() == a.dlg { sys::front(self.h) } }
+                // acum suntem noi in fata; abia pornita, se poate arata singura inca o data
+                if IsWindowVisible(a.dlg).as_bool() && IsWindowVisible(self.h).as_bool() { if GetForegroundWindow() == a.dlg { sys::front(self.h) } let _ = ShowWindowAsync(a.dlg, SW_HIDE); }
                 return;
             };
             // intreaba ceva: asteptam oricat raspunsul tau; intrebarea vine in fata o singura data

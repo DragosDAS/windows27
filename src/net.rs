@@ -1,4 +1,5 @@
 //! Internet, doar pentru patru lucruri: versuri (lrclib.net), vreme (open-meteo.com), cursul valutelor (frankfurter.dev) si versiunile noi (github.com).
+//! Trimisul catre aparatele din casa e in `beam` si nu iese din reteaua ta.
 use serde_json::Value;
 use windows::core::*;
 use windows::Win32::Networking::WinHttp::*;

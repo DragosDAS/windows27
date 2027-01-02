@@ -9,7 +9,7 @@ use windows::Win32::System::Com::*;
 #[derive(Clone)]
 pub struct Dev { pub id: String, pub name: String, pub on: bool }
 #[derive(Clone, Default)]
-pub struct Radios { pub bt: Option<bool>, pub wifi: Option<bool> }
+pub struct Radios { pub bt: Option<bool>, pub wifi: Option<bool>, /** „Do not disturb” */ pub quiet: Option<bool>, /** a raspuns macar o data */ pub told: bool }
 
 /// Un capat audio: boxele sau microfonul folosite acum.
 pub struct End(IAudioEndpointVolume);
@@ -112,7 +112,9 @@ pub fn voices(mut name: impl FnMut(&str) -> String) -> Vec<Voice> {
 // Radiourile raspund greu: se cheama numai de pe alt fir.
 fn radios() -> Result<Vec<Radio>> { let _ = Radio::RequestAccessAsync()?.join()?; Ok(Radio::GetRadiosAsync()?.join()?.into_iter().collect()) }
 pub fn radio() -> Radios {
-    let mut o = Radios::default();
+    #[cfg(feature = "probe")]
+    if let Some(r) = fake(|_| ()) { return r }
+    let mut o = Radios { quiet: quiet(), told: true, ..Default::default() };
     for r in radios().unwrap_or_default() {
         let on = r.State().is_ok_and(|s| s == RadioState::On);
         match r.Kind() { Ok(RadioKind::Bluetooth) => o.bt = Some(on), Ok(RadioKind::WiFi) => o.wifi = Some(on), _ => {} }
@@ -120,8 +122,54 @@ pub fn radio() -> Radios {
     o
 }
 pub fn radio_set(wifi: bool, on: bool) {
+    #[cfg(feature = "probe")]
+    if fake(|r| if wifi { r.wifi = Some(on) } else { r.bt = Some(on) }).is_some() { return }
     let k = if wifi { RadioKind::WiFi } else { RadioKind::Bluetooth };
     for r in radios().unwrap_or_default() {
         if r.Kind().is_ok_and(|x| x == k) { if let Err(e) = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|a| a.join()) { crate::log(&format!("radio: {e}")) } }
     }
+}
+
+/// Probele nu umbla la radiourile omului: au unele de jucarie, `ABUR_RADIO=wifi,bt,quiet` cu 0, 1 sau -.
+#[cfg(feature = "probe")]
+fn fake(f: impl FnOnce(&mut Radios)) -> Option<Radios> {
+    static R: std::sync::Mutex<Option<Radios>> = std::sync::Mutex::new(None);
+    let e = std::env::var("ABUR_RADIO").ok()?;
+    let mut g = R.lock().unwrap();
+    let r = g.get_or_insert_with(|| { let v: Vec<Option<bool>> = e.split(',').map(|x| (x != "-").then_some(x == "1")).collect(); Radios { wifi: v[0], bt: v[1], quiet: v[2], told: true } });
+    f(r);
+    Some(r.clone())
+}
+/// „Do not disturb” din Windows nu are nici el o cale documentata: se alege profilul, ca in setarile lui.
+fn hush<T>(f: impl FnOnce(*mut std::ffi::c_void, *const usize) -> Result<T>) -> Result<T> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let x: IUnknown = CoCreateInstance(&GUID::from_u128(0xf53321fa_34f8_4b7f_b9a3_361877cb94cf), None, CLSCTX_ALL)?;
+        let mut p = std::ptr::null_mut();
+        x.query(&GUID::from_u128(0x6bff4732_81ec_4ffb_ae67_b6c1bc29631f), &mut p).ok()?;
+        let _hold = IUnknown::from_raw(p);
+        f(p, *(p as *const *const usize))
+    }
+}
+const LOUD: PCWSTR = w!("Microsoft.QuietHoursProfile.Unrestricted");
+const QUIET: PCWSTR = w!("Microsoft.QuietHoursProfile.PriorityOnly");
+fn quiet() -> Option<bool> {
+    hush(|p, t| unsafe {
+        type Get = unsafe extern "system" fn(*mut std::ffi::c_void, *mut PWSTR) -> HRESULT;
+        let (f, mut s): (Get, _) = (std::mem::transmute(*t.add(3)), PWSTR::null());
+        f(p, &mut s).ok()?;
+        let on = !s.is_null() && s.to_string().is_ok_and(|s| !s.ends_with(".Unrestricted"));
+        CoTaskMemFree(Some(s.0 as _));
+        Ok(on)
+    }).ok()
+}
+pub fn quiet_set(on: bool) {
+    #[cfg(feature = "probe")]
+    if fake(|r| r.quiet = Some(on)).is_some() { return }
+    let r = hush(|p, t| unsafe {
+        type Put = unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR) -> HRESULT;
+        let f: Put = std::mem::transmute(*t.add(4));
+        f(p, if on { QUIET } else { LOUD }).ok()
+    });
+    if let Err(e) = r { crate::log(&format!("nu deranja: {e}")) }
 }

@@ -47,6 +47,8 @@ impl Live {
         let (verb, what) = match d { Do::Copy(v, _) => ("Copying", what(v)), Do::Move(v, _) => ("Moving", what(v)), Do::Trash(v) | Do::Kill(v) => ("Deleting", what(v)), Do::Name(p, _) => ("Renaming", what(std::slice::from_ref(p))), Do::Names(v) => ("Renaming", super::view::many(v.len())), Do::Undo(v) => ("Undoing", if v.len() == 1 { "the last change".into() } else { format!("{} changes", v.len()) }), Do::Restore(v, _) => ("Restoring", what(v)), Do::Empty => ("Emptying", "the Recycle Bin".into()) };
         Live { verb, what, born: Instant::now(), cur: 0.into(), all: 0.into(), done: 0.into(), items: 0.into(), part: 0.into(), turn: 0.into(), mute: false.into(), name: Mutex::new(String::new()), hold: false.into(), stop: false.into(), end: false.into(), asks: false.into() }
     }
+    /// In pauza stam pe loc chiar aici: daca ii spunem doar „pauza”, Windows mai copiaza din cand in cand o bucata.
+    fn rest(&self) { while self.hold.load(SeqCst) && !self.stop.load(SeqCst) { std::thread::sleep(std::time::Duration::from_millis(40)) } }
 }
 /// In Cos numele e altul; il spunem pe cel stiut de om.
 pub fn name(p: &Path) -> String { bin::was(p).as_deref().unwrap_or(p).file_name().map_or_else(|| p.to_string_lossy().into(), |n| n.to_string_lossy().into()) }
@@ -146,6 +148,7 @@ impl IOperationsProgressDialog_Impl for Meter_Impl {
         if l.mute.load(Relaxed) { return Ok(()) }
         l.cur.store(s, Relaxed); l.all.store(sn, Relaxed); l.done.store(i, Relaxed); l.items.store(n, Relaxed);
         l.part.store(if pn > 0 { p.min(pn) * 1000 / pn } else { 0 }, Relaxed);
+        l.rest();
         Ok(())
     }
     fn UpdateLocations(&self, _: Ref<IShellItem>, _: Ref<IShellItem>, i: Ref<IShellItem>) -> Result<()> {
@@ -156,7 +159,7 @@ impl IOperationsProgressDialog_Impl for Meter_Impl {
     fn PauseTimer(&self) -> Result<()> { Ok(()) }
     fn ResumeTimer(&self) -> Result<()> { Ok(()) }
     fn GetMilliseconds(&self, a: *mut u64, b: *mut u64) -> Result<()> { unsafe { if !a.is_null() { *a = self.0.born.elapsed().as_millis() as u64 } if !b.is_null() { *b = 0 } } Ok(()) }
-    fn GetOperationStatus(&self) -> Result<PDOPSTATUS> { Ok(if self.0.stop.load(SeqCst) { PDOPS_CANCELLED } else if self.0.hold.load(SeqCst) { PDOPS_PAUSED } else { PDOPS_RUNNING }) }
+    fn GetOperationStatus(&self) -> Result<PDOPSTATUS> { self.0.rest(); Ok(if self.0.stop.load(SeqCst) { PDOPS_CANCELLED } else { PDOPS_RUNNING }) }
 }
 /// Oprit de om, nu o eroare.
 pub fn gave_up(h: HRESULT) -> bool { matches!(h.0 as u32, 0x8027_0000 | 0x8027_0001 | 0x8000_4004 | 0x8007_04C7) }

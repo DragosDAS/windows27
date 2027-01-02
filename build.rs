@@ -24,7 +24,27 @@ fn res(ico: &[u8]) -> Vec<u8> {
         list.extend((n + 1).to_le_bytes());
     }
     out.extend(entry(group, 1, &list));
+    out.extend(entry(16, 1, &about(&env::var("CARGO_PKG_VERSION").unwrap())));
     out
+}
+/// Numele si versiunea din Properties > Details; semnarea cere sa fie aceleasi la fiecare versiune.
+fn about(ver: &str) -> Vec<u8> {
+    let n: Vec<u16> = ver.split('.').map(|x| x.parse().unwrap()).collect();
+    let (hi, lo) = ((n[0] as u32) << 16 | n[1] as u32, (n[2] as u32) << 16);
+    let fixed: Vec<u8> = [0xFEEF04BDu32, 0x10000, hi, lo, hi, lo, 0x3F, 0, 0x40004, 1, 0, 0, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let text = [("FileDescription", "Abur"), ("FileVersion", ver), ("InternalName", "Abur"), ("LegalCopyright", "DragosDAS and contributors"), ("OriginalFilename", "Abur.exe"), ("ProductName", "Abur"), ("ProductVersion", ver)];
+    let text: Vec<_> = text.iter().map(|(k, v)| { let v: Vec<u8> = v.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect(); node(k, 1, v.len() as u16 / 2, &v, &[]) }).collect();
+    let text = node("StringFileInfo", 1, 0, &[], &[node("040904B0", 1, 0, &[], &text)]);
+    let lang = node("VarFileInfo", 1, 0, &[], &[node("Translation", 0, 4, &[9, 4, 0xB0, 4], &[])]);
+    node("VS_VERSION_INFO", 0, fixed.len() as u16, &fixed, &[text, lang])
+}
+/// O bucata din datele versiunii: lungimile, numele, valoarea, apoi ce tine in ea, toate la multiplu de patru.
+fn node(key: &str, text: u16, len: u16, val: &[u8], kids: &[Vec<u8>]) -> Vec<u8> {
+    let mut v: Vec<u8> = [0, len, text].into_iter().chain(key.encode_utf16()).chain([0]).flat_map(|x| x.to_le_bytes()).collect();
+    for part in std::iter::once(val).chain(kids.iter().map(|k| &k[..])) { v.resize(v.len().next_multiple_of(4), 0); v.extend(part) }
+    let n = (v.len() as u16).to_le_bytes();
+    v[..2].copy_from_slice(&n);
+    v
 }
 fn entry(kind: u16, id: u16, data: &[u8]) -> Vec<u8> {
     let mut v = (data.len() as u32).to_le_bytes().to_vec();

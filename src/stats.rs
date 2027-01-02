@@ -5,6 +5,7 @@ use windows::core::*;
 use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Memory::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::*;
@@ -120,7 +121,7 @@ impl Gpu {
 
 #[derive(Default)]
 pub struct Stats {
-    pub cpu: f32, pub gpu: f32, pub temp: u32, pub vram: (f32, f32), pub ram: (f32, f32), /// litera, cat e ocupat si cat are, pentru cele alese
+    pub cpu: f32, /** cat de cald e procesorul; 0 cand nu stie nimeni */ pub hot: u32, pub gpu: f32, pub temp: u32, pub vram: (f32, f32), pub ram: (f32, f32), /// litera, cat e ocupat si cat are, pentru cele alese
     pub disks: Vec<(char, f32, f32)>,
     pub hcpu: Vec<f32>, pub hgpu: Vec<f32>, pub top: Vec<(String, f32)>,
     /// cineva se uita la fiecare parte a placii video
@@ -131,7 +132,7 @@ pub struct Stats {
 const G: f32 = 1073741824.;
 impl Stats {
     /// Cifrele de acum, fara legatura cu placa video; bune de trimis intre fire.
-    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disks: self.disks.clone(), hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
+    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, hot: self.hot, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disks: self.disks.clone(), hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
     /// Nimic daca nu avem voie sa intrebam despre programul asta. `old`: raspunsul de data trecuta.
     pub fn gpu_of(&self, pid: u32, old: Option<&[i64]>) -> Option<Vec<i64>> {
         unsafe {
@@ -162,6 +163,7 @@ impl Stats {
                 if self.last.1 != 0 && da > 0 { self.cpu = (1. - di as f32 / da as f32).clamp(0., 1.) }
                 self.last = now;
             }
+            self.hot = heat().unwrap_or(0);
             let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
             if GlobalMemoryStatusEx(&mut m).is_ok() { self.ram = ((m.ullTotalPhys - m.ullAvailPhys) as f32 / G, m.ullTotalPhys as f32 / G) }
             if let Some(n) = self.nv.as_mut().filter(|_| !self.blind) { (self.gpu, self.temp, self.vram) = n.read(self.whole) }
@@ -176,6 +178,41 @@ impl Stats {
 impl Stats {
     /// Discurile alese in `see`. Cel scos din calculator nu mai are rand, dar ramane ales.
     pub fn drives(&mut self, see: i32) { self.disks = (0..26).filter(|i| see & 8 << i != 0).filter_map(|i| { let l = (b'A' + i) as char; space(l).map(|s| (l, s.0, s.1)) }).collect() }
+}
+/// Cat de cald e procesorul. Windows n-o spune, iar cititul direct cere un driver si drepturi de administrator. MSI
+/// Afterburner o citeste oricum si o lasa intr-o memorie pe care o poate vedea orice program, deci o luam de acolo.
+fn heat() -> Option<u32> {
+    if crate::demo() { return Some(61) }
+    unsafe {
+        #[cfg(feature = "probe")]
+        let name = sys::wide(&std::env::var("ABUR_CALD").unwrap_or("MAHMSharedMemory".into()));
+        #[cfg(not(feature = "probe"))]
+        let name = sys::wide("MAHMSharedMemory");
+        let m = Owned::new(OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(name.as_ptr())).ok()?);
+        let p = MapViewOfFile(*m, FILE_MAP_READ, 0, 0, 0);
+        if p.Value.is_null() { return None }
+        let mut i = MEMORY_BASIC_INFORMATION::default();
+        let n = if VirtualQuery(Some(p.Value), &mut i, size_of_val(&i)) > 0 { i.RegionSize } else { 0 };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+        // el scrie in ea chiar acum, deci citim octet cu octet, fara sa presupunem ca sta pe loc
+        let t = warm(&|at| (at + 4 <= n).then(|| std::ptr::read_unaligned((p.Value as *const u8).add(at) as *const u32)), now);
+        let _ = UnmapViewOfFile(p);
+        t
+    }
+}
+/// Citeste lista lui Afterburner: un antet (semn, versiune, cat are, cate randuri, cat are un rand, cand), apoi randurile.
+/// Fiecare incepe cu cinci nume de cate 260 de octeti, apoi valoarea; al saselea numar de dupa nume spune ce masoara.
+fn warm(at: &dyn Fn(usize) -> Option<u32>, now: i64) -> Option<u32> {
+    const HEAD: usize = 24;
+    const VALUE: usize = 1300;
+    const WHAT: usize = 1320;
+    const CPU: u32 = 0x80;
+    if at(0)? != 0x4D41_484D || at(4)? < 0x2_0000 { return None }
+    let (head, rows, size) = (at(8)? as usize, at(12)?.min(512) as usize, at(16)? as usize);
+    // ramasa de la unul care nu mai masoara
+    if head < HEAD || size < WHAT + 4 || size > 1 << 16 || (now - at(20)? as i64).abs() > 30 { return None }
+    (0..rows).filter_map(|i| { let a = head + i * size; (at(a + WHAT)? == CPU).then(|| at(a + VALUE)).flatten() }).map(f32::from_bits)
+        .filter(|t| (1. ..150.).contains(t)).max_by(f32::total_cmp).map(|t| t.round() as u32)
 }
 /// Cat e ocupat si cat are un disc, in GB.
 fn space(l: char) -> Option<(f32, f32)> {
@@ -244,6 +281,16 @@ fn busiest() -> Vec<(String, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn reads_the_processors_heat() {
+        let row = |what: u32, v: f32| { let mut r = vec![0u8; 1324]; r[1300..1304].copy_from_slice(&v.to_le_bytes()); r[1320..1324].copy_from_slice(&what.to_le_bytes()); r };
+        let list = |rows: &[Vec<u8>]| { let mut b: Vec<u8> = [0x4D41_484D, 0x2_0000, 32, rows.len() as u32, 1324, 1000, 0, 0].iter().flat_map(|x: &u32| x.to_le_bytes()).collect(); rows.iter().for_each(|r| b.extend(r)); b };
+        let ask = |b: &[u8], now| warm(&|at| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?)), now);
+        let b = list(&[row(0, 52.), row(0x80, 43.75), row(0x80, 47.5), row(0x90, 99.)]);
+        assert_eq!(ask(&b, 1001), Some(48));
+        // veche, taiata, goala, sau cu „nu stiu” in loc de cifra
+        assert_eq!((ask(&b, 1100), ask(&b[..100], 1001), ask(&[], 1001)), (None, None, None));
+        assert_eq!(ask(&list(&[row(0x80, f32::MAX), row(0, 52.)]), 1001), None);
+    }
     #[test] fn the_last_row_stays() {
         let all = [(1, "CPU".to_string()), (2, "GPU".into()), (32, "Drive C".into())];
         assert_eq!(flip(39, 2, &all), 37);

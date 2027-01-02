@@ -251,6 +251,18 @@ unsafe fn choose(own: HWND) -> Option<PathBuf> {
     d.Show(Some(own)).ok()?;
     d.GetResult().and_then(|i| i.GetDisplayName(SIGDN_FILESYSPATH)).ok().map(|p| text(p).into())
 }
+/// Alege un folder, pornind din `at`.
+pub fn folder(own: HWND, title: PCWSTR, at: Option<PathBuf>) -> Option<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let _ = d.SetTitle(title);
+        let _ = d.SetOptions(FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+        if let Some(p) = at { let p = sys::wide(&p.to_string_lossy()); if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(p.as_ptr()), None) { let _ = d.SetFolder(&i); } }
+        d.Show(Some(own)).ok()?;
+        d.GetResult().and_then(|i| i.GetDisplayName(SIGDN_FILESYSPATH)).ok().map(|p| text(p).into())
+    }
+}
 fn hang(p: &Path) -> Result<()> { let p = sys::wide(&p.to_string_lossy()); unsafe { desk()?.SetWallpaper(PCWSTR::null(), PCWSTR(p.as_ptr())) } }
 /// Le spune tuturor ferestrelor ca s-au schimbat culorile; una blocata nu ne tine in loc.
 fn tell() { unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").0 as isize), SMTO_ABORTIFHUNG, 200, None); } }

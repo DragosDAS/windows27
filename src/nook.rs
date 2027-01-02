@@ -1,6 +1,7 @@
 //! Capetele dockului: pictogramele din bara pe care le-ai tras langa ceas, desktopurile virtuale, bateria si limba in
 //! care scrii. Tot aici: bara de pictograme ramane deschisa cat umbli in meniul uneia.
 use super::*;
+use crate::menu::{gap, it, Row};
 use crate::{desks, gear};
 
 /// O pictograma trasa cu mouse-ul, din bara in dock, pe dock sau afara din el.
@@ -156,10 +157,10 @@ impl App {
     pub fn lang_next(&mut self) { let i = self.langs.iter().position(|l| l.id == self.lang).unwrap_or(0); self.lang_set((i + 1) % self.langs.len().max(1)) }
     pub fn lang_menu(&mut self) {
         self.tip.show(false);
-        let mut m: Vec<(String, bool)> = self.langs.iter().map(|l| (l.name.clone(), l.id == self.lang)).collect();
+        let mut m: Vec<Row> = self.langs.iter().map(|l| Row { on: l.id == self.lang, tag: l.short.clone(), ..it(&l.name, ' ') }).collect();
         let n = m.len();
-        m.extend([(String::new(), false), ("Language settings".into(), false)]);
-        match self.dock_pick(&m) { Some(i) if i < n => self.lang_set(i), Some(_) => sys::open("ms-settings:regionlanguage"), None => {} }
+        m.extend([gap(), it("Language settings", '\u{E713}')]);
+        match self.dock_pick(m) { Some(i) if i < n => self.lang_set(i), Some(_) => sys::open("ms-settings:regionlanguage"), None => {} }
     }
 
     // ---------- desktopurile virtuale ----------
@@ -176,9 +177,9 @@ impl App {
     pub fn desk_go(&mut self, i: usize) { self.hover_close(); if i < self.desks.names.len() { desks::go(self.desks.now, i) } }
     pub fn desk_menu(&mut self) {
         self.tip.show(false);
-        let mut m = vec![("New desktop".to_string(), false), ("Show all desktops".into(), false)];
-        if self.desks.names.len() > 1 { m.push((format!("Close {}", self.desks.names[self.desks.now]), false)) }
-        match self.dock_pick(&m) { Some(0) => desks::add(), Some(1) => desks::all(), Some(_) => desks::close(), None => {} }
+        let mut m = vec![it("New desktop", '\u{E710}'), it("Show all desktops", '\u{E7C4}')];
+        if self.desks.names.len() > 1 { m.push(it(&format!("Close {}", self.desks.names[self.desks.now]), '\u{E711}')) }
+        match self.dock_pick(m) { Some(0) => desks::add(), Some(1) => desks::all(), Some(_) => desks::close(), None => {} }
     }
 
     // ---------- luminozitatea ----------

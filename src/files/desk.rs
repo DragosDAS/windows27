@@ -22,8 +22,8 @@ const PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 // submeniurile noastre; ale Windows-ului au numere pozitive
 const VIEW: isize = -1;
 const SORT: isize = -2;
-const SIZES: [(&str, i32); 3] = [("Large icons", 96), ("Medium icons", 48), ("Small icons", 32)];
-const SORTS: [(&str, PROPERTYKEY); 4] = [("Name", PKEY_ItemNameDisplay), ("Size", PKEY_Size), ("Item type", PKEY_ItemTypeText), ("Date modified", PKEY_DateModified)];
+const SIZES: [(&str, i32, char); 3] = [("Large icons", 96, '\u{E739}'), ("Medium icons", 48, '\u{F0E2}'), ("Small icons", 32, '\u{E80A}')];
+const SORTS: [(&str, PROPERTYKEY, char); 4] = [("Name", PKEY_ItemNameDisplay, '\u{E8D2}'), ("Size", PKEY_Size, '\u{E740}'), ("Item type", PKEY_ItemTypeText, '\u{E7C3}'), ("Date modified", PKEY_DateModified, '\u{E787}')];
 
 struct Desk { v: IFolderView2, h: HWND }
 impl Desk {
@@ -70,17 +70,17 @@ impl Desk {
     }
     unsafe fn flags(&self) -> u32 { self.v.GetCurrentFolderFlags().unwrap_or(0) }
     unsafe fn sub(&self, k: isize) -> Vec<Row> {
-        let t = |i: usize, s: &str, on| Row { on, ..row(i, s, ' ', "") };
+        let t = |i: usize, s: &str, c, on| Row { on, ..row(i, s, c, "") };
         if k == SORT {
             let mut c = [SORTCOLUMN::default()];
             let now = self.v.GetSortColumns(&mut c).is_ok().then_some(c[0].propkey);
-            return SORTS.iter().enumerate().map(|(i, s)| t(30 + i, s.0, now == Some(s.1))).collect()
+            return SORTS.iter().enumerate().map(|(i, s)| t(30 + i, s.0, s.2, now == Some(s.1))).collect()
         }
         let (mut m, mut px) = (FOLDERVIEWMODE::default(), 0);
         let _ = self.v.GetViewModeAndIconSize(&mut m, &mut px);
         let f = self.flags();
-        let mut v: Vec<Row> = SIZES.iter().enumerate().map(|(i, s)| t(20 + i, s.0, px == s.1)).collect();
-        v.extend([gap(), t(23, "Auto arrange icons", f & FWF_AUTOARRANGE.0 as u32 != 0), t(24, "Align icons to grid", f & FWF_SNAPTOGRID.0 as u32 != 0), gap(), t(25, "Show desktop icons", self.shown())]);
+        let mut v: Vec<Row> = SIZES.iter().enumerate().map(|(i, s)| t(20 + i, s.0, s.2, px == s.1)).collect();
+        v.extend([gap(), t(23, "Auto arrange icons", '\u{ECA5}', f & FWF_AUTOARRANGE.0 as u32 != 0), t(24, "Align icons to grid", '\u{E8B3}', f & FWF_SNAPTOGRID.0 as u32 != 0), gap(), t(25, "Show desktop icons", '\u{E7B3}', self.shown())]);
         v
     }
     /// Pe calea tastei F5, ca s-o faca Explorer singur, nu in numele unui proces care tocmai se inchide. Cu iconitele
@@ -155,16 +155,19 @@ fn run(at: POINT) -> Result<()> {
         let own = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("AburBirou"), w!(""), WS_POPUP, at.x, at.y, 0, 0, None, None, Some(me), None)?;
         // Explorer raspunde uneori abia dupa o jumatate de secunda: pe fundal meniul apare fara sa-l astepte
         let d: Lazy = std::cell::LazyCell::new(|| Desk::find().inspect_err(|e| crate::log(&format!("desktop: {e}"))).ok());
-        let i = hit(at);
+        let (i, mut clear) = (hit(at), None);
         let v = match (i, i.and_then(|_| d.as_ref())) {
             (Some(i), Some(d)) => { d.pick(i); d.meant(i) }
             // in poze meniul nu atinge desktopul
             _ if crate::demo() => vec![],
+            // cu iconitele ascunse nu e nimic ales si nu-l deranjam pe Explorer
             _ => {
-                std::thread::spawn(|| {
-                    let _ = windows::Win32::System::Ole::OleInitialize(None);
-                    if let Ok(d) = Desk::find() { let _ = d.v.SelectItem(-1, SVSI_DESELECTOTHERS.0 as u32); }
-                });
+                if sys::class_of(WindowFromPoint(at)) == "SysListView32" {
+                    clear = Some(std::thread::spawn(|| {
+                        let _ = windows::Win32::System::Ole::OleInitialize(None);
+                        if let Ok(d) = Desk::find() { let _ = d.v.SelectItem(-1, SVSI_DESELECTOTHERS.0 as u32); }
+                    }));
+                }
                 vec![]
             }
         };
@@ -178,6 +181,9 @@ fn run(at: POINT) -> Result<()> {
         if GetForegroundWindow() == own { let _ = SetForegroundWindow(GetShellWindow()); }
         let _ = ShowWindow(own, SW_HIDE);
         if ran { linger(&LIVE) }
+        // nu iesim cu o cerere la mijloc: Explorer ar ramane sa astepte dupa un proces care nu mai e
+        let t = Instant::now();
+        while clear.as_ref().is_some_and(|c| !c.is_finished()) && t.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(15)) }
         menu::gone_all();
         Ok(())
     }
@@ -213,7 +219,7 @@ unsafe fn show(d: &Lazy, g: &Gfx, own: HWND, at: POINT, i: Option<i32>, v: Vec<P
     };
     let (one, files) = (v.len() == 1, !v.iter().any(|p| odd(p)));
     let mut m = vec![Row { bold: true, ..row(0, "Open", if one && v[0].is_dir() { '\u{E838}' } else { '\u{E8E5}' }, "") }, gap()];
-    if files { m.extend([row(1, "Cut", '\u{E8C6}', ""), row(2, "Copy", '\u{E8C8}', ""), row(3, if one { "Copy path" } else { "Copy paths" }, '\u{E71B}', "")]) }
+    if files { m.extend([row(1, "Cut", '\u{E8C6}', ""), row(2, "Copy", '\u{E8C8}', ""), row(3, if one { "Copy path" } else { "Copy paths" }, '\u{E71B}', "")]); if opts::on(opts::S::Beam) { m.push(row(7, "Send to a device", '\u{E724}', "")) } }
     m.push(row(4, "Rename", '\u{E8AC}', ""));
     if files { m.push(row(5, "Delete", '\u{E74D}', "")) }
     m.extend([gap(), row(6, "Properties", '\u{E946}', "")]);
@@ -223,6 +229,7 @@ unsafe fn show(d: &Lazy, g: &Gfx, own: HWND, at: POINT, i: Option<i32>, v: Vec<P
         Some(n @ 1..=2) => { ops::clip(&v, n == 1); false }
         Some(3) => { sys::copy(own, &v.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")); false }
         Some(4) => { if let Some(d) = &**d { d.rename(i) } false }
+        Some(7) => { crate::beam::offer(&v); false }
         Some(n) => { ops::verb(own, &v, &dir, if n == 5 { "delete" } else { "properties" }); true }
         None => ops::RAN.load(SeqCst),
     }

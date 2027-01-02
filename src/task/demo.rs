@@ -16,7 +16,7 @@ fn of<T: Default>(f: impl FnOnce(&mut T)) -> T { let mut t = T::default(); f(&mu
 fn many(v: Vec<f32>, by: f32) -> Vec<f32> { v.into_iter().map(|x| x * by).collect() }
 
 pub fn snap() -> Snap {
-    let mut st = of(|s: &mut Stats| { (s.cpu, s.gpu, s.temp, s.vram, s.ram) = (0.31, 0.46, 58, (4.2, 8.), (17.3, 31.7)); (s.hcpu, s.hgpu) = (wave(0.3, 0.2, 1), wave(0.45, 0.22, 4)) });
+    let mut st = of(|s: &mut Stats| { (s.cpu, s.hot, s.gpu, s.temp, s.vram, s.ram) = (0.31, 63, 0.46, 58, (4.2, 8.), (17.3, 31.7)); (s.hcpu, s.hgpu) = (wave(0.3, 0.2, 1), wave(0.45, 0.22, 4)) });
     let stick = |slot: &str, on: bool| Stick { slot: slot.into(), size: if on { 16 * G } else { 0 }, kind: "DDR5", form: "DIMM", mhz: 6000, rated: 6000, maker: "Sample Memory".into(), part: "SM-16G-6000".into(), volt: 1350 };
     let cpu = Cpu { name: "Sample 8-Core Processor".into(), model: "Family 1 Model 2 Stepping 3".into(), socket: "AM5".into(), base: 3800, packs: 1, cores: (0..8).map(|i| Core { eco: false, on: vec![i * 2, i * 2 + 1] }).collect(), cache: [640 << 10, 8 << 20, 32 << 20], virt: true, board: "Sample Board B650".into(), bios: "1.20, 1 Jun 2026".into() };
     let card = Card { name: "Sample Graphics 8 GB".into(), bios: "90.00.00.00.01".into(), driver: "600.10".into(), date: "1 Dec 2026".into(), bus: 1, dir: String::new(), parts: ["3D", "Video decode", "Video encode", "Copy"].map(String::from).to_vec() };

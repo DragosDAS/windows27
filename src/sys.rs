@@ -46,10 +46,13 @@ pub fn taskbar_keep() {
     unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
         if obj == 0 && KEEP.load(SeqCst) && is_bar(h) { let _ = ShowWindowAsync(h, SW_HIDE); }
     }
+    unsafe extern "system" fn made(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) { if obj == 0 { crate::files::take::born(h) } }
     let t = KEEPER.load(SeqCst);
     if t != 0 { unsafe { let _ = PostThreadMessageW(t, WM_APP, WPARAM(0), LPARAM(0)); } return }
     let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(|| unsafe {
         KEEPER.store(GetCurrentThreadId(), SeqCst);
+        // tot el vede si ferestrele abia create: cele cu foldere ale lui Explorer se deschid la noi
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(made), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let mut m = MSG::default();
         loop {
             let mut pid = 0;

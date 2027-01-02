@@ -773,7 +773,7 @@ impl Tasks {
         let top = f.hnet.iter().fold(131072f32, |a, b| a.max(*b));
         let net: Vec<f32> = f.hnet.iter().map(|v| v / top).collect();
         let t = [
-            ("CPU", format!("{:.0}%", s.cpu * 100.), String::new(), Some(&s.hcpu), s.cpu),
+            ("CPU", format!("{:.0}%", s.cpu * 100.), if s.hot > 0 { format!("{}°C", s.hot) } else { String::new() }, Some(&s.hcpu), s.cpu),
             ("GPU", format!("{:.0}%", s.gpu * 100.), if s.temp > 0 { format!("{}°C", s.temp) } else { String::new() }, Some(&s.hgpu), s.gpu),
             ("RAM", format!("{:.1} GB", s.ram.0), format!("of {:.0}", s.ram.1), None, s.ram.0 / s.ram.1.max(1.)),
             ("VRAM", format!("{:.1} GB", s.vram.0), format!("of {:.0}", s.vram.1), None, s.vram.0 / s.vram.1.max(1.)),

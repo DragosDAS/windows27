@@ -4,7 +4,7 @@
 use crate::app::{post, Ui};
 use crate::files::pic;
 use crate::gfx::Pix;
-use crate::{keys, sys};
+use crate::{keys, links, opts, opts::S, sys};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::*};
 use std::sync::Mutex;
@@ -123,7 +123,9 @@ fn trim(v: &mut Vec<Clip>) {
 }
 
 // ---------- firul ----------
-pub fn start() {
+/// Merge doar cat e nevoie de el: pentru istoric sau pentru linkurile curate.
+pub fn sync() { if opts::on(S::WinV) || opts::on(S::Links) { start() } else { stop() } }
+fn start() {
     if WND.swap(1, SeqCst) != 0 { return }
     let _ = std::thread::Builder::new().stack_size(512 * 1024).spawn(|| unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -131,12 +133,12 @@ pub fn start() {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: me.into(), lpszClassName: w!("AburCopiate"), ..Default::default() });
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("AburCopiate"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(me.into()), None) else { return WND.store(0, SeqCst) };
         WND.store(h.0 as isize, SeqCst);
-        *BOOK.lock().unwrap() = std::fs::read(file()).ok().and_then(|b| lock(&b, false)).map(|b| unpack(&b)).unwrap_or_default();
+        *BOOK.lock().unwrap() = if !opts::on(S::WinV) { vec![] } else { std::fs::read(file()).ok().and_then(|b| lock(&b, false)).map(|b| unpack(&b)).unwrap_or_default() };
         #[cfg(feature = "probe")]
         let made_up = sample();
         #[cfg(not(feature = "probe"))]
         let made_up = false;
-        if !made_up { let _ = AddClipboardFormatListener(h); take(h) }
+        if !made_up { let _ = AddClipboardFormatListener(h); take(h, false) }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); }
     });
@@ -164,7 +166,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     match m {
         // unele programe il umplu din mai multe miscari; il citim cand s-au linistit
         WM_CLIPBOARDUPDATE => { SetTimer(Some(h), 1, 80, None); }
-        WM_TIMER => { let _ = KillTimer(Some(h), 1); take(h) }
+        WM_TIMER => { let _ = KillTimer(Some(h), 1); take(h, true) }
         A_JOB => {
             // luate intai: cat asteptam fereastra in care se lipeste, restul aplicatiei poate pune altele
             let v = std::mem::take(&mut *JOBS.lock().unwrap());
@@ -222,8 +224,14 @@ pub fn quiet(h: HWND, s: &str) -> bool {
     let (t, no) = (s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect(), vec![0u8; 4]);
     unsafe { fill(h, &[(CF_UNICODETEXT.0 as u32, t), (named(NEVER), no.clone()), (named(MAY), no.clone()), (named(w!("CanUploadToCloudClipboard")), no)]) }
 }
-unsafe fn take(h: HWND) {
-    let Some((own, c)) = read(h) else { return };
+/// `now`: chiar acum s-a copiat ceva; la pornire clipboardul ramane cum e.
+unsafe fn take(h: HWND, now: bool) {
+    let Some((own, mut c)) = read(h) else { return };
+    if let Some(c) = c.as_mut().filter(|c| now && c.what == What::Text && opts::on(S::Links)) {
+        // pus la loc cu numarul lui, deci nu ne mai trezeste inca o data
+        if let Some(s) = links::clean(&c.text) { let new = Clip { text: s, html: vec![], rtf: vec![], ..c.clone() }; if write(h, &new, true) { *c = new } }
+    }
+    if !opts::on(S::WinV) { return }
     {
         let mut b = BOOK.lock().unwrap();
         match (own, c) {
@@ -399,6 +407,8 @@ mod tests {
             let d = CreateDesktopW(w!("proba"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1FF, None).unwrap();
             SetThreadDesktop(d).unwrap();
             let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, None, None, None, None).unwrap();
+            // statia poate fi aceeasi cu a altei probe, care a lasat ceva in ea
+            assert!(open(h)); EmptyClipboard().unwrap(); CloseClipboard().unwrap();
             assert!(read(h).is_none());
             // textul, cu si fara culori
             let c = Clip { html: b"Version:0.9".to_vec(), rtf: b"{\\rtf1}".to_vec(), ..clip("doi\r\nșase") };

@@ -99,7 +99,7 @@ impl App {
         self.start_close(false); if self.search.shown.get() { self.search_close() }
         self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false); self.switch_end();
         self.host = K::Clips;
-        self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear();
+        self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.pages = vec![]; self.res.clear();
         self.clips = Clips { on: true, back, ..Default::default() };
         let at = unsafe { caret(back) }.unwrap_or_else(sys::cursor);
         self.pop = self.bay_at(at);
@@ -206,12 +206,12 @@ impl App {
         let Some(Act::Clip(i) | Act::Keep(i) | Act::Drop(i)) = self.clips_w.hover else { return };
         let Some(l) = self.clips.v.get(i).cloned() else { return };
         self.clips_sel(i);
-        let mut m = vec![("Paste", 0)];
-        if l.what == What::Text { m.push(("Paste only the text", 1)) }
-        if l.link { m.push(("Open link", 2)) }
-        if l.what == What::Files { m.push(("Show in folder", 3)) }
-        m.extend([("", 9), (if l.pin { "Unpin" } else { "Pin" }, 4), ("Delete", 5)]);
-        let Some(n) = crate::menu::pick(&self.g, self.clips_w.hwnd, &m.iter().map(|x| (x.0.to_string(), false)).collect::<Vec<_>>(), false) else { return };
+        let mut m = vec![("Paste", 0, '\u{E77F}')];
+        if l.what == What::Text { m.push(("Paste only the text", 1, '\u{E8D2}')) }
+        if l.link { m.push(("Open link", 2, '\u{E774}')) }
+        if l.what == What::Files { m.push(("Show in folder", 3, '\u{E8DA}')) }
+        m.extend([("", 9, ' '), if l.pin { ("Unpin", 4, '\u{E77A}') } else { ("Pin", 4, '\u{E718}') }, ("Delete", 5, '\u{E74D}')]);
+        let Some(n) = crate::menu::pick(&self.g, self.clips_w.hwnd, crate::menu::list(&m), false) else { return };
         // cat a stat meniul deschis putea veni altceva in lista
         let (Some(i), t) = (self.clips.v.iter().position(|x| x.id == l.id), clip::text(l.id).unwrap_or_default()) else { return };
         match m[n].1 {

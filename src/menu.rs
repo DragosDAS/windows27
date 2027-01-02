@@ -17,9 +17,39 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Meniul Windows din spatele unui rand care se deschide, si pozitia randului in el.
 pub type Sub = (isize, u16);
 #[derive(Clone, Default)]
-pub struct Row { pub id: usize, pub text: String, pub hint: String, pub glyph: Option<char>, pub pic: Option<Pix>, pub on: bool, pub off: bool, pub bold: bool, pub gap: bool, pub sub: Option<Sub> }
+pub struct Row { pub id: usize, pub text: String, pub hint: String, pub glyph: Option<char>, pub pic: Option<Pix>, pub on: bool, pub off: bool, pub bold: bool, pub gap: bool, pub sub: Option<Sub>, pub tag: String }
 pub fn row(id: usize, text: &str, glyph: char, hint: &str) -> Row { Row { id, text: text.into(), hint: hint.into(), glyph: (glyph != ' ').then_some(glyph), ..Default::default() } }
 pub fn gap() -> Row { Row { gap: true, ..Default::default() } }
+/// Un rand ales dupa locul lui in lista, pentru meniurile simple.
+pub fn it(text: &str, glyph: char) -> Row { row(0, text, glyph, "") }
+/// Randuri scrise ca (text, ce face, semn); textul gol inseamna separator.
+pub fn list<T>(v: &[(&str, T, char)]) -> Vec<Row> { v.iter().map(|x| if x.0.is_empty() { gap() } else { it(x.0, x.2) }).collect() }
+/// Semnul unui rand care vine fara iconita de la Windows sau de la alt program: intai dupa numele comenzii, acelasi in
+/// orice limba, apoi dupa cuvintele din text. Un cuvant se potriveste de la inceputul lui („View”, nu „Preview”).
+pub fn sign(verb: &str, text: &str) -> Option<char> {
+    const VERBS: [(&str, char); 16] = [("openas", '\u{E7AC}'), ("openwith", '\u{E7AC}'), ("runas", '\u{E7EF}'), ("runasuser", '\u{E7EF}'), ("edit", '\u{E70F}'), ("print", '\u{E749}'), ("printto", '\u{E749}'), ("play", '\u{E768}'),
+        ("previousversions", '\u{E81C}'), ("link", '\u{E71B}'), ("find", '\u{E721}'), ("setdesktopwallpaper", '\u{E91B}'), ("rotate90", '\u{E7AD}'), ("rotate270", '\u{E7AD}'), ("extract", '\u{F012}'), ("properties", '\u{E946}')];
+    const WORDS: [(&str, char); 66] = [("favorite", '\u{E734}'), ("troubleshoot", '\u{E90F}'), ("cut", '\u{E8C6}'), ("paste", '\u{E77F}'), ("undo", '\u{E7A7}'), ("redo", '\u{E7A6}'), ("refresh", '\u{E72C}'), ("eject", '\u{F847}'), ("open with", '\u{E7AC}'), ("choose another", '\u{E7AC}'), ("send to", '\u{E724}'), ("give access", '\u{E72D}'), ("previous version", '\u{E81C}'), ("next desktop", '\u{E91B}'), ("new folder", '\u{E8F4}'),
+        ("shortcut", '\u{E71B}'), ("link", '\u{E71B}'), ("defender", '\u{EA18}'), ("scan", '\u{EA18}'), ("administrator", '\u{E7EF}'), ("terminal", '\u{E756}'), ("powershell", '\u{E756}'), ("command", '\u{E756}'), ("store", '\u{E719}'),
+        ("cast", '\u{EC16}'), ("share", '\u{E72D}'), ("library", '\u{E8F1}'), ("extract", '\u{F012}'), ("unzip", '\u{F012}'), ("compress", '\u{F012}'), ("archive", '\u{F012}'), ("zip", '\u{F012}'), ("7z", '\u{F012}'), ("rar", '\u{F012}'),
+        ("print", '\u{E749}'), ("rotate", '\u{E7AD}'), ("background", '\u{E91B}'), ("wallpaper", '\u{E91B}'), ("play", '\u{E768}'), ("queue", '\u{E768}'), ("download", '\u{E896}'), ("upload", '\u{E898}'), ("sync", '\u{E895}'), ("back up", '\u{E895}'),
+        ("email", '\u{E715}'), ("mail", '\u{E715}'), ("unpin", '\u{E77A}'), ("pin", '\u{E718}'), ("delete", '\u{E74D}'), ("remove", '\u{E74D}'), ("rename", '\u{E8AC}'), ("copy", '\u{E8C8}'), ("move", '\u{E8DE}'), ("compare", '\u{E8AB}'),
+        ("edit", '\u{E70F}'), ("settings", '\u{E713}'), ("options", '\u{E713}'), ("customize", '\u{E713}'), ("properties", '\u{E946}'), ("search", '\u{E721}'), ("sort", '\u{E8CB}'), ("group", '\u{E8CB}'), ("view", '\u{E8A9}'), ("new", '\u{E710}'), ("open", '\u{E8E5}'), ("browse", '\u{E8E5}')];
+    let (v, t) = (verb.to_lowercase(), text.to_lowercase());
+    let has = |k: &str| t.match_indices(k).any(|(i, _)| !t[..i].chars().next_back().is_some_and(char::is_alphanumeric));
+    VERBS.iter().find(|x| x.0 == v).or_else(|| WORDS.iter().find(|x| has(x.0))).map(|x| x.1)
+}
+/// Randurile altora, toate cu un semn. `all`: si cele necunoscute, chiar daca in lista asta nimeni n-are iconita.
+pub fn signed(mut v: Vec<Row>, all: bool) -> Vec<Row> {
+    let all = all || has_icons(&v);
+    for r in &mut v { if all && !r.gap && !r.faced() && !r.on { r.glyph = Some('\u{ECAA}') } }
+    v
+}
+impl Row {
+    fn faced(&self) -> bool { self.glyph.is_some() || self.pic.is_some() || !self.tag.is_empty() }
+    /// Bifa sta in locul semnului, iar cand randul are si semn, in dreapta.
+    fn both(&self) -> bool { self.on && self.faced() }
+}
 /// Incotro se deschide fata de punct: liber (in dreapta si in jos), sau centrat spre o parte, ca din dock.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Way { Free, Up, Down, Left, Right }
@@ -53,12 +83,14 @@ pub fn feed(gen: u32, key: isize, v: Vec<Row>) {
 struct Pop { gl: Glass, sh: Shade, rows: Vec<Row>, hot: Option<usize>, y: f32, to: f32, tall: f32, max: f32, x: i32, top: i32, right: bool, from: usize, fade: (usize, f32) }
 thread_local! { static GHOSTS: RefCell<Vec<(Glass, Shade)>> = const { RefCell::new(vec![]) } }
 
-fn has_icons(v: &[Row]) -> bool { v.iter().any(|r| r.glyph.is_some() || r.pic.is_some() || r.on) }
+fn has_icons(v: &[Row]) -> bool { v.iter().any(|r| r.faced() || r.on) }
+/// Locul bifelor din dreapta.
+fn ticks(v: &[Row]) -> f32 { if v.iter().any(Row::both) { 24. } else { 0. } }
 fn step(r: &Row) -> f32 { if r.gap { GAP } else { ROW } }
 fn size(g: &Gfx, v: &[Row]) -> (f32, f32) {
     let x = if has_icons(v) { 43. } else { 17. };
     let w = v.iter().map(|r| g.measure(&r.text, 13.5, if r.bold { 600 } else { 400 }) + if r.hint.is_empty() { 0. } else { g.measure(&r.hint, 12., 400) + 30. } + if r.sub.is_some() { 26. } else { 0. }).fold(0., f32::max);
-    ((x + w + 20.).clamp(150., 430.).ceil(), v.iter().map(step).sum::<f32>() + PAD * 2.)
+    ((x + w + ticks(v) + 20.).clamp(150., 430.).ceil(), v.iter().map(step).sum::<f32>() + PAD * 2.)
 }
 impl Pop {
     fn new(g: &Gfx, own: HWND, rows: Vec<Row>, at: POINT, flip: i32, way: Way, keep: f32, from: usize) -> Result<Pop> {
@@ -119,7 +151,7 @@ impl Pop {
         let (w, h) = (gl.w, gl.h);
         let wh = |a| rgb(0xffffff, a);
         gl.draw(g, |c| {
-            let x = if has_icons(rows) { 43. } else { 17. };
+            let (x, tick) = (if has_icons(rows) { 43. } else { 17. }, ticks(rows));
             c.inside(r(0., 1., w, h - 2.), || {
                 let mut y = PAD - *off;
                 for (i, v) in rows.iter().enumerate() {
@@ -130,10 +162,12 @@ impl Pop {
                     if v.gap { c.fill(r(15., at + GAP / 2. - 0.5, w - 30., 1.), 0., wh(0.11 * k)); continue }
                     if *hot == Some(i) { c.fill(r(6., at, w - 12., ROW), 9., wh(if v.off { 0.05 } else { 0.12 })) }
                     let a = k * if v.off { 0.38 } else { 1. };
-                    if v.on { c.icon('\u{E73E}', r(14., at, 20., ROW), 13., wh(0.95 * a)) }
+                    if v.on && !v.both() { c.icon('\u{E73E}', r(14., at, 20., ROW), 13., wh(0.95 * a)) }
+                    else if !v.tag.is_empty() { c.text(&v.tag, r(8., at - 0.5, 32., ROW), 10.5, 600, wh(0.86 * a), Al::C) }
                     else if let Some(p) = &v.pic { let (pw, ph) = (p.w as f32, p.h as f32); let q = (18. / pw.max(ph)).min(1. / gl_s(pw)); let (pw, ph) = (pw * q, ph * q); c.sprite(p, r((24. - pw / 2.).round(), (at + (ROW - ph) / 2.).round(), pw, ph), 1., a) }
                     else if let Some(ch) = v.glyph { c.icon(ch, r(14., at, 20., ROW), 15., wh(0.86 * a)) }
-                    let end = w - 18. - if v.sub.is_some() { 18. } else { 0. };
+                    let end = w - 18. - tick - if v.sub.is_some() { 18. } else { 0. };
+                    if v.both() { c.icon('\u{E73E}', r(w - 36., at, 20., ROW), 12., wh(0.95 * a)) }
                     c.text(&v.text, r(x, at - 0.5, end - x - if v.hint.is_empty() { 0. } else { g.measure(&v.hint, 12., 400) + 14. }, ROW), 13.5, if v.bold { 600 } else { 400 }, wh(0.95 * a), Al::L);
                     if !v.hint.is_empty() { c.text(&v.hint, r(x, at - 0.5, end - x, ROW), 12., 400, wh(0.5 * a), Al::R) }
                     if v.sub.is_some() { c.icon('\u{E76C}', r(w - 30., at, 14., ROW), 10., wh(0.6 * a)) }
@@ -192,11 +226,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     DefWindowProcW(h, m, w, l)
 }
 
-/// Meniu simplu: textul gol inseamna separator, `true` inseamna bifat. Intoarce indexul ales.
-pub fn pick(g: &Gfx, own: HWND, items: &[(String, bool)], up: bool) -> Option<usize> { pick_way(g, own, items, if up { Way::Up } else { Way::Free }, None) }
+/// Meniu simplu. Intoarce locul randului ales, cu tot cu separatoare.
+pub fn pick(g: &Gfx, own: HWND, items: Vec<Row>, up: bool) -> Option<usize> { pick_way(g, own, items, if up { Way::Up } else { Way::Free }, None) }
 /// `at`: locul de langa care creste; altfel, langa mouse.
-pub fn pick_way(g: &Gfx, own: HWND, items: &[(String, bool)], way: Way, at: Option<POINT>) -> Option<usize> {
-    let v = items.iter().enumerate().map(|(i, (s, on))| if s.is_empty() { gap() } else { Row { on: *on, ..row(i, s, ' ', "") } }).collect();
+pub fn pick_way(g: &Gfx, own: HWND, items: Vec<Row>, way: Way, at: Option<POINT>) -> Option<usize> {
+    let v = items.into_iter().enumerate().map(|(id, r)| Row { id, ..r }).collect();
     unsafe { let _ = SetForegroundWindow(own); }
     let p = sys::cursor();
     let (x, y) = match way { Way::Up => (0, -10), Way::Down => (0, 10), Way::Left => (-10, 0), Way::Right => (10, 0), Way::Free => (0, 0) };
@@ -204,6 +238,11 @@ pub fn pick_way(g: &Gfx, own: HWND, items: &[(String, bool)], way: Way, at: Opti
 }
 
 pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
+    #[cfg(feature = "probe")]
+    {
+        crate::log(&format!("MENIU {}", rows.iter().map(|r| r.text.to_string()).collect::<Vec<_>>().join("|")));
+        crate::log(&format!("MENIU fara semn: {}", rows.iter().filter(|r| !r.gap && !r.faced()).map(|r| r.text.to_string()).collect::<Vec<_>>().join("|")));
+    }
     unsafe {
         let mut late = None;
         let mut keep = 0.;
@@ -219,7 +258,7 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
                 None => {
                     late = Some(rows.len());
                     if !rows.is_empty() { rows.push(gap()) }
-                    rows.push(Row { off: true, ..row(0, "Loading app options…", ' ', "") });
+                    rows.push(Row { off: true, ..row(0, "Loading app options…", '\u{E712}', "") });
                     let own: f32 = rows.iter().map(step).sum();
                     keep = match TALL[kind].load(SeqCst) { 0 => own + 340., n => n as f32 };
                 }
@@ -378,5 +417,35 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
         // clicul dat in alta parte a ferestrei noastre isi face treaba
         if let Some(m) = again { DispatchMessageW(&m); }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn rows_from_others_get_an_icon() {
+        // numele comenzii e mai tare decat textul, in orice limba
+        assert_eq!(sign("openas", "Deschidere cu"), Some('\u{E7AC}'));
+        assert_eq!(sign("PreviousVersions", "ceva"), Some('\u{E81C}'));
+        assert_eq!(sign("", "Open with"), Some('\u{E7AC}'));
+        assert_eq!(sign("", "Open in Terminal"), Some('\u{E756}'));
+        assert_eq!(sign("", "Add to \"poze.rar\""), Some('\u{F012}'));
+        assert_eq!(sign("", "Scan with Microsoft Defender..."), Some('\u{EA18}'));
+        assert_eq!(sign("", "Unpin from taskbar"), Some('\u{E77A}'));
+        // doar de la inceputul unui cuvant
+        assert_eq!(sign("", "Preview"), None);
+        assert_eq!(sign("", "Renew"), None);
+        let v = |s: &[&str]| s.iter().map(|t| Row { glyph: sign("", t), text: t.to_string(), ..Default::default() }).collect::<Vec<_>>();
+        let g = |v: Vec<Row>| v.iter().map(|r| r.glyph).collect::<Vec<_>>();
+        assert_eq!(g(signed(v(&["Ceva", "Edit"]), false)), [Some('\u{ECAA}'), Some('\u{E70F}')]);
+        assert_eq!(g(signed(v(&["Ceva", "Altceva"]), false)), [None, None]);
+        assert_eq!(g(signed(v(&["Ceva"]), true)), [Some('\u{ECAA}')]);
+    }
+    #[test] fn a_tick_never_hides_the_icon() {
+        let on = |r: Row| Row { on: true, ..r };
+        assert!(on(it("a", '\u{E713}')).both() && !on(it("a", ' ')).both() && !it("a", '\u{E713}').both());
+        assert_eq!((ticks(&[it("a", 'x')]), ticks(&[it("a", 'x'), on(it("b", 'x'))]), ticks(&[on(it("b", ' '))])), (0., 24., 0.));
+        // separatoarele raman la locul lor in numaratoare
+        assert_eq!(list(&[("Open", 0, 'x'), ("", 9, ' '), ("Copy", 2, 'y')]).iter().map(|r| r.gap).collect::<Vec<_>>(), [false, true, false]);
     }
 }

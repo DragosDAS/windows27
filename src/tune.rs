@@ -15,6 +15,8 @@ pub(super) fn bring(c: &Cfg) {
     opts::put(&v, true);
 }
 /// Setarea care spune daca widgetul e pe desktop.
+/// Unde tinem partea pe care sta.
+pub(super) fn at_of(k: K) -> S { match k { K::Clock => S::ClockAt, K::Stats => S::StatsAt, _ => S::MusicAt } }
 pub(super) fn of(k: K) -> S { match k { K::Clock => S::Clock, K::Stats => S::Stats, _ => S::Music } }
 
 /// Scurtaturile pentru cautare; prima libera castiga, incepand cu cea aleasa.
@@ -28,7 +30,7 @@ impl App {
     /// O veste de la fereastra de setari.
     pub(super) fn told(&mut self, w: usize, l: isize) {
         match w {
-            0 => { let v = opts::load(); self.apply(&v) }
+            0 => { let v = opts::load(); self.apply(&v); crate::rest::look() }
             opts::UPDATE => { if self.found.is_some() { self.news_act(1) } else { self.eager = true; self.news_ask() } }
             opts::PLACES => {
                 for k in DESK { self.cfg.spots.remove(&format!("{k:?}")); }
@@ -81,6 +83,7 @@ impl App {
         // cat umbli la el, dockul se arata, oricat de ascuns ar fi de obicei
         if !moved && any(&[Size, Gap, Space, Round, BStart, BFind, BDesk, BTray, BLang, BSound, BBatt, BClock, Near, Date, Mark, Badge, Dark, Accent, Blur, Running]) { self.glance() }
         if any(&[Hover, HoverSize, HoverPlay]) { self.hover_close() }
+        for k in DESK { if any(&[at_of(k)]) { self.cross(k) } else if any(&[of(k)]) && opts::on(of(k)) { self.fit_in(k) } }
         if any(&[Clock, Stats, Music]) { self.widgets(); self.stat_arm(); self.draw(K::Clock); self.stat_tick() }
         if any(&[Clock, Sky]) && self.sky.is_none() { self.weather() }
         if any(&[H12, Fahr, Sky, Week]) { self.draw(K::Clock); if self.open { self.draw(K::Panel) } for k in [K::Cal, K::Wx] { if self.fly == Some(k) { self.draw(k) } } }
@@ -90,7 +93,8 @@ impl App {
         if any(&[Lyrics]) { self.lyr.clear(); self.lyr_for.clear() }
         if any(&[Rest, Lyrics, Music]) { self.media_tick() }
         if any(&[Hot, VolKeys]) { self.hot_keys() }
-        if any(&[WinV]) { if opts::on(WinV) { clip::start() } else { self.clips_close(true); clip::stop() } }
+        if any(&[WinV, Links]) { if any(&[WinV]) { self.clips_close(true); clip::stop() } clip::sync() }
+        if any(&[Beam]) { crate::beam::set(opts::on(Beam)) }
         if any(&[Bin]) { sys::bin_ours(opts::on(Bin)) }
         if any(&[Check]) { self.news_minute() }
     }
@@ -137,7 +141,7 @@ impl App {
     /// Cat e punctul asta de departe pe lungul dockului.
     pub(super) fn on_line(&self, p: (f32, f32)) -> f32 { if self.bays[self.cur].side.up() { p.1 } else { p.0 } }
     /// Meniu deschis din dock, spre mijlocul ecranului.
-    pub(super) fn dock_pick(&self, m: &[(String, bool)]) -> Option<usize> {
+    pub(super) fn dock_pick(&self, m: Vec<crate::menu::Row>) -> Option<usize> {
         use crate::menu::Way;
         let b = &self.bays[self.cur];
         let (z, p, d) = (b.zone(self.tw), sys::cursor(), (7. * b.mon.s) as i32);
@@ -178,32 +182,80 @@ impl App {
     }
 
     // ---------- widgeturile ----------
-    /// Fiecare la locul lui, la marimea aleasa. Distantele fata de coltul cel mai apropiat cresc odata cu ele, ca sa
-    /// nu se calce unul pe altul.
-    pub(super) fn place_widgets(&mut self) {
+    /// Locul fiecaruia, la marimea aleasa, cu scara lui, si daca monitorul pe care l-ai pus lipseste. Distantele fata de
+    /// coltul cel mai apropiat cresc odata cu ele, ca sa nu se calce unul pe altul.
+    fn seats(&mut self) -> Vec<(K, RECT, f32, bool)> {
         let (m, s, big) = (self.bays[0].mon.m, self.bays[0].mon.s, opts::n(S::WSize));
         let b = big as f32 / 100.;
         self.st.drives(opts::n(S::See));
         let tall = self.stat_h();
-        let x = m.right - ((290. * b + 24.) * s) as i32;
-        let mut y = m.top + (24. * s) as i32;
+        // doua coloane, cate una pe fiecare parte
+        let mut ys = [m.top + (24. * s) as i32; 2];
         let mut at = vec![];
         for (k, h) in DESK.into_iter().zip([124., tall, 148.]) {
+            let side = opts::n(at_of(k)) as usize;
+            let (x, y) = (if side == 0 { m.left + (24. * s) as i32 } else { m.right - ((290. * b + 24.) * s) as i32 }, ys[side]);
             let mut sp = self.cfg.spots.entry(format!("{k:?}")).or_insert(Spot { x, y, on: true, z: big }).clone();
             let was = if sp.z > 0 { sp.z as f32 / 100. } else { 1. };
             // monitorul pe care l-ai pus poate fi scos: pana revine, sta pe cel principal
             let r = RECT { left: sp.x + 20, top: sp.y + 10, right: sp.x + 200, bottom: sp.y + 80 };
             let lost = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_invalid();
             if lost { (sp.x, sp.y) = (x, y) }
-            y += ((h + 12.) * s * b) as i32;
+            ys[side] += ((h + 12.) * s * b) as i32;
             let mon = &self.bays[self.bay_at(POINT { x: sp.x + 145, y: sp.y + 60 })].mon;
             let (m, s) = (mon.m, mon.s);
             if !lost && was != b { (sp.x, sp.y) = grown((sp.x, sp.y), (290. * s, h * s), was, b, m) }
-            let g = self.glass(k).unwrap();
-            let new = g.s != s * b;
-            g.scale(s * b);
-            at.push((k, RECT { left: sp.x, top: sp.y, right: sp.x + (290. * s * b) as i32, bottom: sp.y + (h * s * b) as i32 }, new));
+            at.push((k, RECT { left: sp.x, top: sp.y, right: sp.x + (290. * s * b) as i32, bottom: sp.y + (h * s * b) as i32 }, s * b, lost));
         }
+        at
+    }
+    /// Cele care se vad pe monitorul lui `k`, in ordinea obisnuita, plus monitorul si distanta dintre ele.
+    fn company(&mut self, k: K) -> Option<(Vec<(K, RECT, f32, bool)>, Vec<Option<RECT>>, usize, RECT, i32)> {
+        let v = self.seats();
+        let i = DESK.iter().position(|d| *d == k)?;
+        if v[i].3 { return None }
+        let on = self.bay_at(mid(v[i].1));
+        let at = v.iter().map(|x| (x.0 == k || opts::on(of(x.0)) && !x.3 && self.bay_at(mid(x.1)) == on).then_some(x.1)).collect();
+        let (m, gap) = (self.bays[on].mon.m, (12. * v[i].2) as i32);
+        Some((v, at, i, m, gap))
+    }
+    /// Tine minte locurile care s-au schimbat si le aseaza.
+    fn reseat(&mut self, old: &[(K, RECT, f32, bool)], new: Vec<Option<RECT>>) {
+        for (o, n) in old.iter().zip(new) {
+            let Some(n) = n.filter(|n| (n.left, n.top) != (o.1.left, o.1.top)) else { continue };
+            if let Some(sp) = self.cfg.spots.get_mut(&format!("{:?}", o.0)) { (sp.x, sp.y, sp.z) = (n.left, n.top, opts::n(S::WSize)) }
+        }
+        self.cfg.save();
+        self.place_widgets();
+    }
+    /// Un widget trece pe partea aleasa pentru el, daca nu e deja acolo.
+    fn cross(&mut self, k: K) {
+        match self.company(k) {
+            Some((v, at, i, m, gap)) if leftish(&v[i].1, &m) != (opts::n(at_of(k)) == 0) => self.reseat(&v, crossed(at, i, m, gap)),
+            _ => self.place_widgets(),
+        }
+    }
+    /// Unul ascuns pana acum revine: daca locul lui a fost ocupat intre timp, ceilalti ii fac loc.
+    fn fit_in(&mut self, k: K) {
+        if let Some((v, at, i, m, gap)) = self.company(k) { self.reseat(&v, seated(at, i, m, gap)) }
+    }
+    /// L-ai tras cu mausul in `w`: setarea arata partea pe care a ajuns.
+    pub(super) fn learn(&mut self, k: K, w: RECT) {
+        let v = !leftish(&w, &self.bays[self.bay_at(mid(w))].mon.m) as i32;
+        if v != opts::n(at_of(k)) { opts::set(at_of(k), v) }
+    }
+    /// La pornire si cand se schimba monitoarele: cele trase in stanga inainte sa existe setarea.
+    pub(super) fn learn_all(&mut self) { for (k, r, _, lost) in self.seats() { if !lost { self.learn(k, r) } } }
+    /// Fiecare la locul lui; daca se vede deja, merge lin pana acolo.
+    pub(super) fn place_widgets(&mut self) {
+        let mut at = vec![];
+        for (k, r, s, _) in self.seats() {
+            let g = self.glass(k).unwrap();
+            let new = g.s != s;
+            g.scale(s);
+            at.push((k, r, new));
+        }
+        let tall = self.stat_h();
         self.clear_way(&mut at);
         for (k, to, new) in at {
             let busy = self.glide.iter().position(|g| g.0 == k).map(|i| self.glide.swap_remove(i)).is_some();
@@ -288,6 +340,52 @@ fn pushed(me: (i32, i32), d: i32, near: &[(K, i32, i32)], gap: i32, mid: i32) ->
     }
     (if up { -d } else { 0 }, out)
 }
+fn leftish(r: &RECT, m: &RECT) -> bool { r.left + r.right < m.left + m.right }
+fn put_at(r: &mut Option<RECT>, x: i32, y: i32) { if let Some(r) = r { *r = RECT { left: x, top: y, right: x + r.right - r.left, bottom: y + r.bottom - r.top } } }
+fn slid(r: &mut Option<RECT>, d: i32) { if let Some(r) = r { r.top += d; r.bottom += d } }
+/// Coloana din care face parte `i`: cele lipite una de alta, de sus in jos, si daca sta in jumatatea de jos.
+fn stack(v: &[Option<RECT>], i: usize, m: &RECT, gap: i32) -> (Vec<usize>, bool) {
+    let (near, x) = (gap * 5 / 2, v[i].unwrap().left);
+    let mut s = vec![i];
+    loop {
+        let (a, b) = (v[s[0]].unwrap().top, v[s[s.len() - 1]].unwrap().bottom);
+        let next = |f: &dyn Fn(&RECT) -> i32| (0..v.len()).find(|j| !s.contains(j) && v[*j].is_some_and(|r| (r.left - x).abs() < near && (-4..=near).contains(&f(&r))));
+        if let Some(j) = next(&|r| a - r.bottom) { s.insert(0, j) } else if let Some(j) = next(&|r| r.top - b) { s.push(j) } else { return (s, a + b > m.top + m.bottom) }
+    }
+}
+/// `i` trece pe partea cealalta a monitorului `m`. Cele ramase strang golul, iar el ajunge la capatul unde incepea coloana.
+fn crossed(mut v: Vec<Option<RECT>>, i: usize, m: RECT, gap: i32) -> Vec<Option<RECT>> {
+    let (s, low) = stack(&v, i, &m, gap);
+    let (me, n) = (v[i].unwrap(), s.iter().position(|j| *j == i).unwrap());
+    let y = if low { v[s[s.len() - 1]].unwrap().bottom - (me.bottom - me.top) } else { v[s[0]].unwrap().top };
+    let (rest, d) = if low { (&s[..n], s[..n].last().map_or(0, |j| me.bottom - v[*j].unwrap().bottom)) } else { (&s[n + 1..], s.get(n + 1).map_or(0, |j| me.top - v[*j].unwrap().top)) };
+    for j in rest { slid(&mut v[*j], d) }
+    put_at(&mut v[i], m.left + m.right - me.right, y);
+    seated(v, i, m, gap)
+}
+/// Ii face loc lui `i` acolo unde a ajuns: intra in coloana peste care ar cadea, in ordinea obisnuita.
+fn seated(mut v: Vec<Option<RECT>>, i: usize, m: RECT, gap: i32) -> Vec<Option<RECT>> {
+    let over = |a: &RECT, b: &RECT| a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    let me = v[i].unwrap();
+    let Some(hit) = (0..v.len()).find(|j| *j != i && v[*j].is_some_and(|r| over(&r, &me))) else { return v };
+    let (x, h) = (v[hit].unwrap().left, me.bottom - me.top);
+    v[i] = None;
+    let (s, low) = stack(&v, hit, &m, gap);
+    let n = s.iter().position(|j| *j > i);
+    let (next, end) = (n.map(|n| v[s[n]].unwrap().top), v[s[s.len() - 1]].unwrap().bottom);
+    let y = match (next, low) { (Some(t), false) => t, (Some(t), true) => t - gap - h, (None, false) => end + gap, (None, true) => end - h };
+    let n = n.unwrap_or(s.len());
+    for j in if low { &s[..n] } else { &s[n..] } { slid(&mut v[*j], if low { -h - gap } else { h + gap }) }
+    v[i] = Some(me);
+    put_at(&mut v[i], x, y);
+    // nu incap asa: toate din partea asta se aseaza frumos, incepand din coltul de sus
+    let all: Vec<RECT> = v.iter().flatten().copied().collect();
+    if all.iter().any(|r| r.top < m.top || r.bottom > m.bottom) || (1..all.len()).any(|a| (0..a).any(|b| over(&all[a], &all[b]))) {
+        let (left, mut y) = (leftish(&v[i].unwrap(), &m), m.top + gap * 2);
+        for r in v.iter_mut() { if let Some(a) = r.filter(|a| leftish(a, &m) == left) { put_at(r, if left { m.left + gap * 2 } else { m.right - gap * 2 - (a.right - a.left) }, y); y += a.bottom - a.top + gap } }
+    }
+    v
+}
 /// Coltul unui widget mutat de la marimea `was` la `now`. `size` e marimea lui obisnuita, in pixeli.
 fn grown(p: (i32, i32), size: (f32, f32), was: f32, now: f32, m: RECT) -> (i32, i32) {
     let axis = |p: i32, n: f32, a: i32, b: i32| {
@@ -309,6 +407,33 @@ mod tests {
         assert_eq!(pushed((160, 332), 37, &[(K::Music, 600, 748)], 30, 720), (0, vec![]));
         // jos: marginea de jos ramane, iar cele de deasupra urca una dupa alta
         assert_eq!(pushed((1100, 1272), 37, &[(K::Clock, 800, 924), (K::Music, 936, 1084)], 30, 720), (-37, vec![(K::Music, -37), (K::Clock, -37)]));
+    }
+    #[test] fn each_widget_picks_its_side() {
+        let m = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let at = |x: i32, y: i32, h: i32| Some(RECT { left: x, top: y, right: x + 290, bottom: y + h });
+        let xy = |v: &[Option<RECT>]| v.iter().map(|r| r.map_or((-1, -1), |r| (r.left, r.top))).collect::<Vec<_>>();
+        let (l, r) = (24, 2246);
+        let v = vec![at(r, 24, 124), at(r, 160, 172), at(r, 344, 148)];
+        // pe rand, cifrele, ceasul si muzica: ordinea ramane cea obisnuita, fara goluri
+        let a = crossed(v.clone(), 1, m, 12); assert_eq!(xy(&a), [(r, 24), (l, 24), (r, 160)]);
+        let b = crossed(a.clone(), 0, m, 12); assert_eq!(xy(&b), [(l, 24), (l, 160), (r, 24)]);
+        let c = crossed(b.clone(), 2, m, 12); assert_eq!(xy(&c), [(l, 24), (l, 160), (l, 344)]);
+        // si inapoi, in alta ordine
+        let d = crossed(c, 2, m, 12); let d = crossed(d, 0, m, 12); let d = crossed(d, 1, m, 12); assert_eq!(xy(&d), xy(&v));
+        // jos: coloana tine de marginea de jos
+        let j = vec![at(r, 940, 124), at(r, 1076, 172), at(r, 1260, 148)];
+        let a = crossed(j.clone(), 1, m, 12); assert_eq!(xy(&a), [(r, 1124), (l, 1236), (r, 1260)]);
+        let b = crossed(a, 2, m, 12); assert_eq!(xy(&b), [(r, 1284), (l, 1076), (l, 1260)]);
+        let c = crossed(b, 0, m, 12); assert_eq!(xy(&c), [(l, 940), (l, 1076), (l, 1260)]);
+        // unul pus singur undeva trece la aceeasi inaltime, iar ceilalti nu se misca
+        let s = vec![at(r, 24, 124), at(1700, 700, 172), at(l, 24, 148)];
+        assert_eq!(xy(&crossed(s, 1, m, 12)), [(r, 24), (570, 700), (l, 24)]);
+        // nu mai incape sub celalalt: se aseaza de la capat
+        let s = vec![at(l, 1000, 124), at(l, 0, 800), at(r, 0, 600)];
+        assert_eq!(xy(&crossed(s, 2, m, 12)), [(l, 24), (l, 160), (l, 972)]);
+        // ascuns nu conteaza; cand revine peste altul, ceilalti ii fac loc
+        let s = vec![None, at(l, 24, 172), None];
+        assert_eq!(xy(&seated(vec![at(l, 24, 124), s[1], None], 0, m, 12)), [(l, 24), (l, 160), (-1, -1)]);
     }
     #[test] fn widgets_keep_their_corner() {
         let m = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };

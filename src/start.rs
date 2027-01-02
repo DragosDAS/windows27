@@ -53,7 +53,7 @@ impl App {
         self.clips_close(false);
         self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false);
         self.host = K::Start;
-        self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
+        self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.pages = vec![]; self.res.clear(); self.sel = 0;
         self.off = 0.; self.lit = true; self.idle = 0; self.blink();
         let mut me = std::mem::take(&mut self.menu.me);
         if me.name.is_empty() { me.name = sys::user() }
@@ -112,6 +112,7 @@ impl App {
         stop(self.ctl, T::Blink);
         if self.pull { self.let_go() }
         tools::GEN.fetch_add(1, SeqCst);
+        crate::pages::stop();
         self.tip.show(false);
         let root = { let b = &self.bays[self.pop]; if b.has { b.side.root() } else { (0.5, 0.5) } };
         let _ = self.start.pop(&self.g, false, 120, root);
@@ -123,7 +124,7 @@ impl App {
         if self.menu.on { return }
         self.start.show(false);
         self.start.free();
-        self.files.clear(); self.res.clear(); self.faces_off(); self.menu.rows.clear(); self.menu.mv.clear();
+        self.files.clear(); self.res.clear(); self.pages_off(); self.faces_off(); self.menu.rows.clear(); self.menu.mv.clear();
         timer(self.ctl, T::Trim, 5_000);
     }
     /// A venit o lista noua de aplicatii cat meniul e deschis.
@@ -295,8 +296,8 @@ impl App {
             Act::Power(9) => { self.menu.pow = !self.menu.pow; self.draw(K::Start) }
             Act::Power(n) => { self.start_close(false); sys::power(n) }
             Act::Me => {
-                let m = ["Account settings", "Sign out"].map(|t| (t.to_string(), false));
-                match crate::menu::pick(&self.g, self.start.hwnd, &m, true) { Some(0) => { sys::open("ms-settings:yourinfo"); self.start_close(false) } Some(_) => self.start_act(Act::Power(4)), None => {} }
+                let m = vec![crate::menu::it("Account settings", '\u{E77B}'), crate::menu::it("Sign out", '\u{F3B1}')];
+                match crate::menu::pick(&self.g, self.start.hwnd, m, true) { Some(0) => { sys::open("ms-settings:yourinfo"); self.start_close(false) } Some(_) => self.start_act(Act::Power(4)), None => {} }
             }
             _ => {}
         }
@@ -316,14 +317,13 @@ impl App {
         let has = |v: &Option<Vec<Pin>>| v.iter().flatten().any(|p| p.id == id);
         let (here, dock) = (has(&self.cfg.start), has(&self.cfg.pins));
         let file = self.apps.iter().find(|a| a.id == id).map(|a| a.target.clone()).filter(|t| t.contains(":\\"));
-        let mut m: Vec<(&str, u8)> = vec![("Run as administrator", 0), ("", 9)];
-        if !pinned() {} else if here { m.push(("Unpin from Start", 1)) } else if self.start_pins().len() < MAX { m.push(("Pin to Start", 1)) }
-        m.push((if dock { "Unpin from dock" } else { "Keep in dock" }, 2));
-        m.push(("", 9));
-        if file.is_some() { m.push(("Show in folder", 3)) }
-        m.push(("Uninstall…", 4));
-        let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
-        let Some(n) = crate::menu::pick(&self.g, own, &v, false) else { return };
+        let mut m: Vec<(&str, u8, char)> = vec![("Run as administrator", 0, '\u{E7EF}'), ("", 9, ' ')];
+        if !pinned() {} else if here { m.push(("Unpin from Start", 1, '\u{E77A}')) } else if self.start_pins().len() < MAX { m.push(("Pin to Start", 1, '\u{E718}')) }
+        m.push(if dock { ("Unpin from dock", 2, '\u{E77A}') } else { ("Keep in dock", 2, '\u{E718}') });
+        m.push(("", 9, ' '));
+        if file.is_some() { m.push(("Show in folder", 3, '\u{E8DA}')) }
+        m.push(("Uninstall…", 4, '\u{E74D}'));
+        let Some(n) = crate::menu::pick(&self.g, own, crate::menu::list(&m), false) else { return };
         let flip = |v: &mut Option<Vec<Pin>>, on: bool| { let v = v.get_or_insert_default(); if on { v.retain(|p| p.id != id) } else { v.push(Pin { name: name.clone(), id: id.clone() }) } };
         match m[n].1 {
             0 => { sys::open_admin(&apps::path(&id)); self.leave(false) }

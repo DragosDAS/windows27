@@ -60,6 +60,7 @@ impl Files {
         let l = self.lay();
         self.lw = l.w;
         self.settle(u64::MAX);
+        self.reel_off(false);
         // bucatile vechi pleaca in acelasi cadru in care vin cele noi, deci nu clipeste nimic
         if let Ok(k) = self.flow.Children() { for (_, t) in self.tiles.drain() { let _ = k.Remove(&t.vis); } }
         self.hot = None;
@@ -640,6 +641,7 @@ impl Files {
             c.inside(r(l.x - 20., l.top, l.w + 40., l.h), || {
                 go(l.x, l.top - self.y);
                 for n in 0..self.lines.len() { let x = &self.lines[n]; if x.y + x.h > self.y && x.y < self.y + l.h { self.v_part(c, n) } }
+                self.reel_photo(c, &go);
                 go(0., 0.);
             });
             if self.act_on { go(b.0, b.1); self.v_act(c); go(0., 0.) }

@@ -1,5 +1,5 @@
 //! Tot ce dureaza: citit foldere, iconite, miniaturi, cautare. Ruleaza pe fire separate, ca fereastra sa nu astepte niciodata.
-use super::{ask, bin, places, post, work};
+use super::{ask, bin, places, post, reel, work};
 use crate::{apps, gfx::Pix, sys};
 use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
@@ -38,8 +38,8 @@ pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf), /** pentru previzualizare: la care cerere raspunde */ Peek(u32, super::peek::Show), Online(u32, HashSet<PathBuf>), /** cat ocupa un folder: care cerere, folderul, ora lui, octeti, gata */ Sum(u32, PathBuf, u64, u64, bool),
-    Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), /** fisierul ales in Explorer, aflat dupa ce am deschis folderul */ Pick(PathBuf), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf), /** pentru previzualizare: la care cerere raspunde */ Peek(u32, super::peek::Show), Online(u32, HashSet<PathBuf>), /** cat ocupa un folder: care cerere, folderul, ora lui, octeti, gata */ Sum(u32, PathBuf, u64, u64, bool),
+    /** o clipa din clipul de sub mouse; fara ea: nu mai lucreaza nimic */ Reel(u32, Option<reel::Shot>), Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
 
@@ -219,22 +219,31 @@ pub fn tally(v: Vec<(PathBuf, u64)>) -> u32 {
 }
 
 // ---------- ce se schimba in folder ----------
-pub struct Watch(HANDLE);
-unsafe impl Send for Watch {}
+struct Stop(HANDLE);
+unsafe impl Send for Stop {}
+unsafe impl Sync for Stop {}
+impl Drop for Stop { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
+pub struct Watch(std::sync::Arc<Stop>);
 impl Watch {
-    pub fn new(d: &Path, my: u32) -> Option<Watch> { Self::on(&[d.to_path_buf()], move || Msg::Changed(my)) }
+    pub fn new(d: &Path, my: u32) -> Option<Watch> { let d = d.to_path_buf(); Self::on(move || vec![d], move || Msg::Changed(my)) }
     /// Cosul e cate un folder pe fiecare disc; ii ajunge un singur paznic.
-    pub fn bin() -> Option<Watch> { Self::on(&bin::fixed(), || Msg::Bin(bin::full())) }
-    fn on(d: &[PathBuf], tell: impl Fn() -> Msg + Send + 'static) -> Option<Watch> {
+    pub fn bin() -> Option<Watch> { Self::on(bin::fixed, || Msg::Bin(bin::full())) }
+    /// Mai sta cineva de paza? Nu, daca n-a avut la ce sa se uite.
+    pub fn alive(&self) -> bool { std::sync::Arc::strong_count(&self.0) > 1 }
+    /// Totul pe firul lui: un hard disk adormit se trezeste in cateva secunde, iar fereastra nu le asteapta.
+    fn on(d: impl FnOnce() -> Vec<PathBuf> + Send + 'static, tell: impl Fn() -> Msg + Send + 'static) -> Option<Watch> {
         unsafe {
-            let c: Vec<isize> = d.iter().filter_map(|d| { let w = sys::wide(&d.to_string_lossy()); FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES).ok().map(|h| h.0 as isize) }).collect();
-            if c.is_empty() { return None }
-            let stop = CreateEventW(None, true, false, None).ok()?;
-            let s = stop.0 as isize;
+            let stop = std::sync::Arc::new(Stop(CreateEventW(None, true, false, None).ok()?));
+            let own = stop.clone();
             bg(move || {
-                let v: Vec<HANDLE> = [s].into_iter().chain(c).map(|h| HANDLE(h as _)).collect();
-                let s = v[0];
-                loop {
+                let (s, t) = (own.0, std::time::Instant::now());
+                #[cfg(feature = "probe")]
+                if let Some(n) = std::env::var("ABUR_DOARME").ok().and_then(|n| n.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(n)) }
+                let all = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+                let v: Vec<HANDLE> = [s].into_iter().chain(d().iter().filter_map(|d| { let w = sys::wide(&d.to_string_lossy()); FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, all).ok() })).collect();
+                // ce s-a schimbat cat s-a trezit discul
+                if v.len() > 1 && t.elapsed().as_millis() > 50 && WaitForSingleObject(s, 0) != WAIT_OBJECT_0 { post(tell()) }
+                while v.len() > 1 {
                     let n = WaitForMultipleObjects(&v, false, INFINITE).0 as usize;
                     if n == 0 || n >= v.len() { break }
                     // o copiere mare anunta de sute de ori; adunam
@@ -244,13 +253,12 @@ impl Watch {
                     if WaitForSingleObject(s, 250) == WAIT_OBJECT_0 { break }
                 }
                 for c in &v[1..] { let _ = FindCloseChangeNotification(*c); }
-                let _ = CloseHandle(s);
             });
             Some(Watch(stop))
         }
     }
 }
-impl Drop for Watch { fn drop(&mut self) { unsafe { let _ = SetEvent(self.0); } } }
+impl Drop for Watch { fn drop(&mut self) { unsafe { let _ = SetEvent(self.0.0); } } }
 
 // ---------- iconite si miniaturi ----------
 pub fn ext(n: &str) -> String { n.rsplit_once('.').map_or(String::new(), |x| x.1.to_lowercase()) }

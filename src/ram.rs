@@ -4,6 +4,8 @@
 //!
 //! La memorie se ajunge prin PawnIO, un driver semnat, si numai cu drepturi de administrator. Le are doar o copie a
 //! noastra, pornita cu acordul tau, care traieste cat fereastra de setari si stie un singur lucru: sa aprinda luminile.
+//! Daca nu vrei sa fii intrebat de fiecare data, copia sta in Program Files, unde n-o poate schimba decat un
+//! administrator, iar Abur o cheama printr-o sarcina Windows pusa o singura data.
 //! Un singur joc nu-l stie memoria: unda din iCUE. Pe acela il picteaza copia, bec cu bec, cat timp merge Abur.
 use crate::gfx::{mix, rgb, Col};
 use crate::opts::{self, S};
@@ -19,14 +21,16 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Pipes::*;
+use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::IO::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_HIDE};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum R { /** betele de memorie, desenate */ Show, Ask, Close, Kind, A, B, Random, Way, Speed, Level, Word }
+pub enum R { /** betele de memorie, desenate */ Show, Ask, Close, Kind, A, B, Random, Way, Speed, Level, Word, /** vin singure cu Windows */ Boot, /** stinse cat esti plecat */ Rest }
 
 // ---------- jocurile de lumini ----------
 type Ways = &'static [(&'static str, u8)];
@@ -43,6 +47,8 @@ pub const GAMES: [Game; 12] = [
     g("Color shift", "One color fades into the other", 0x00, 2, true, &[], true), g("Pulse", "Fades in and out", 0x01, 2, true, &[], true), g("Wave", "One color pushes the other", 0x04, 2, true, ALL4, true),
     g("Visor", "A light goes back and forth", 0x05, 2, true, ALONG, true), g("Rain", "Drops fall", 0x06, 2, true, UP, true), g("Marquee", "Dots that move along", 0x07, 1, false, &[], true), g("Fill up", "Light by light", 0x09, 1, true, UP, true),
 ];
+/// Locul lui „Color shift”.
+const SHIFT: usize = 5;
 /// Tot ce ai ales.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Fx { pub game: usize, pub a: u32, pub b: u32, pub random: bool, pub way: u8, pub speed: u8, /** in procente */ pub level: u8 }
@@ -52,28 +58,32 @@ impl Fx {
     fn of(&self) -> &'static Game { &GAMES[self.game.min(GAMES.len() - 1)] }
     /// Directia, daca jocul asta o are; altfel prima din ale lui.
     fn to(&self) -> u8 { let w = self.of().ways; w.iter().find(|x| x.1 == self.way).or(w.first()).map_or(0, |x| x.1) }
-    /// Cum trece prin teava catre copia cu drepturi.
-    fn pack(&self) -> [u8; 12] { let (a, b) = (self.a.to_be_bytes(), self.b.to_be_bytes()); [1, self.game as u8, self.speed, self.random as u8, self.way, self.level, a[1], a[2], a[3], b[1], b[2], b[3]] }
+    /// Stins si o culoare care sta trec ca un joc, din culoarea aia tot in ea: culorile date bec cu bec betele le pun
+    /// deoparte, spun ca e bine si isi canta mai departe jocul (vazut pe betele adevarate).
+    fn plain(&self) -> Fx {
+        match self.game {
+            0 => Fx { game: SHIFT, a: 0, b: 0, random: false, level: 0, ..*self },
+            1 => Fx { game: SHIFT, b: self.a, random: false, ..*self },
+            _ => *self,
+        }
+    }
+    /// Cum trece prin teava catre copia cu drepturi; o copie mai veche stie si ea tot ce trimitem.
+    fn pack(&self) -> [u8; 12] { let s = self.plain(); let (a, b) = (s.a.to_be_bytes(), s.b.to_be_bytes()); [1, s.game as u8, s.speed, s.random as u8, s.way, s.level, a[1], a[2], a[3], b[1], b[2], b[3]] }
     /// Ce nu e exact cum trebuie nu ajunge la memorie.
     fn unpack(m: &[u8; 12]) -> Option<Fx> {
         let c = |i: usize| u32::from_be_bytes([0, m[i], m[i + 1], m[i + 2]]);
         (m[0] == 1 && (m[1] as usize) < GAMES.len() && m[2] <= 2 && m[3] <= 1 && m[4] <= 3 && m[5] <= 100).then(|| Fx { game: m[1] as usize, speed: m[2], random: m[3] == 1, way: m[4], level: m[5], a: c(6), b: c(9) })
     }
-    /// Cei 20 de octeti ai jocului; nimic la culoarea care sta pe loc.
-    fn effect(&self) -> Option<[u8; 20]> {
-        let g = self.of();
-        let (a, b, l) = (self.a.to_be_bytes(), self.b.to_be_bytes(), if g.level { (self.level as u32 * 255 / 100) as u8 } else { 255 });
+    /// Cei 20 de octeti ai jocului.
+    fn effect(&self) -> [u8; 20] {
+        let f = self.plain();
+        let g = f.of();
+        let (a, b, l) = (f.a.to_be_bytes(), f.b.to_be_bytes(), if g.level { (f.level as u32 * 255 / 100) as u8 } else { 255 });
         let mut v = [0; 20];
-        v[..4].copy_from_slice(&[g.code?, self.speed, !(g.random && self.random) as u8, self.to()]);
+        v[..4].copy_from_slice(&[g.code.unwrap_or(0), f.speed, !(g.random && f.random) as u8, f.to()]);
         if g.colors > 0 { v[4..8].copy_from_slice(&[a[1], a[2], a[3], l]) }
         if g.colors > 1 { v[8..12].copy_from_slice(&[b[1], b[2], b[3], l]) }
-        Some(v)
-    }
-    /// Culoarea care sta, pentru fiecare bec.
-    fn still(&self, leds: usize) -> Vec<u8> {
-        let k = |v: u8| if self.of().colors == 0 { 0 } else { (v as u32 * self.level as u32 / 100) as u8 };
-        let a = self.a.to_be_bytes();
-        [k(a[1]), k(a[2]), k(a[3]), 0xFF].repeat(leds)
+        v
     }
 }
 
@@ -153,11 +163,14 @@ pub fn rows() -> Vec<Set> {
     match &st {
         State::Ready { sticks, leds, .. } => add(TOP, "Connected", &format!("{sticks} {}, {leds} lights each. What you choose below shows right away.", if *sticks == 1 { "stick" } else { "sticks" }), R::Word, How::Word),
         State::Asking => add(TOP, "Waiting for your answer", "Windows is asking if Abur may reach the memory.", R::Word, How::Word),
+        State::Idle if boot() => add(TOP, "Ready", "What you choose below shows right away.", R::Word, How::Word),
         State::Idle => add(TOP, "Light them up", "Windows asks first. The memory then keeps the lights by itself.", R::Ask, How::Push("Apply", true)),
         State::No(why) => add(TOP, "The lights didn't answer", why, R::Ask, How::Push("Try again", true)),
     }
     if task::runs(ICUE) { add(TOP, "iCUE is running", "It keeps painting its own lights over these.", R::Close, How::Push("Close iCUE", true)) }
     let g = f.of();
+    add(TOP, "Come back with Windows", "Windows asks once. After that your lights return by themselves.", R::Boot, How::Flip(boot()));
+    if boot() { add(TOP, "Off while you're away", "While the screen saver runs, the screens are off or the PC sleeps.", R::Rest, How::Flip(opts::on(S::RamRest))) }
     const FX: &str = "What they do";
     add(FX, "Effect", if g.paint && matches!(st, State::Ready { own: true, .. }) { "These sticks refused the painted wave, so they play their own" } else { g.note }, R::Kind, How::List(GAMES.iter().enumerate().map(|(i, g)| One::new(g.name, "", i as i32)).collect(), f.game.min(GAMES.len() - 1)));
     if g.random { add(FX, "Random colors", "", R::Random, How::Flip(f.random)) }
@@ -178,11 +191,17 @@ pub fn set(r: R, v: i32, done: fn()) {
         R::Ask => return start(done),
         R::Close => { std::thread::spawn(move || { task::end(ICUE); done() }); return }
         R::Kind => S::Ram, R::A => S::RamA, R::B => S::RamB, R::Random => S::RamRandom, R::Way => S::RamWay, R::Speed => S::RamSpeed, R::Level => S::RamLevel,
+        R::Boot => { std::thread::spawn(move || { if v != 0 { if settle(true) { opts::put(&[(S::RamBoot, 1)], false); start(done) } } else { opts::put(&[(S::RamBoot, 0)], false); settle(false); } done() }); return }
+        R::Rest => return opts::put(&[(S::RamRest, v)], false),
         R::Show | R::Word => return,
     };
     opts::put(&[(s, v)], true);
     push();
+    // fara intrebare, deci poate porni si singura
+    if boot() { start(done) }
 }
+/// Ai spus sa nu te mai intrebe.
+fn boot() -> bool { opts::on(S::RamBoot) }
 fn push() { *NEXT.0.lock().unwrap() = Some(Fx::saved().pack()); NEXT.1.notify_all() }
 
 // ---------- teava catre copia cu drepturi de administrator ----------
@@ -197,43 +216,130 @@ fn start(done: fn()) {
 }
 /// Porneste copia si ii trimite alegerile pana se inchide una dintre parti. Intoarce de ce s-a oprit, daca nu a fost „Nu”-ul tau.
 unsafe fn talk(done: fn()) -> Option<&'static str> {
+    let mut w = match Wire::open(boot()) { Ok(w) => w, Err(e) => return e };
+    say(State::Ready { sticks: w.has.0, leds: w.has.1, own: false }, done);
+    push();
+    loop {
+        let m = { let mut n = NEXT.0.lock().unwrap(); loop { if let Some(m) = n.take() { break m } n = NEXT.1.wait(n).unwrap() } };
+        // cat ai fost plecat, dockul a stins luminile cu alta copie, iar a noastra a iesit
+        let back = match w.tell(&m) { None if boot() => { w = match Wire::open(true) { Ok(w) => w, Err(e) => return e }; w.tell(&m) } b => b };
+        let Some((true, refused)) = back else { return Some(WHY[3]) };
+        let new = match &mut *STATE.lock().unwrap() { State::Ready { own, .. } if *own != refused => { *own = refused; true } _ => false };
+        if new { done() }
+    }
+}
+/// Aprinde ce ai ales sau stinge tot, fara intrebare: cheama copia, ii spune si o lasa. Merge mai departe singura doar
+/// daca are ceva de pictat.
+pub fn play(on: bool) -> bool {
+    let f = Fx::saved();
+    if !on && f.game == 0 { return true }
+    let m = if on { f } else { Fx { game: 0, ..f } }.pack();
+    unsafe { Wire::open(true).is_ok_and(|w| w.tell(&m).is_some_and(|a| a.0)) }
+}
+/// Teava pana la copie.
+struct Wire { p: Owned<HANDLE>, ev: Owned<HANDLE>, child: Option<Owned<HANDLE>>, /** cate bete si cate becuri pe fiecare */ has: (u8, u8) }
+impl Wire {
+/// `quiet`: prin sarcina, fara intrebare. Fara motiv inseamna ca ai spus tu nu.
+unsafe fn open(quiet: bool) -> std::result::Result<Wire, Option<&'static str>> {
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let no = Some(WHY[3]);
     let mut salt = [0u8; 16];
     let _ = windows::Win32::Security::Cryptography::BCryptGenRandom(None, &mut salt, windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     let name = format!("{PIPE}{:032x}", u128::from_le_bytes(salt));
     let w = sys::wide(&name);
     let p = Owned::new(CreateNamedPipeW(PCWSTR(w.as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64, 64, 0, None));
-    if p.is_invalid() { return Some(WHY[3]) }
-    let ev = Owned::new(CreateEventW(None, true, false, None).ok()?);
-    let child = Owned::new(match launch(&name) { Some(h) => h, None => return None });
-    let wait = |o: &mut OVERLAPPED, r: Result<()>, ms: u32| -> Option<u32> {
+    if p.is_invalid() { return Err(no) }
+    let ev = Owned::new(CreateEventW(None, true, false, None).map_err(|_| no)?);
+    let child = if quiet { None } else { Some(Owned::new(launch(&name).ok_or(None)?)) };
+    if quiet && !call(&name) { return Err(Some("Windows no longer starts Abur's helper. Turn “Come back with Windows” off and on again.")) }
+    let mut w = Wire { p, ev, child, has: (0, 0) };
+    let mut o = w.new();
+    let r = ConnectNamedPipe(*w.p, Some(&mut o));
+    if w.wait(&mut o, r, 15_000).is_none() { return Err(no) }
+    // pe teava intra doar copia pornita de noi; cea chemata prin sarcina a aflat numele, ales la intamplare, tot de la noi
+    let mut who = 0;
+    if let Some(c) = &w.child { if GetNamedPipeClientProcessId(*w.p, &mut who).is_err() || who != GetProcessId(**c) { return Err(no) } }
+    match w.hear() { Some([1, sticks, leds]) => { w.has = (sticks, leds); Ok(w) } Some([_, e, _]) => Err(Some(WHY[(e as usize).min(3)])), None => Err(no) }
+}
+unsafe fn new(&self) -> OVERLAPPED { let _ = ResetEvent(*self.ev); OVERLAPPED { hEvent: *self.ev, ..Default::default() } }
+unsafe fn wait(&self, o: &mut OVERLAPPED, r: Result<()>, ms: u32) -> Option<u32> {
         if let Err(e) = r { if e.code() == ERROR_PIPE_CONNECTED.to_hresult() { return Some(0) } if e.code() != ERROR_IO_PENDING.to_hresult() { return None } }
         // copia care moare elibereaza si ea asteptarea
-        if WaitForMultipleObjects(&[*ev, *child], false, ms) != WAIT_OBJECT_0 { let _ = CancelIoEx(*p, Some(o)); let mut n = 0; let _ = GetOverlappedResult(*p, o, &mut n, true); return None }
+        let on = [*self.ev, self.child.as_ref().map_or(HANDLE::default(), |c| **c)];
+        if WaitForMultipleObjects(&on[..1 + self.child.is_some() as usize], false, ms) != WAIT_OBJECT_0 { let _ = CancelIoEx(*self.p, Some(o)); let mut n = 0; let _ = GetOverlappedResult(*self.p, o, &mut n, true); return None }
         let mut n = 0;
-        GetOverlappedResult(*p, o, &mut n, false).is_ok().then_some(n)
-    };
-    let new = || { let _ = ResetEvent(*ev); OVERLAPPED { hEvent: *ev, ..Default::default() } };
-    let mut o = new();
-    let r = ConnectNamedPipe(*p, Some(&mut o));
-    if wait(&mut o, r, 15_000).is_none() { return Some(WHY[3]) }
-    // pe teava intra doar copia pornita de noi
-    let mut who = 0;
-    if GetNamedPipeClientProcessId(*p, &mut who).is_err() || who != GetProcessId(*child) { return Some(WHY[3]) }
-    let hear = || -> Option<[u8; 3]> { let (mut b, mut o) = ([0u8; 3], new()); let r = ReadFile(*p, Some(&mut b), None, Some(&mut o)); (wait(&mut o, r, 20_000)? == 3).then_some(b) };
-    match hear() { Some([1, sticks, leds]) => say(State::Ready { sticks, leds, own: false }, done), Some([_, e, _]) => return Some(WHY[(e as usize).min(3)]), None => return Some(WHY[3]) }
-    push();
-    loop {
-        let m = { let mut n = NEXT.0.lock().unwrap(); loop { if let Some(m) = n.take() { break m } n = NEXT.1.wait(n).unwrap() } };
-        let mut o = new();
-        let r = WriteFile(*p, Some(&m), None, Some(&mut o));
-        if wait(&mut o, r, 5_000).is_none() { return Some(WHY[3]) }
-        match hear() { Some([2, 0, n]) => { let new = match &mut *STATE.lock().unwrap() { State::Ready { own, .. } if *own != (n != 0) => { *own = n != 0; true } _ => false }; if new { done() } } _ => return Some(WHY[3]) }
+        GetOverlappedResult(*self.p, o, &mut n, false).is_ok().then_some(n)
+}
+unsafe fn hear(&self) -> Option<[u8; 3]> { let (mut b, mut o) = ([0u8; 3], self.new()); let r = ReadFile(*self.p, Some(&mut b), None, Some(&mut o)); (self.wait(&mut o, r, 20_000)? == 3).then_some(b) }
+/// Un joc de lumini: l-a luat memoria, si daca nu s-a lasat pictata.
+unsafe fn tell(&self, m: &[u8; 12]) -> Option<(bool, bool)> {
+    let mut o = self.new();
+    let r = WriteFile(*self.p, Some(m), None, Some(&mut o));
+    self.wait(&mut o, r, 5_000)?;
+    self.hear().and_then(|a| (a[0] == 2).then_some((a[1] == 0, a[2] != 0)))
+}
+}
+
+// ---------- fara intrebare ----------
+const TASK: &str = "Abur lights";
+unsafe fn tasks() -> Result<ITaskFolder> {
+    let (s, e): (ITaskService, _) = (CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?, VARIANT::default());
+    s.Connect(&e, &e, &e, &e)?;
+    s.GetFolder(&BSTR::from("\\"))
+}
+/// Cheama copia prin sarcina; numele tevii e singurul lucru pe care i-l spunem.
+unsafe fn call(pipe: &str) -> bool {
+    #[cfg(feature = "probe")]
+    { return fake() && sys::me(&["--lumini".into(), pipe.into()]).spawn().is_ok() }
+    #[allow(unreachable_code)]
+    tasks().and_then(|f| f.GetTask(&BSTR::from(TASK))?.Run(&VARIANT::from(BSTR::from(pipe)))).is_ok()
+}
+/// Pune sau scoate sarcina. Windows intreaba, in afara de cazul in care e deja pusa.
+fn settle(on: bool) -> bool {
+    #[cfg(feature = "probe")]
+    { return fake() || on && false }
+    #[allow(unreachable_code)]
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if on && tasks().and_then(|f| f.GetTask(&BSTR::from(TASK))).is_ok() && home().is_some_and(|h| h.exists()) { return true }
+        let Some(h) = run(&format!("--lumini-sarcina {}", if on { "pune" } else { "scoate" })) else { return false };
+        let (h, mut code) = (Owned::new(h), 1);
+        WaitForSingleObject(*h, 30_000);
+        GetExitCodeProcess(*h, &mut code).is_ok() && code == 0
     }
 }
+/// Locul copiei, unde scrie doar un administrator.
+fn home() -> Option<std::path::PathBuf> {
+    unsafe {
+        let d = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+        let p = d.to_string().ok();
+        CoTaskMemFree(Some(d.0 as _));
+        Some(std::path::Path::new(&p?).join("Abur").join("AburLights.exe"))
+    }
+}
+/// Partea cu drepturi a lui `settle`.
+unsafe fn plant(on: bool) -> Result<()> {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let (to, f) = (home().ok_or(Error::empty())?, tasks()?);
+    let dir = to.parent().ok_or(Error::empty())?;
+    if !on {
+        let _ = f.DeleteTask(&BSTR::from(TASK), 0);
+        // poate inca picteaza: o oprim si o stergem
+        instead();
+        for n in 0..20 { if n > 0 { std::thread::sleep(Duration::from_millis(100)) } if std::fs::remove_file(&to).is_ok() || !to.exists() { break } }
+        let _ = std::fs::remove_dir(dir);
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::copy(std::env::current_exe()?, &to)?;
+    let xml = format!("<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo><Description>Lets Abur set the lights on the memory without asking each time. Started by Abur, never by itself.</Description></RegistrationInfo><Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings><Actions Context=\"Author\"><Exec><Command>\"{}\"</Command><Arguments>--lumini $(Arg0)</Arguments></Exec></Actions></Task>", to.display().to_string().replace('&', "&amp;"));
+    let e = VARIANT::default();
+    f.RegisterTask(&BSTR::from(TASK), &BSTR::from(xml), TASK_CREATE_OR_UPDATE.0, &e, &e, TASK_LOGON_INTERACTIVE_TOKEN, &e).map(|_| ())
+}
 /// Porneste copia. Nimic daca ai spus nu.
-unsafe fn launch(pipe: &str) -> Option<HANDLE> {
-    let (e, a) = (sys::wide(&std::env::current_exe().ok()?.to_string_lossy()), sys::wide(&format!("--lumini {pipe}")));
+unsafe fn launch(pipe: &str) -> Option<HANDLE> { run(&format!("--lumini {pipe}")) }
+unsafe fn run(args: &str) -> Option<HANDLE> {
+    let (e, a) = (sys::wide(&std::env::current_exe().ok()?.to_string_lossy()), sys::wide(args));
     // proba joaca si rolul memoriei, fara drepturi si fara intrebare
     let verb = if fake() { w!("open") } else { w!("runas") };
     let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: verb, lpFile: PCWSTR(e.as_ptr()), lpParameters: PCWSTR(a.as_ptr()), nShow: SW_HIDE.0, ..Default::default() };
@@ -247,6 +353,7 @@ fn fake() -> bool { false }
 // ---------- copia cu drepturi de administrator ----------
 /// Stie doar sa gaseasca memoria si sa-i scrie un joc de lumini din tabel.
 pub fn main(a: &[String]) -> bool {
+    if a.get(1).is_some_and(|x| x == "--lumini-sarcina") && !cfg!(feature = "probe") { std::process::exit(unsafe { plant(a.get(2).is_some_and(|x| x == "pune")) }.is_err() as i32) }
     if a.get(1).is_none_or(|x| x != "--lumini") { return false }
     let Some(name) = a.get(2).filter(|n| n.strip_prefix(PIPE).is_some_and(|r| r.len() == 32 && r.bytes().all(|b| b.is_ascii_hexdigit()))) else { return true };
     let Ok(mut p) = std::fs::OpenOptions::new().read(true).write(true).open(name) else { return true };
@@ -265,6 +372,10 @@ const ALONE: Duration = Duration::from_secs(if cfg!(feature = "probe") { 3 } els
 fn called() -> Vec<u16> {
     let own = if cfg!(feature = "probe") { std::env::var("ABUR_RAM").unwrap_or_default().replace('\\', "/") } else { String::new() };
     sys::wide(&format!("Local\\Abur.lumini.alta{own}"))
+}
+/// Picteaza cineva acum? Cea cu drepturi nu ne lasa sa-i deschidem semnul, dar „n-ai voie” inseamna ca exista.
+pub fn alive() -> bool {
+    match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(called().as_ptr())) } { Ok(e) => { unsafe { let _ = CloseHandle(e); } true } Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult() }
 }
 fn awake() -> bool { unsafe { FindWindowW(w!("Abur"), None).is_ok() } }
 fn act(p: &mut std::fs::File, l: std::result::Result<impl Lamp, u8>) {
@@ -330,7 +441,7 @@ struct Stick { at: u8, leds: u8 }
 struct Real { bus: Pawn, sticks: Vec<Stick>, /** prin placa asta nu trec siruri */ short: std::cell::Cell<bool> }
 impl Lamp for Real {
     fn has(&self) -> (u8, u8) { (self.sticks.len() as u8, self.sticks[0].leds) }
-    fn light(&self, f: &Fx) -> bool { self.bus.calm(false); let e = f.effect(); write(&self.bus, &self.sticks.iter().map(|s| (s.at, e.map_or_else(|| f.still(s.leds as usize), |e| e.to_vec()))).collect::<Vec<_>>(), if e.is_some() { 1 } else { 2 }) }
+    fn light(&self, f: &Fx) -> bool { self.bus.calm(false); let e = f.effect(); write(&self.bus, &self.sticks.iter().map(|s| (s.at, e.to_vec())).collect::<Vec<_>>()) }
     fn paint(&self, f: &Fx, t: f64) -> bool { self.bus.calm(true); self.bus.alone(|| {
         let all = |short: bool| self.sticks.iter().filter(|s| { let d = frame(f, t, s.leds as usize); if short { bits(&self.bus, s.at, &d) } else { send(&self.bus, s.at, &d) } }).count();
         // daca niciun bat nu ia imaginea intreaga, o primesc pe bucati
@@ -378,14 +489,14 @@ fn bits(b: &impl Bus, at: u8, d: &[u8]) -> bool {
 }
 /// Trimite fiecarui bat octetii lui. Ii porneste abia dupa ce i-au primit toate, una dupa alta, ca sa plece deodata;
 /// unul care nu i-a primit intregi ramane cum era.
-fn write(b: &impl Bus, to: &[(u8, Vec<u8>)], what: u8) -> bool {
+fn write(b: &impl Bus, to: &[(u8, Vec<u8>)]) -> bool {
     let load = |at: u8, d: &[u8]| (0..4).any(|n| {
         if n > 0 { b.rest(15) }
         b.put(at, 0x0B, 0) && b.put(at, 0x21, 0) && d.iter().all(|x| b.put(at, 0x20, *x)) && b.get(at, 0x42) == Some(crc(d))
     });
     let go = || {
         let full: Vec<u8> = to.iter().filter(|(at, d)| load(*at, d)).map(|t| t.0).collect();
-        let lit: Vec<u8> = full.into_iter().filter(|at| b.put(*at, 0x82, what)).collect();
+        let lit: Vec<u8> = full.into_iter().filter(|at| b.put(*at, 0x82, 1)).collect();
         lit.iter().filter(|at| (0..20).any(|_| { let ok = b.get(**at, 0x30).is_some_and(|s| s & 8 == 0); if !ok { b.rest(10) } ok })).count() == to.len()
     };
     // cat vorbeste altcineva cu memoria, mai incearca
@@ -495,7 +606,7 @@ mod tests {
     }
     #[test] fn effects_arrive_whole_or_not_at_all() {
         let t = Toy { at: vec![0x58], id: 0x0400, ..Default::default() };
-        let one = |f: &Fx| write(&t, &[(0x58, f.effect().unwrap().to_vec())], 1);
+        let one = |f: &Fx| write(&t, &[(0x58, f.effect().to_vec())]);
         assert!(one(&FX));
         assert_eq!(t.lit.borrow()[&0x58], (1, vec![3, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
         // un octet stricat pe drum: se trimite din nou
@@ -510,21 +621,26 @@ mod tests {
     }
     #[test] fn all_sticks_start_together() {
         let t = Toy { at: vec![0x58, 0x59, 0x5B], id: 0x0400, ..Default::default() };
-        let to = |v: &[u8]| v.iter().map(|at| (*at, FX.effect().unwrap().to_vec())).collect::<Vec<_>>();
-        assert!(write(&t, &to(&[0x58, 0x59, 0x5B]), 1));
+        let to = |v: &[u8]| v.iter().map(|at| (*at, FX.effect().to_vec())).collect::<Vec<_>>();
+        assert!(write(&t, &to(&[0x58, 0x59, 0x5B])));
         // primul porneste abia cand ultimul are toti octetii, iar intre porniri nu se asteapta nimic
         assert_eq!(*t.order.borrow(), [(0x58, 60), (0x59, 60), (0x5B, 60)]);
         let seen = t.seen.borrow(); assert_eq!(seen[seen.len() - 6..], [0x58, 0x59, 0x5B, 0x58, 0x59, 0x5B]); drop(seen);
         // unul mut nu le stinge pe celelalte, dar se spune
         t.order.borrow_mut().clear();
-        assert!(!write(&t, &to(&[0x58, 0x5A, 0x5B]), 1) && t.order.borrow().iter().map(|o| o.0).eq([0x58, 0x5B]));
+        assert!(!write(&t, &to(&[0x58, 0x5A, 0x5B])) && t.order.borrow().iter().map(|o| o.0).eq([0x58, 0x5B]));
     }
-    #[test] fn one_color_is_sent_for_every_light() {
-        let f = Fx { game: 1, ..FX };
-        assert_eq!((f.effect(), f.still(2)), (None, vec![8, 17, 25, 255, 8, 17, 25, 255]));
-        assert_eq!(Fx { game: 0, ..FX }.still(1), [0, 0, 0, 255]);
+    /// Ca joc al memoriei, nu ca niste culori pe care le-ar tine deoparte; si asa cum le primeste o copie mai veche.
+    #[test] fn dark_and_one_color_are_effects_too() {
+        for (game, c) in [(0, [0, 0, 0, 0]), (1, [0x11, 0x22, 0x33, 127])] {
+            let f = Fx { game, random: true, ..FX };
+            let sent = Fx::unpack(&f.pack()).unwrap();
+            assert_eq!((GAMES[sent.game].name, f.effect()), ("Color shift", sent.effect()));
+            let e = f.effect();
+            assert!(e[..4] == [0, 1, 1, 0] && e[4..8] == c && e[8..12] == c && e[12..] == [0; 8]);
+        }
         // la intamplare: fara culorile alese; directia necunoscuta devine prima din lista
-        assert_eq!(Fx { game: 9, random: true, way: 3, ..FX }.effect().unwrap()[..4], [6, 1, 0, 0]);
+        assert_eq!(Fx { game: 9, random: true, way: 3, ..FX }.effect()[..4], [6, 1, 0, 0]);
     }
     /// Ce arata iCUE pe cele sase becuri, citit cu uneltele Corsair la cateva clipe diferite.
     #[test] fn the_painted_wave_is_the_one_from_icue() {
@@ -537,7 +653,7 @@ mod tests {
         assert_eq!(flow(&Fx { way: 0, ..f }, 1., 5, 6), flow(&f, 1., 0, 6));
         assert_eq!(frame(&Fx { level: 0, ..f }, 1., 2)[..7], [2, 0, 0, 0, 0, 0, 0]);
         // cand ne oprim, memoria ramane cu unda ei
-        assert_eq!(f.effect().unwrap()[..4], [3, 1, 1, 1]);
+        assert_eq!(f.effect()[..4], [3, 1, 1, 1]);
     }
     #[test] fn a_painted_frame_goes_whole() {
         let t = Toy { at: vec![0x58], id: 0x0400, ..Default::default() };

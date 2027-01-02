@@ -1,7 +1,8 @@
 //! Starea aplicatiei si toate ecranele. Nimic nu se deseneaza fara un motiv.
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, badge, clip, cmd, desks, gear, media, net, opts, opts::S, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
+use crate::menu::{self, gap, Row};
+use crate::{apps, badge, clip, cmd, desks, gear, media, net, opts, opts::S, pages, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -41,9 +42,11 @@ mod edge;
 mod tune;
 #[path = "nook.rs"]
 mod nook;
+#[path = "beam/card.rs"]
+mod card;
 use edge::*;
 pub use tune::hot_now;
-use tune::{bring, of};
+use tune::{at_of, bring, of};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -54,7 +57,7 @@ pub enum Act {
     Start, Find, Item(usize), Tray, Quick, Clock, Play, Prev, Next, Seek, Tab(u8), Turbo, Clean, Folder, Shot, Res(usize), City, Wx,
     /// pictograma tinuta langa ceas, desktopul virtual, limba tastaturii, bateria, luminozitatea
     Near(usize), Desk(usize), Lang, Batt, Glow,
-    Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets, Month(i8),
+    Ico(usize), Vol, Mute, Dev(usize), Mic, Bt, Wifi, Mixer, Sets, Month(i8), /** nu deranja, primirea de fisiere, pagina retelei */ Quiet, Recv, Net,
     Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
     /// fereastra aleasa sau inchisa din imaginile de deasupra dockului
     Pick(usize), End(usize),
@@ -70,11 +73,13 @@ pub enum Act {
     News(u8),
     /// tabul Create
     Vid(crate::grab::A),
+    /// cartonasul cu fisiere trimise si primite
+    Beam(card::B),
 }
 pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
-    Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
-    Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), /** al catelea rand de cautari, ce s-a gasit si daca se mai cauta */ Files(u32, Vec<PathBuf>, bool), Vid(crate::grab::News), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
+    Beam(crate::beam::News), Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
+    Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), /** al catelea rand de cautari, ce s-a gasit si daca se mai cauta */ Files(u32, Vec<PathBuf>, bool), /** la fel, paginile din browser */ Pages(u32, Vec<crate::pages::Page>), Vid(crate::grab::News), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
     /** de fixat in dock, de la locul asta: numele si id-ul */ Keep(usize, Vec<(String, String)>), /** s-a schimbat un semn din bara */ Tags, /** cat e gata din ceva */ Runs, /** desktopurile virtuale */ Desks(desks::Desks), /** cat de luminos e monitorul */ Glow(isize, Option<f32>), /** un cuvant despre ce tocmai s-a facut */ Say(char, String), /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
@@ -115,11 +120,11 @@ fn rest() -> u64 { opts::n(S::Rest) as u64 * 60_000 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(isize)]
-enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky, Cal, News, Hover, Wx, Clips }
-const KS: [K; 22] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal, K::News, K::Hover, K::Wx, K::Clips];
+enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky, Cal, News, Hover, Wx, Clips, Beam }
+const KS: [K; 23] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal, K::News, K::Hover, K::Wx, K::Clips, K::Beam];
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out, News, Show, HoverGone, Load, Move, Sharp, Room, Near, Lang, Again }
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out, News, Show, HoverGone, Load, Move, Sharp, Room, Near, Lang, Again, Beam, Rest }
 
 struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
 thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
@@ -197,6 +202,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = TrackMouseEvent(&mut t);
             push(k, h, m, w.0, l.0);
         }
+        // mesajul lor e bun doar acum, iar inainte de somn trebuie sa si terminam
+        WM_POWERBROADCAST if k == K::Ctl && crate::rest::power(w.0 as u32, l.0) => return LRESULT(1),
+        WM_INPUT if k == K::Ctl => crate::rest::stirred(),
+        WM_COPYDATA if k == K::Ctl && crate::beam::offered(l.0) => return LRESULT(1),
         WM_TIMER => { let _ = KillTimer(Some(h), w.0); push(k, h, m, w.0, l.0); return LRESULT(0) }
         // starea tastelor de langa se citeste acum, nu cand ajungem la mesaj
         WM_CHAR | WM_KEYDOWN => {
@@ -283,7 +292,7 @@ fn spring(v: &mut f32, vel: &mut f32, to: f32, k: f32, c: f32, dt: f32, eps: f32
     for _ in 0..4 { let d = dt / 4.; *vel += (-k * (*v - to) - c * *vel) * d; *v += *vel * d }
     true
 }
-enum Res { /** cum se vede, cum se copiaza */ Calc(String, String), App(usize), File(PathBuf), /** o comanda din `cmd` */ Cmd(usize), /** setarile noastre */ Set, Web }
+enum Res { /** cum se vede, cum se copiaza */ Calc(String, String), App(usize), File(PathBuf), /** o comanda din `cmd` */ Cmd(usize), /** setarile noastre */ Set, /** o pagina din `pages` */ Page(usize), Web }
 /// Sub ce nume tinem o iconita ceruta la alta marime decat cea din dock.
 fn sized(key: &str, dip: u8) -> String { if dip == 32 { key.into() } else { format!("{dip}\u{1}{key}") } }
 /// Inapoi din `sized`: marimea si cheia. Cele mari din dock au marimea lor, aici 0.
@@ -313,10 +322,10 @@ struct App {
     now: Option<media::Now>, art: Option<Pix>, lyr: net::Lyrics, lyr_for: String, tx: Sender<media::Cmd>,
     st: Stats, sky: Option<net::Weather>, mins: u32,
     tab: u8, open: bool, active: HWND, down: Option<(K, Act)>,
-    q: Field, off: f32, lit: bool, idle: u8, pull: bool, clicks: (u64, f32, u8), sel: usize, res: Vec<Res>, files: Vec<PathBuf>, /** fisierele ale caror iconite le tinem acum */ faces: Vec<String>, city: bool, city_msg: &'static str,
+    q: Field, off: f32, lit: bool, idle: u8, pull: bool, clicks: (u64, f32, u8), sel: usize, res: Vec<Res>, files: Vec<PathBuf>, pages: Vec<pages::Page>, /** fisierele ale caror iconite le tinem acum */ faces: Vec<String>, city: bool, city_msg: &'static str,
     vid: crate::grab::Grab, temp: Option<u64>, sure: bool, temp_msg: String,
     m_shell: u32, m_tb: u32, quit: bool, /** pleaca in locul altei versiuni */ swap: bool,
-    news: News, news_w: Option<Glass>, found: Option<update::New>, asking: bool, asked_ok: Option<bool>, looked: u64, hot: &'static str,
+    beam: card::Beam, news: News, news_w: Option<Glass>, found: Option<update::New>, asking: bool, asked_ok: Option<bool>, looked: u64, hot: &'static str,
     /// cand s-a auzit ultima data ceva
     quiet: u64,
     /// latura pe care e asezat acum, cat se vede din fiecare buton al lui, cate puncte au iconitele
@@ -376,10 +385,10 @@ pub fn run() -> Result<()> {
             now: None, art: None, lyr: vec![], lyr_for: String::new(), tx: media::start(),
             st: Stats::default(), sky: None, mins: 0,
             tab: 0, open: false, active: HWND::default(), down: None,
-            q: Field::default(), off: 0., lit: true, idle: 0, pull: false, clicks: (0, 0., 0), sel: 0, res: vec![], files: vec![], faces: vec![], city: false, city_msg: "",
+            q: Field::default(), off: 0., lit: true, idle: 0, pull: false, clicks: (0, 0., 0), sel: 0, res: vec![], files: vec![], pages: vec![], faces: vec![], city: false, city_msg: "",
             vid: Default::default(), temp: None, sure: false, temp_msg: String::new(),
             m_shell: RegisterWindowMessageW(w!("SHELLHOOK")), m_tb: RegisterWindowMessageW(w!("TaskbarCreated")), quit: false, swap: false, hot: "", quiet: tick(),
-            news: News::None, news_w: None, found: None, asking: false, asked_ok: None, looked: 0,
+            beam: card::Beam::default(), news: News::None, news_w: None, found: None, asking: false, asked_ok: None, looked: 0,
             side: Side::now(), bits: [0.; 8], dpx: 0, low: false, away_to: None, eager: false, glide: vec![], tall: None,
         };
         if let Some(t) = a.cfg.turbo.take() { if let Ok(g) = GUID::try_from(t.as_str()) { sys::power_set(&g) } a.cfg.save() }
@@ -445,6 +454,7 @@ impl App {
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         sys::appbar(self.ctl, A_BAR, true);
         tray::keep(&self.cfg.tray);
+        std::thread::spawn(crate::text::follow);
         self.layout();
         self.gear_up();
         self.desks_on();
@@ -459,10 +469,13 @@ impl App {
         crate::mem("gata");
         tray::start();
         crate::keys::start();
-        if opts::on(S::WinV) { clip::start() }
+        clip::sync();
+        if opts::on(S::Beam) { crate::beam::set(true) }
+        crate::rest::start(self.ctl, T::Rest as usize);
         timer(self.ctl, T::Trim, 5_000);
     }
     fn end(&mut self) {
+        crate::rest::end();
         tray::close();
         self.turbo(false);
         for i in 1..5 { unsafe { let _ = UnregisterHotKey(Some(self.ctl), i); } }
@@ -508,6 +521,8 @@ impl App {
     }
     /// S-a conectat, s-a scos sau s-a mutat un monitor.
     fn rescreen(&mut self) {
+        // numele monitoarelor se pot schimba intre ele fara sa se miste nimic pe ecran
+        std::thread::spawn(crate::text::follow);
         sys::taskbar_show(false);
         sys::taskbar_auto(true);
         let now = sys::monitors();
@@ -522,6 +537,7 @@ impl App {
         self.go();
         self.recheck();
         if !matches!(self.news, News::None) { self.news_show(self.news.clone()) }
+        self.beam_fit();
     }
     /// Pozitiile tuturor ferestrelor, pe toate monitoarele.
     fn layout(&mut self) {
@@ -529,12 +545,13 @@ impl App {
         sys::taskbar_show(false);
         sys::taskbar_auto(true);
         self.dock_fit();
+        self.learn_all();
         self.place_widgets();
         for k in DESK { self.draw(k) }
         self.widgets();
     }
     fn glass(&mut self, k: K) -> Option<&mut Glass> {
-        Some(match k { K::Dock => &mut self.bays[self.cur].dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Hover => &mut self.hover_w, K::Cal => &mut self.cal, K::Wx => &mut self.wx, K::Clips => &mut self.clips_w, K::News => return self.news_w.as_mut(), _ => return None })
+        Some(match k { K::Dock => &mut self.bays[self.cur].dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Hover => &mut self.hover_w, K::Cal => &mut self.cal, K::Wx => &mut self.wx, K::Clips => &mut self.clips_w, K::News => return self.news_w.as_mut(), K::Beam => return self.beam.w.as_mut(), _ => return None })
     }
     fn on_widget(&self, k: K) -> bool { opts::on(of(k)) }
 
@@ -589,12 +606,13 @@ impl App {
                 for (i, b) in self.bays.iter().enumerate() { put(format!("dock{i} on={} peek={} acoperit={:?}", b.on, b.peek, b.cov), &b.dock) }
                 for (n, g) in [("panou", &self.panel), ("cautare", &self.search), ("start", &self.start), ("icoane", &self.icons_w), ("sunet", &self.sound_w), ("volum", &self.vol_w), ("alttab", &self.switch_w), ("ferestre", &self.hover_w), ("eticheta", &self.tip), ("ceas", &self.clock), ("stare", &self.stats), ("muzica", &self.music), ("calendar", &self.cal), ("vreme", &self.wx), ("copiate", &self.clips_w)] { put(n.into(), g) }
                 if let Some(g) = &self.news_w { put("nou".into(), g) }
+                if let Some(g) = &self.beam.w { put("aproape".into(), g) }
                 for (i, x) in self.items.iter().enumerate() { s += &format!("ITEM {i} {} ferestre={} cheama={} semn={:?}\n", x.name, x.wins.len(), x.wins.iter().any(|h| self.calls.contains(&(h.0 as isize))), self.mv[i].tag.as_ref().map(|t| (t.w, self.mv[i].ts))) }
                 for (i, x) in self.near.iter().enumerate() { s += &format!("APROAPE {i} {} [{}]\n", x.0, x.1.tip) }
                 for (i, x) in self.ico.iter().enumerate() { s += &format!("TRAY {i} {} [{}]\n", x.key, x.tip) }
                 for (i, m) in self.mv.iter().enumerate() { if m.rk > 0. { s += &format!("PROGRES {} {:.2} {:?} vizibil={:.2}\n", self.items[i].name, m.run, m.how, m.rk) } }
                 s += &format!("COLT tine={} tras={} gol={:?} baterie={:?} limba={:?} desktop={}/{:?} lumina={:?} media={} caut={} asteapta={:?} spune={:?}\n", self.stay.is_some(), self.haul.as_ref().is_some_and(|h| h.on), self.gap, self.batt.map(|b| b.words()), self.lang_now().map(|l| l.short.clone()), self.desks.now, self.desks.names, self.glow.values().collect::<Vec<_>>(), self.hov.play, self.far, self.armed.map(|a| cmd::ALL[a.0].name), self.say);
-                for (i, x) in self.res.iter().enumerate() { s += &match x { Res::Cmd(n) => format!("REZ {i} comanda {}\n", cmd::ALL[*n].name), Res::Set => format!("REZ {i} setari\n"), Res::Calc(a, b) => format!("REZ {i} calcul {a} | {b}\n"), Res::App(a) => format!("REZ {i} app {}\n", self.apps[*a].name), Res::File(p) => format!("REZ {i} fisier {} iconita={:?}\n", p.display(), self.icons.get(&*p.to_string_lossy()).map(|x| x.is_some())), Res::Web => format!("REZ {i} web\n") } }
+                for (i, x) in self.res.iter().enumerate() { s += &match x { Res::Cmd(n) => format!("REZ {i} comanda {}\n", cmd::ALL[*n].name), Res::Set => format!("REZ {i} setari\n"), Res::Page(n) => self.pages.get(*n).map_or(String::new(), |p| format!("REZ {i} pagina {} | {} | {}{}\n", p.title, p.host, if p.star { "stea" } else { "" }, if p.pic.is_some() { " poza" } else { "" })), Res::Calc(a, b) => format!("REZ {i} calcul {a} | {b}\n"), Res::App(a) => format!("REZ {i} app {}\n", self.apps[*a].name), Res::File(p) => format!("REZ {i} fisier {} iconita={:?}\n", p.display(), self.icons.get(&*p.to_string_lossy()).map(|x| x.is_some())), Res::Web => format!("REZ {i} web\n") } }
                 s += &format!("ICONITE {} cerute={} pierdute={} goale={} fete={} ore={:?}\n", self.icons.len(), self.asked.len(), self.lost.len(), self.icons.values().filter(|p| p.is_none()).count(), self.faces.len(), self.sky.as_ref().map(|k| (k.hours.len(), k.days.len(), k.off)));
                 s += &self.vid.state();
                 crate::log(&(s + &glass + "GATA"));
@@ -604,7 +622,11 @@ impl App {
             (K::Ctl, A_TEST) if e.w == 50 => { self.mins = self.mins.max(4); self.looked = 0; self.news_minute() }
             #[cfg(feature = "probe")]
             (K::Ctl, A_TEST) if e.w == 51 => self.news_minute(),
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 61 => if let Ok(p) = std::env::var("ABUR_POZA") { self.cal.dump(&self.g, &format!("{p}{}", e.l), |c| self.v_cal(c)); crate::log("POZA") },
             // ca si cum n-ar mai fi cantat nimic de atatea secunde
+            #[cfg(feature = "probe")]
+            (K::Ctl, A_TEST) if e.w == 60 => if let (Some(g), Ok(p)) = (&self.beam.w, std::env::var("ABUR_POZA")) { g.dump(&self.g, &format!("{p}{}", e.l), |c| self.beam.view(c)); crate::log("POZA") },
             #[cfg(feature = "probe")]
             (K::Ctl, A_TEST) if e.w == 42 => { MUTE.store(e.l != 0, SeqCst); self.quiet = tick().saturating_sub(e.l as u64 * 1000); self.media_tick() }
             // ca si cum ai scoate (1) sau ai mari la 125% (2) al doilea monitor; 0 il pune la loc
@@ -617,12 +639,8 @@ impl App {
             (K::Ctl, m) if m == self.m_shell => match e.w as u32 & 0x7fff {
                 n @ (1 | 2) => {
                     timer(self.ctl, T::Check, 40);
-                    // un folder deschis de alt program: il mutam la noi, in alt proces, ca sa nu asteptam dupa Explorer
-                    let h = HWND(e.l as _);
-                    if n == 1 && opts::on(S::Folders) && crate::files::take::wanted(h) {
-                        crate::files::take::veil(h);
-                        if sys::me(&["--iau".into(), (h.0 as isize).to_string()]).spawn().is_err() { crate::files::take::unveil(h) }
-                    }
+                    // un folder deschis de alt program; de obicei l-am prins deja, de la crearea ferestrei
+                    if n == 1 { crate::files::take::born(HWND(e.l as _)) }
                 }
                 4 | 5 => timer(self.ctl, T::Check, 320),
                 6 => self.call(HWND(e.l as _), e.w as u32 & 0x8000 != 0),
@@ -689,11 +707,11 @@ impl App {
                 let g = self.glass(k).unwrap();
                 let p = g.pt(e.l);
                 let h = g.at(p).map(|x| x.1);
-                if g.hover != h { g.hover = h; if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons) { self.tooltip(k) } }
+                if g.hover != h { g.hover = h; if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } if matches!(k, K::Dock | K::Icons | K::Cal) { self.tooltip(k) } }
             }
             (k, WM_MOUSELEAVE) => {
                 if let Some(g) = self.glass(k) { if g.hover.take().is_some() { if k == K::Dock { self.dirty = true; self.go() } else { self.draw(k) } } }
-                if k == K::Icons { self.tip.show(false) }
+                if matches!(k, K::Icons | K::Cal) { self.tip.show(false) }
                 if k == K::Dock { self.tip.show(false); if !self.hov.on { stop(self.ctl, T::Show) } if self.bays[self.cur].peek { timer(self.ctl, T::Peek, 380) } }
                 if k == K::Panel { timer(self.ctl, T::Leave, 260) }
             }
@@ -742,6 +760,7 @@ impl App {
                 self.glide.retain(|g| g.0 != k);
                 if k == K::Stats && self.tall.take().is_some() { let h = self.stat_h(); let _ = self.stats.size(290., h); self.draw(k) }
                 if let Some(sp) = self.cfg.spots.get_mut(&format!("{k:?}")) { sp.x = w.left; sp.y = w.top; sp.z = opts::n(S::WSize); self.cfg.save() }
+                self.learn(k, w);
                 // pe un monitor cu alta scara ia marimea potrivita acolo
                 let s = self.bays[self.bay_at(mid(w))].mon.s * opts::n(S::WSize) as f32 / 100.;
                 if let Some(g) = self.glass(k) { let new = g.s != s; g.scale(s); g.place(w.left, w.top, HWND_BOTTOM); if new { self.draw(k) } }
@@ -756,6 +775,12 @@ impl App {
             // rotita schimba volumul direct, fara indicatorul Windows
             (K::Dock, WM_MOUSEWHEEL) if !opts::on(S::Wheel) => {}
             (K::Dock | K::Panel | K::Music | K::Sound, WM_MOUSEWHEEL) => self.nudge(if ((e.w >> 16) as i16) > 0 { 1. } else { -1. }),
+            // clic dreapta duce la pagina lui din setari
+            (K::Cal, WM_RBUTTONUP) => {
+                let p = match self.cal.hover { Some(Act::Wifi) => "ms-settings:network-wifi", Some(Act::Bt) => "ms-settings:bluetooth", Some(Act::Mic) => "ms-settings:sound", Some(Act::Quiet) => "ms-settings:notifications", Some(Act::Recv) => "", _ => return };
+                self.fly_close();
+                if p.is_empty() { crate::setup::open("files") } else { sys::open(p) }
+            }
             (K::Cal, WM_MOUSEWHEEL) => self.act(Act::Month(if ((e.w >> 16) as i16) > 0 { -1 } else { 1 }), 0.),
             (K::Clock | K::Stats | K::Music, WM_RBUTTONUP) => self.widget_menu(e.k),
             (K::Search, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.search_close() },
@@ -793,7 +818,8 @@ impl App {
     }
     fn timer(&mut self, t: usize) {
         match t {
-            x if x == T::Minute as usize => self.minute(),
+            x if x == T::Minute as usize => { self.minute(); crate::rest::minute() }
+            x if x == T::Rest as usize => crate::rest::look(),
             x if x == T::Stats as usize => self.stat_tick(),
             x if x == T::Move as usize => self.moved(),
             x if x == T::Sharp as usize => self.sharpen(),
@@ -862,6 +888,7 @@ impl App {
             x if x == T::Arm as usize => { self.sure = false; self.draw(K::Panel) }
             x if x == T::Trim as usize => { update::settled(); self.news_first(); self.g.tidy(); crate::mem("curatat"); sys::trim() }
             x if x == T::News as usize => self.news_timer(),
+            x if x == T::Beam as usize => self.beam_timer(),
             x if x == T::Show as usize => self.hover_tick(),
             x if x == T::HoverGone as usize => self.hover_gone(),
             x if x == T::Load as usize => self.load_tick(),
@@ -923,6 +950,12 @@ impl App {
             Ui::Clips => { self.clips_fill(); if self.open && self.tab == 2 { self.vid.peek(); self.draw(K::Panel) } }
             Ui::Shot(id, p) => self.clips_face(id, p),
             Ui::Face(f, n, p) => self.face_came(f, n, p),
+            Ui::Pages(g, v) => if g == pages::GEN.load(SeqCst) && self.field().shown.get() {
+                let web = self.sel > 0 && matches!(self.res.get(self.sel), Some(Res::Web));
+                self.pages = v;
+                self.results();
+                if web { self.sel = self.res.len().saturating_sub(1); self.draw(self.host) }
+            },
             Ui::Files(g, f, more) => if g == tools::GEN.load(SeqCst) && self.field().shown.get() {
                 // ales era randul cu internetul: ramane el, chiar daca intra fisiere deasupra lui
                 let web = self.sel > 0 && matches!(self.res.get(self.sel), Some(Res::Web));
@@ -932,11 +965,12 @@ impl App {
                 if web { self.sel = self.res.len().saturating_sub(1); self.draw(self.host) }
             },
             Ui::Tray => { tray::heard(); self.near_soon(); if self.fly == Some(K::Icons) { self.icons_fill() } }
+            Ui::Beam(n) => self.beam_heard(n),
             Ui::Found(r) => self.news_found(r),
             Ui::Step(s) => { if let News::Busy(got) = &mut self.news { match s { update::Step::Got(n) => *got = n, update::Step::Start => self.news = News::Start } self.draw(K::News) } }
             Ui::New(r) => match r { Ok(()) => { self.swap = true; self.quit = true } Err(e) => { self.cfg.tried = None; self.cfg.save(); self.news_show(News::Fail(e)) } },
             Ui::Sound(d) => { self.devs = d; if self.fly == Some(K::Sound) { self.sound_fit() } }
-            Ui::Radio(r) => { self.radio = r; if self.fly == Some(K::Sound) { self.sound_fit() } }
+            Ui::Radio(r) => { self.radio = r; if self.fly == Some(K::Sound) { self.sound_fit() } else { self.quick_draw() } }
             Ui::Vid(n) => {
                 let end = self.vid.heard(n);
                 let seen = self.open && self.tab == 2;
@@ -959,6 +993,7 @@ impl App {
             Act::Win(i) => self.switch_pick(i),
             Act::F(_) | Act::T(_) | Act::S(_) | Act::Q(_) | Act::C(_) => {}
             Act::News(n) => self.news_act(n),
+            Act::Beam(b) => self.beam_act(b),
             Act::Shut(i) => self.switch_shut(i),
             Act::Pick(i) => self.hover_pick(i),
             Act::End(i) => self.hover_shut(i),
@@ -992,8 +1027,16 @@ impl App {
                 let wifi = a == Act::Wifi;
                 let r = if wifi { &mut self.radio.wifi } else { &mut self.radio.bt };
                 if let Some(on) = r { *on = !*on; let v = *on; std::thread::spawn(move || { sound::radio_set(wifi, v); post(Ui::Radio(sound::radio())) }); }
-                self.draw(K::Sound);
+                if self.fly == Some(K::Sound) { self.draw(K::Sound) } else { self.quick_draw() }
             }
+            Act::Quiet => if let Some(on) = &mut self.radio.quiet {
+                *on = !*on;
+                let v = *on;
+                std::thread::spawn(move || { sound::quiet_set(v); post(Ui::Radio(sound::radio())) });
+                self.quick_draw();
+            },
+            Act::Recv => { self.tune(S::Beam, !opts::on(S::Beam) as i32); self.quick_draw() }
+            Act::Net => { self.fly_close(); sys::open("ms-settings:network-status") }
             Act::Mixer => { self.fly_close(); crate::setup::open("sound") }
             Act::Sets => { self.fly_close(); sys::open("ms-settings:"); self.start_close(false) }
             Act::Play => { let _ = self.tx.send(Toggle); }
@@ -1040,7 +1083,7 @@ impl App {
     fn blur(&mut self) {
         let on = sys::transparency();
         for b in &mut self.bays { b.dock.set_blur(on) }
-        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal | K::News | K::Hover | K::Wx | K::Clips) { self.draw(k) } }
+        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal | K::News | K::Hover | K::Wx | K::Clips | K::Beam) { self.draw(k) } }
     }
     /// Ascultam miscarile doar pentru fereastra activa.
     fn follow(&mut self, h: HWND) {
@@ -1075,6 +1118,7 @@ impl App {
     fn foreground(&mut self, h: HWND) {
         if self.active != h { self.active = h; self.go() }
         tray::front();
+        crate::rest::look();
         self.used(h);
         self.answer(h);
         if !self.stays(h) { self.fly_close() }
@@ -1539,6 +1583,7 @@ impl App {
             Act::Desk(i) => self.desks.names.get(i).cloned().unwrap_or_default(),
             Act::Lang => self.lang_now().map(|l| l.name.clone()).unwrap_or_default(),
             Act::Batt => self.batt.map(|b| b.words()).unwrap_or_default(),
+            _ if k == K::Cal => self.quick().into_iter().find(|b| b.2 == a).map(|b| match b.3 { Some(on) => format!("{} {}", b.1, if on { "on" } else { "off" }), None => b.1.into() }).unwrap_or_default(),
             _ => String::new(),
         };
         let own = matches!(a, Act::Item(_)) && k == K::Dock;
@@ -1588,7 +1633,18 @@ impl App {
         self.fly = Some(k);
         self.away = 0;
         self.stay = None;
-        if k == K::Icons { tray::OPEN.store(true, SeqCst); self.icons_fill() } else if k == K::Cal { self.month = 0; self.fly_place(k, Act::Clock) } else if k == K::Wx { self.sky_place() } else {
+        if k == K::Icons { tray::OPEN.store(true, SeqCst); self.icons_fill() } else if k == K::Cal {
+            self.month = 0;
+            let more = opts::on(S::CalBtn);
+            let _ = self.cal.size(280., if more { 288. } else { 246. });
+            if more {
+                self.end = sound::out();
+                self.mic = sound::mic();
+                self.level();
+                std::thread::spawn(|| post(Ui::Radio(sound::radio())));
+            }
+            self.fly_place(k, Act::Clock)
+        } else if k == K::Wx { self.sky_place() } else {
             self.end = sound::out();
             self.mic = sound::mic();
             self.level();
@@ -1674,8 +1730,21 @@ impl App {
     /// Citeste volumul real; il pot schimba si tastele sau alte programe.
     fn level(&mut self) {
         let n = (self.end.as_ref().map_or(0., |e| e.vol()), self.end.as_ref().is_some_and(|e| e.mute()), self.mic.as_ref().is_some_and(|e| e.mute()));
-        if n != self.lvl { self.lvl = n; if self.fly == Some(K::Sound) { self.draw(K::Sound) } }
+        if n != self.lvl { self.lvl = n; if self.fly == Some(K::Sound) { self.draw(K::Sound) } else { self.quick_draw() } }
     }
+    /// Butoanele de sub calendar: semnul, numele, ce face si daca e pornit. Cele pe care PC-ul nu le are lipsesc.
+    fn quick(&self) -> Vec<(char, &'static str, Act, Option<bool>)> {
+        let r = &self.radio;
+        let mut v = vec![];
+        if r.wifi.is_some() || !r.told { v.push(('\u{E701}', "Wi-Fi", Act::Wifi, r.wifi)) } else { v.push(('\u{E839}', "Network", Act::Net, None)) }
+        if r.bt.is_some() || !r.told { v.push(('\u{E702}', "Bluetooth", Act::Bt, r.bt)) }
+        if self.mic.is_some() { v.push((if self.lvl.2 { '\u{EC54}' } else { '\u{E720}' }, "Microphone", Act::Mic, Some(!self.lvl.2))) }
+        if r.quiet.is_some() || !r.told { v.push(('\u{E708}', "Do not disturb", Act::Quiet, r.quiet)) }
+        v.push(('\u{F3E2}', "Receiving files", Act::Recv, Some(opts::on(S::Beam))));
+        v.push(('\u{E713}', "Windows settings", Act::Sets, None));
+        v
+    }
+    fn quick_draw(&mut self) { if self.fly == Some(K::Cal) { self.draw(K::Cal); self.tooltip(K::Cal) } }
     fn tiles(&self) -> Vec<(char, &'static str, Act, bool)> {
         let mut v = vec![];
         if self.mic.is_some() { v.push(if self.lvl.2 { ('\u{EC54}', "Mic off", Act::Mic, false) } else { ('\u{E720}', "Mic", Act::Mic, true) }) }
@@ -1701,14 +1770,15 @@ impl App {
     fn item_menu(&mut self, i: usize) {
         self.tip.show(false); self.hover_close();
         let it = self.items[i].clone();
-        let mut m: Vec<(String, bool)> = it.wins.iter().map(|h| (sys::title_of(*h).chars().take(160).collect(), *h == self.active)).collect();
+        let face = self.face(&it.key).flatten().cloned();
+        let mut m: Vec<Row> = it.wins.iter().map(|h| Row { on: *h == self.active, pic: face.clone(), ..menu::it(&sys::title_of(*h).chars().take(160).collect::<String>(), '\u{ECAA}') }).collect();
         let n = m.len();
-        if n > 0 { m.push((String::new(), false)) }
+        if n > 0 { m.push(gap()) }
         let b = m.len();
-        m.push(("Open new window".into(), false));
-        m.push((if it.pinned { "Unpin from dock" } else { "Keep in dock" }.into(), false));
-        if n > 0 { m.push((if n > 1 { "Close all windows" } else { "Close" }.into(), false)) }
-        match self.dock_pick(&m) {
+        m.push(menu::it("Open new window", '\u{E78B}'));
+        m.push(if it.pinned { menu::it("Unpin from dock", '\u{E77A}') } else { menu::it("Keep in dock", '\u{E718}') });
+        if n > 0 { m.push(menu::it(if n > 1 { "Close all windows" } else { "Close" }, '\u{E711}')) }
+        match self.dock_pick(m) {
             Some(x) if x < n => self.raise(it.wins[x]),
             Some(x) if x == b => self.launch(i),
             Some(x) if x == b + 1 => {
@@ -1723,10 +1793,9 @@ impl App {
         }
     }
     fn main_menu(&mut self) {
-        let on = |k| self.on_widget(k);
-        let gap = || (String::new(), false);
-        let m = [("Abur settings".to_string(), false), ("Task Manager".into(), false), gap(), ("Clock and weather".into(), on(K::Clock)), ("PC stats".into(), on(K::Stats)), ("Music".into(), on(K::Music)), gap(), ("Quit Abur".into(), false)];
-        match self.dock_pick(&m) {
+        let w = |k, s, c| Row { on: self.on_widget(k), ..menu::it(s, c) };
+        let m = vec![menu::it("Abur settings", '\u{E713}'), menu::it("Task Manager", '\u{E9D9}'), gap(), w(K::Clock, "Clock and weather", '\u{E823}'), w(K::Stats, "PC stats", '\u{E950}'), w(K::Music, "Music", '\u{E8D6}'), gap(), menu::it("Quit Abur", '\u{E7E8}')];
+        match self.dock_pick(m) {
             Some(0) => crate::setup::open(""),
             Some(1) => crate::task::open(),
             Some(n @ 3..=5) => self.toggle([K::Clock, K::Stats, K::Music][n - 3]),
@@ -1735,14 +1804,15 @@ impl App {
         }
     }
     fn widget_menu(&mut self, k: K) {
-        let mut m = vec![("Hide".to_string(), false)];
-        if k == K::Clock { m.push(("Change city".into(), false)) }
+        let right = opts::n(at_of(k)) != 0;
+        let mut m = vec![menu::it("Hide", '\u{ED1A}'), if right { menu::it("Move to the left", '\u{E72B}') } else { menu::it("Move to the right", '\u{E72A}') }];
+        if k == K::Clock { m.push(menu::it("Change city", '\u{E707}')) }
         let all = if k == K::Stats { crate::stats::sights() } else { vec![] };
         let see = opts::n(S::See);
-        if !all.is_empty() { m.push((String::new(), false)); m.extend(all.iter().map(|a| (a.1.clone(), see & a.0 != 0))) }
-        m.extend([(String::new(), false), ("Abur settings".into(), false)]);
+        if !all.is_empty() { m.push(gap()); m.extend(all.iter().map(|a| Row { on: see & a.0 != 0, ..menu::it(&a.1, match a.0 { 1 => '\u{E950}', 2 => '\u{E7F4}', 4 => '\u{E964}', _ => '\u{EDA2}' }) })) }
+        m.extend([gap(), menu::it("Abur settings", '\u{E713}')]);
         let n = m.len() - 1;
-        match crate::menu::pick(&self.g, self.ctl, &m, false) { Some(0) => self.toggle(k), Some(x) if x == n => crate::setup::open("widgets"), Some(x) if k == K::Stats => self.tune(S::See, crate::stats::flip(see, all[x - 2].0, &all)), Some(1) => self.search_open(true), _ => {} }
+        match menu::pick(&self.g, self.ctl, m, false) { Some(0) => self.toggle(k), Some(1) => self.tune(at_of(k), !right as i32), Some(x) if x == n => crate::setup::open("widgets"), Some(x) if k == K::Stats => self.tune(S::See, crate::stats::flip(see, all[x - 3].0, &all)), Some(2) => self.search_open(true), _ => {} }
     }
     fn toggle(&mut self, k: K) {
         if k == K::Music { self.quiet = tick() }
@@ -1785,7 +1855,7 @@ impl App {
         self.start_close(false); self.clips_close(false); self.fly_close();
         self.pop = self.here();
         self.host = K::Search;
-        self.city = city; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
+        self.city = city; self.city_msg = ""; self.q.clear(); self.files.clear(); self.pages = vec![]; self.res.clear(); self.sel = 0;
         self.panel_close();
         self.search.scale(self.spot().1);
         let _ = self.search.size(SW_, 60.);
@@ -1800,7 +1870,8 @@ impl App {
         let (m, s) = self.spot();
         self.search.place((m.left + m.right) / 2 - (SW_ * s / 2.) as i32, m.top + (m.bottom - m.top) / 4, HWND_TOPMOST);
     }
-    fn search_close(&mut self) { stop(self.ctl, T::Blink); if self.pull { self.let_go() } tools::GEN.fetch_add(1, SeqCst); self.search.show(false); self.armed = None; self.far = false; self.files.clear(); self.res.clear(); self.faces_off() }
+    fn search_close(&mut self) { stop(self.ctl, T::Blink); if self.pull { self.let_go() } tools::GEN.fetch_add(1, SeqCst); self.search.show(false); self.armed = None; self.far = false; self.files.clear(); self.res.clear(); self.pages_off(); self.faces_off() }
+    fn pages_off(&mut self) { pages::stop(); self.pages = vec![] }
     fn typed(&mut self, c: u16, shift: bool) {
         let new = match c {
             1 => { self.q.all(); false }
@@ -1828,7 +1899,7 @@ impl App {
     fn edited(&mut self, new: bool) {
         #[cfg(feature = "probe")]
         crate::log(&format!("camp [{}] {:?}", self.q.s, self.q.sel()));
-        if new { self.sel = 0; self.files.clear(); self.far = false; self.armed = None; self.city_msg = ""; }
+        if new { self.sel = 0; self.files.clear(); pages::still(&mut self.pages, &self.q.s); self.far = false; self.armed = None; self.city_msg = ""; }
         self.lit = true; self.idle = 0; self.blink();
         let (x, all, w) = (self.g.caret(&self.q.s, self.q.cur, 19., 500), self.g.measure(&self.q.s, 19., 500), self.field_w());
         if x - self.off > w - 2. { self.off = x - w + 2. }
@@ -1837,35 +1908,37 @@ impl App {
         if !new { self.draw(self.host); return }
         if self.host == K::Clips { return self.clips_fill() }
         if !self.city && opts::on(S::InFiles) && self.q.s.trim().chars().count() >= 2 { tools::find(self.q.s.trim().to_string()) } else { tools::GEN.fetch_add(1, SeqCst); }
+        if !self.city && opts::n(S::InPages) < 2 && self.q.s.trim().chars().count() >= 2 { pages::find(self.q.s.trim().to_string(), (24. * self.field().s).round() as u32) } else { self.pages_off() }
         self.results();
     }
     fn field_menu(&mut self) {
         let (some, full) = (!self.q.picked().is_empty(), !self.q.s.is_empty());
-        let mut m: Vec<(&str, u16)> = vec![];
-        if self.q.can() { m.push(("Undo", 26)) }
-        if some { m.extend([("Cut", 24), ("Copy", 3)]) }
-        m.push(("Paste", 22));
-        if some { m.push(("Delete", 8)) }
-        if full { m.push(("Select all", 1)) }
-        let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
-        if let Some(i) = crate::menu::pick(&self.g, self.field().hwnd, &v, false) { self.typed(m[i].1, false) }
+        let mut m: Vec<(&str, u16, char)> = vec![];
+        if self.q.can() { m.push(("Undo", 26, '\u{E7A7}')) }
+        if some { m.extend([("Cut", 24, '\u{E8C6}'), ("Copy", 3, '\u{E8C8}')]) }
+        m.push(("Paste", 22, '\u{E77F}'));
+        if some { m.push(("Delete", 8, '\u{E74D}')) }
+        if full { m.push(("Select all", 1, '\u{E8B3}')) }
+        if let Some(i) = menu::pick(&self.g, self.field().hwnd, menu::list(&m), false) { self.typed(m[i].1, false) }
     }
     /// Iconitele fisierelor gasite nu mai trebuie dupa ce se inchide cautarea.
     fn faces_off(&mut self) {
         for k in std::mem::take(&mut self.faces) { if !self.items.iter().any(|i| i.key == k) && !self.apps.iter().any(|a| a.id == k) { self.icons.remove(&k); self.asked.remove(&k); self.lost.remove(&k); } }
     }
     fn res_menu(&mut self, i: usize) {
-        let (own, items): (HWND, &[(&str, u8)]) = (self.field().hwnd, match self.res.get(i) {
+        let (own, items): (HWND, &[(&str, u8, char)]) = (self.field().hwnd, match self.res.get(i) {
             Some(Res::App(a)) => { let a = &self.apps[*a]; let (n, k) = (a.name.clone(), a.id.clone()); let h = self.field().hwnd; return self.app_menu(h, n, k) }
-            Some(Res::File(_)) => &[("Open", 0), ("Show in folder", 1), ("", 9), ("Copy path", 2)],
-            Some(Res::Calc(..)) => &[("Copy", 0)],
+            Some(Res::File(_)) => &[("Open", 0, '\u{E8E5}'), ("Show in folder", 1, '\u{E8DA}'), ("", 9, ' '), ("Copy path", 2, '\u{E71B}')],
+            Some(Res::Calc(..)) => &[("Copy", 0, '\u{E8C8}')],
+            Some(Res::Page(_)) => &[("Open", 0, '\u{E774}'), ("Copy link", 2, '\u{E71B}')],
             _ => return,
         });
-        let Some(n) = crate::menu::pick(&self.g, own, &items.iter().map(|x| (x.0.to_string(), false)).collect::<Vec<_>>(), false) else { return };
+        let Some(n) = menu::pick(&self.g, own, menu::list(items), false) else { return };
         // cat a stat meniul deschis puteau sosi alte rezultate
         match (items[n].1, self.res.get(i)) {
             (1, Some(Res::File(p))) => { sys::reveal(&p.to_string_lossy()); self.leave(false) }
             (2, Some(Res::File(p))) => { sys::copy(own, &p.to_string_lossy()); self.leave(false) }
+            (2, Some(&Res::Page(n))) => if let Some(p) = self.pages.get(n) { let u = &p.url; sys::copy(own, &if opts::on(S::Links) { crate::links::clean(u) } else { None }.unwrap_or_else(|| u.clone())); self.leave(false) },
             (0, Some(_)) => self.choose(i),
             _ => {}
         }
@@ -1893,12 +1966,13 @@ impl App {
             if opts::on(S::InCmds) {
                 // la fel de potrivite, aplicatiile vin primele; ce exista si ca aplicatie nu apare de doua ori
                 let twin = |n: &str| v.iter().any(|x| matches!(&x.1, Res::App(a) if sys::same(&self.apps[*a].name, n)));
-                let c: Vec<_> = cmd::find(&q).into_iter().filter(|x| !twin(cmd::ALL[x.1].name) && (cmd::ALL[x.1].run != cmd::Do::Clips || opts::on(S::WinV))).take(if v.len() > 3 { 2 } else { 3 }).collect();
+                let c: Vec<_> = cmd::find(&q).into_iter().filter(|x| !twin(cmd::ALL[x.1].name) && match cmd::ALL[x.1].run { cmd::Do::Clips => opts::on(S::WinV), cmd::Do::Beam => opts::on(S::Beam), _ => true }).take(if v.len() > 3 { 2 } else { 3 }).collect();
                 v.extend(c.into_iter().map(|x| (x.0 + 500, Res::Cmd(x.1))));
                 v.sort_by_key(|x| x.0);
             }
             self.res.extend(v.into_iter().map(|x| x.1));
             if q.chars().count() > 2 && ["abur settings", "settings", "options", "preferences"].iter().any(|s| s.starts_with(&q)) { self.res.push(Res::Set) }
+            if opts::n(S::InPages) < 2 { let n = 9usize.saturating_sub(self.res.len()).min(self.pages.len()); self.res.extend((0..n).map(Res::Page)) }
             // cate randuri incap in meniul Start, cu cel de internet cu tot
             if opts::on(S::InFiles) { let n = (10 - self.res.len().min(8)).min(6); self.res.extend(self.files.iter().take(n).cloned().map(Res::File)) }
             if opts::on(S::InWeb) { self.res.push(Res::Web) }
@@ -1943,6 +2017,7 @@ impl App {
             Res::App(i) => sys::open(&apps::path(&self.apps[*i].id)),
             Res::File(p) => sys::open(&p.to_string_lossy()),
             Res::Set => crate::setup::open(""),
+            Res::Page(n) => if let Some(p) = self.pages.get(*n) { sys::open(&p.url) },
             Res::Web => opts::look_up(self.q.s.trim()),
         }
         self.leave(false);
@@ -1957,6 +2032,7 @@ impl App {
             Shot => self.act(Act::Shot, 0.),
             Tasks => crate::task::open(),
             Clips => self.clips_key(),
+            Beam => self.beam_copied(),
             Mute => self.nudge(0.),
             Desktop => crate::keys::combo(&[VK_LWIN, VK_D]),
             Bin => if opts::on(S::Bin) { let _ = sys::me(&["--cos".into()]).spawn(); } else { sys::open("shell:RecycleBinFolder") },
@@ -1982,7 +2058,7 @@ impl App {
         let me = &*self;
         gl.draw(&me.g, |c| match k {
             K::Panel => me.v_panel(c), K::Search => me.v_search(c),
-            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), K::Wx => me.v_wx(c), K::News => me.v_news(c), K::Clips => me.v_clips(c), K::Hover => me.v_hover(c), _ => {}
+            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), K::Wx => me.v_wx(c), K::News => me.v_news(c), K::Beam => me.beam.view(c), K::Clips => me.v_clips(c), K::Hover => me.v_hover(c), _ => {}
         });
     }
     fn dock_draw(&mut self, i: usize) {
@@ -2026,6 +2102,7 @@ impl App {
         if let Some(w) = &me.news_w { w.dump(&me.g, &(d.clone() + "news"), |c| me.v_news(c)); }
         me.bays[0].dock.dump(&me.g, &(d.clone() + "dock"), |c| me.v_dock(c, &me.bays[0], true));
         me.clock.dump(&me.g, &(d.clone() + "clock"), |c| me.v_clock(c));
+        if me.host == K::Search { me.field().dump(&me.g, &(d.clone() + "find"), |c| me.v_search(c)); }
         me.stats.dump(&me.g, &(d.clone() + "stats"), |c| me.v_stats(c));
         me.music.dump(&me.g, &(d.clone() + "music"), |c| me.v_music(c));
         me.panel.dump(&me.g, &(d.clone() + "p0"), |c| me.p_dump(c, 0));
@@ -2109,12 +2186,26 @@ impl App {
         let sun = opts::on(S::Week);
         let first = if sun { (first + 1) % 7 } else { first };
         for (i, d) in (if sun { ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] } else { ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] }).iter().enumerate() { c.text(d, r(14. + i as f32 * 36., 48., 36., 22.), 12., 600, DIM, Al::C) }
+        // luna umple mereu acelasi loc, fie ca are patru randuri sau sase: butoanele de sub ea nu se misca
+        let tall = 160. / ((first + n + 6) / 7) as f32;
+        let dot = (tall - 1.).min(30.);
         for d in 1..=n {
             let i = first + d - 1;
-            let b = r(14. + (i % 7) as f32 * 36., 74. + (i / 7) as f32 * 32., 36., 32.);
+            let b = r(14. + (i % 7) as f32 * 36., 74. + (i / 7) as f32 * tall, 36., tall);
             let now = self.month == 0 && d == t.wDay as i32;
-            if now { c.fill(r(b.x + 3., b.y + 1., 30., 30.), 15., Col { a: 0.5, ..acc() }) }
-            c.text(&d.to_string(), r(b.x, b.y, b.w, 31.), 13., if now { 700 } else { 450 }, if now || if sun { (1..6).contains(&(i % 7)) } else { i % 7 < 5 } { WHITE } else { SOFT }, Al::C);
+            if now { c.fill(r(b.x + (36. - dot) / 2., b.y + (tall - dot) / 2., dot, dot), dot / 2., Col { a: 0.5, ..acc() }) }
+            c.text(&d.to_string(), r(b.x, b.y, b.w, tall - 1.), 13., if now { 700 } else { 450 }, if now || if sun { (1..6).contains(&(i % 7)) } else { i % 7 < 5 } { WHITE } else { SOFT }, Al::C);
+        }
+        if !opts::on(S::CalBtn) { return }
+        let v = self.quick();
+        let w = (252. - 6. * (v.len() as f32 - 1.)) / v.len() as f32;
+        for (i, (ch, _, a, on)) in v.into_iter().enumerate() {
+            let b = r(14. + i as f32 * (w + 6.), 242., w, 34.);
+            // inca nu stim cum e: se vede, dar nu se apasa
+            let wait = on.is_none() && matches!(a, Act::Wifi | Act::Bt | Act::Quiet);
+            let h = !wait && c.hit(b, a);
+            c.fill(b, 12., if on == Some(true) { Col { a: if h { 0.42 } else { 0.32 }, ..acc() } } else { rgb(0xffffff, if h { 0.18 } else { 0.10 }) });
+            c.icon(ch, b, 15., if wait { DIM } else { WHITE });
         }
     }
     fn v_news(&self, c: &Ctx) {
@@ -2169,11 +2260,12 @@ impl App {
     /// Randurile alese: numele, cat e plin si ce scrie la capat.
     fn stat_rows(&self) -> Vec<(String, f32, String)> {
         let (s, see) = (&self.st, opts::n(S::See));
-        let gpu = if s.has_gpu() { format!("{:.0}%   {}°C", s.gpu * 100., s.temp) } else { "—".into() };
+        let hot = |v: f32, t: u32| if t > 0 { format!("{:.0}%   {t}°C", v * 100.) } else { format!("{:.0}%", v * 100.) };
+        let gpu = if s.has_gpu() { hot(s.gpu, s.temp) } else { "—".into() };
         // cand singurul disc ales nu mai e in calculator, arata procesorul
         let cpu = see & 1 != 0 || see & 6 == 0 && s.disks.is_empty();
         let mut v = vec![];
-        if cpu { v.push(("CPU".into(), s.cpu, format!("{:.0}%", s.cpu * 100.))) }
+        if cpu { v.push(("CPU".into(), s.cpu, hot(s.cpu, s.hot))) }
         if see & 2 != 0 { v.push(("GPU".into(), s.gpu, gpu)) }
         if see & 4 != 0 { v.push(("RAM".into(), s.ram.0 / s.ram.1.max(1.), format!("{:.1} / {:.0} GB", s.ram.0, s.ram.1))) }
         v.extend(s.disks.iter().map(|d| (format!("Drive {}", d.0), d.1 / d.2.max(1.), format!("{:.0} GB free", d.2 - d.1))));
@@ -2263,7 +2355,7 @@ impl App {
         let s = &self.st;
         let w = (PW - 36. - 30.) / 4.;
         let t = [
-            ("CPU", format!("{:.0}%", s.cpu * 100.), String::new(), Some(&s.hcpu), s.cpu),
+            ("CPU", format!("{:.0}%", s.cpu * 100.), if s.hot > 0 { format!("{}°C", s.hot) } else { String::new() }, Some(&s.hcpu), s.cpu),
             ("GPU", format!("{:.0}%", s.gpu * 100.), if s.has_gpu() { format!("{}°C", s.temp) } else { "—".into() }, Some(&s.hgpu), s.gpu),
             ("RAM", format!("{:.1} GB", s.ram.0), format!("of {:.0}", s.ram.1), None, s.ram.0 / s.ram.1.max(1.)),
             ("VRAM", format!("{:.1} GB", s.vram.0), format!("of {:.0}", s.vram.1), None, s.vram.0 / s.vram.1.max(1.)),
@@ -2340,6 +2432,12 @@ impl App {
                         continue;
                     }
                     (x.name.into(), match x.run { cmd::Do::Page(_) => "Settings", cmd::Do::Tool(..) => "Windows", _ => "Command" }.into())
+                }
+                Res::Page(n) => {
+                    let Some(p) = self.pages.get(*n) else { continue };
+                    match &p.pic { Some(i) => c.image(i, r(ic.x + 4., ic.y + 4., 24., 24.), 4.), None => c.icon('\u{E774}', ic, 19., acc()) }
+                    if p.star { let w = self.g.measure(&p.host, 12., 400).min(128.); c.icon('\u{E735}', r(b.x + b.w - 16. - w - 19., b.y, 14., 43.), 10.5, rgb(0xffc07a, 1.)) }
+                    (p.title.clone(), p.host.clone())
                 }
                 Res::Set => { c.icon('\u{E713}', ic, 19., acc()); ("Abur settings".into(), "Abur".into()) }
                 Res::Web => { c.icon('\u{E774}', ic, 19., acc()); (format!("Search {} for “{}”", opts::engine().0, self.q.s.trim()), String::new()) }

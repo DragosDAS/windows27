@@ -7,6 +7,7 @@ mod load;
 pub mod pic;
 mod peek;
 pub mod ops;
+mod reel;
 mod places;
 mod view;
 mod work;
@@ -65,6 +66,7 @@ const T_BYE: usize = 8;
 const T_ASK: usize = 10;
 const T_SUM: usize = 11;
 const T_PEEK: usize = 12;
+const T_REEL: usize = 13;
 
 static BOX: Mutex<Vec<Msg>> = Mutex::new(vec![]);
 static WND: AtomicIsize = AtomicIsize::new(0);
@@ -160,6 +162,8 @@ pub struct Files {
     group: Vec<(PathBuf, bool)>, taken: HashSet<String>,
     /// previzualizarea cu Space; `held`: tasta e tinuta apasata, nu apasata din nou
     peek: Option<peek::Peek>, held: bool,
+    /// clipul care se misca sub mouse
+    reel: reel::Reel,
     focus: Focus, ed: Field, off: f32, lit: bool, idle: u32, clicks: (u64, f32, u8), typed: (String, u64),
     press: Option<Press>, at: (f32, f32), inside: bool, tip_for: Option<(String, R)>, hold: Option<usize>,
     cut: HashSet<PathBuf>, cut_id: u32, undo: Vec<Vec<Back>>, busy: u32, say: Option<(String, bool)>, /** langa text sta Undo */ say_undo: bool,
@@ -188,17 +192,19 @@ pub fn route(mut a: Vec<String>) -> Vec<String> {
     a
 }
 pub fn main(a: &[String]) -> bool {
-    let mut ask = None;
+    let (mut ask, mut from) = (None, None);
     let (path, pick) = match a.get(1).map(String::as_str) {
         Some("--fisiere") => (a.get(2).map(PathBuf::from), None),
         // de pe desktop si din Start; daca e deja deschis, vine el in fata
-        Some("--cos") => if bin_front() { return true } else { (Some(bin::BIN.into()), None) },
+        Some("--cos") => if bin_front().is_some() { return true } else { (Some(bin::BIN.into()), None) },
         Some("--arata") => { let p = PathBuf::from(a.get(2).cloned().unwrap_or_default()); (p.parent().map(|p| p.into()), Some(p)) }
         Some("--iau") => {
             unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
-            let Some((d, f)) = take::take(HWND(a.get(2).and_then(|h| h.parse::<isize>().ok()).unwrap_or(0) as _)) else { return true };
-            if bin::is(&d) && bin_front() { return true }
-            (Some(d), f)
+            let h = HWND(a.get(2).and_then(|h| h.parse::<isize>().ok()).unwrap_or(0) as _);
+            let Some(d) = take::take(h) else { return true };
+            if let Some(own) = if bin::is(&d) { bin_front() } else { None } { take::rest(h, own, false); return true }
+            from = Some(h);
+            (Some(d), None)
         }
         Some("--alege") => {
             unsafe { let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
@@ -209,12 +215,12 @@ pub fn main(a: &[String]) -> bool {
         _ => return false,
     };
     std::panic::set_hook(Box::new(|i| crate::log(&format!("fisiere, panica: {i}"))));
-    if let Err(e) = run(path, pick, ask) { crate::log(&format!("fisiere: {e}")) }
+    if let Err(e) = run(path, pick, ask, from) { crate::log(&format!("fisiere: {e}")) }
     true
 }
-fn bin_front() -> bool {
+fn bin_front() -> Option<HWND> {
     unsafe {
-        let Ok(h) = FindWindowExW(None, None, CLASS, w!("Recycle Bin")) else { return false };
+        let Ok(h) = FindWindowExW(None, None, CLASS, w!("Recycle Bin")) else { return None };
         if IsIconic(h).as_bool() {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let _ = GetWindowPlacement(h, &mut p);
@@ -222,7 +228,7 @@ fn bin_front() -> bool {
             crate::grow::open(h, mid);
         }
         sys::front(h);
-        true
+        Some(h)
     }
 }
 /// Nu mai e deschisa alta fereastra de fisiere.
@@ -233,7 +239,7 @@ fn alone() -> bool {
         true
     }
 }
-fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>) -> Result<()> {
+fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>, from: Option<HWND>) -> Result<()> {
     unsafe {
         #[cfg(feature = "probe")]
         let t0 = std::time::Instant::now();
@@ -246,6 +252,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: me, lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&wc);
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: me, lpszClassName: w!("AburUmbra"), ..Default::default() });
+        crate::opts::load();
         let mut cfg = Cfg::load();
         if let Some(p) = ask.as_ref().and_then(|a| a.spot()) { cfg.pos = Some(p); cfg.max = false }
         let own = ask.is_none() && pick.is_none() && path.as_ref().is_none_or(|p| p.as_os_str().is_empty());
@@ -253,6 +260,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
         let (pos, s) = place(&cfg);
         let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Files"), WS_OVERLAPPEDWINDOW, pos[0], pos[1], pos[2], pos[3], None, None, Some(me), None)?;
         WND.store(h.0 as isize, SeqCst);
+        if let Some(f) = from { let (f, h) = (f.0 as isize, h.0 as isize); load::shell(move || take::rest(HWND(f as _), HWND(h as _), true)) }
         // numele de program se citeste de pe fereastra, nu de pe proces
         if let Ok(st) = PropertiesSystem::SHGetPropertyStoreForWindow::<PropertiesSystem::IPropertyStore>(h) { let _ = st.SetValue(&windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID, &AUMID.into()); let _ = st.Commit(); }
         // la creare Windows ii pune o rama; asta il face sa ne intrebe din nou
@@ -292,7 +300,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
             ents: vec![], sel: vec![], cur: None, anc: 0, hot: None, aim: None, lines: vec![], tall: 0., wide: false, lw: 0., y: 0., to: 0., live: false, then: std::time::Instant::now(), want: vec![], show_want: false,
             see: load::hidden_shown(), look: Look { list: false, by: 0, down: false }, seek: None, seek_id: 0, seeking: false,
             thumbs: HashMap::new(), icons: HashMap::new(), asked: HashSet::new(), counts: HashMap::new(), info: None, info_ask: PathBuf::new(), fresh: vec![],
-            sums: HashMap::new(), sum_of: vec![], sum_id: 0, group: vec![], taken: HashSet::new(), peek: None, held: false,
+            sums: HashMap::new(), sum_of: vec![], sum_id: 0, group: vec![], taken: HashSet::new(), reel: Default::default(), peek: None, held: false,
             focus: Focus::List, ed: Field::default(), off: 0., lit: false, idle: 0, clicks: (0, 0., 0), typed: (String::new(), 0),
             press: None, at: (-1., -1.), inside: false, tip_for: None, hold: None, cut: HashSet::new(), cut_id: 0, undo: vec![], busy: 0, say: None, say_undo: false, guard: load::Watch::bin(), full: None, tasks: vec![], card: None, dlg: None, line: VecDeque::new(), quit: false, asking: ask.is_some(), ask,
         });
@@ -428,7 +436,7 @@ impl Files {
                 WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h); self.small_follow() } None }
                 WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.rescale((w.0 & 0xFFFF) as f32 / 96.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.lw = 0.; self.fit(); ok }
                 WM_SETTINGCHANGE => { let b = sys::transparency(); self.gl.set_blur(b); self.chrome(None); None }
-                WM_ACTIVATE => { if w.0 & 0xFFFF == 0 { self.tip_off(); self.lit = false; self.chrome_ed() } else { self.look_again() } None }
+                WM_ACTIVATE => { if w.0 & 0xFFFF == 0 { self.tip_off(); self.reel_off(false); self.lit = false; self.chrome_ed() } else { self.look_again() } None }
                 WM_CLIPBOARDUPDATE => { if !self.cut.is_empty() && GetClipboardSequenceNumber() != self.cut_id { self.cut.clear(); self.repaint() } ok }
                 WM_DEVICECHANGE => { load::find_disks(); None }
                 WM_TIMER => { self.timer(w.0); ok }
@@ -445,7 +453,7 @@ impl Files {
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { self.press(p, m == WM_LBUTTONDBLCLK); ok }
                 WM_LBUTTONUP => { self.release(p); ok }
                 WM_CAPTURECHANGED => { if matches!(self.press, Some(Press::Band(..))) { let _ = self.band.SetIsVisible(false); } self.press = None; self.bar_fit(); ok }
-                WM_RBUTTONDOWN => { self.leave(true); self.pick_under(p); ok }
+                WM_RBUTTONDOWN => { self.reel_off(true); self.leave(true); self.pick_under(p); ok }
                 WM_RBUTTONUP => { self.context(p); ok }
                 WM_CONTEXTMENU => { if l.0 == -1 { let at = self.spot(); later(if self.count() > 0 { Later::Files(false, at) } else { Later::Blank(false, at) }) } ok }
                 WM_MBUTTONUP => { self.middle(p); ok }
@@ -483,7 +491,7 @@ impl Files {
         self.peek_close();
         self.gl.s = s;
         self.tiles.clear(); let _ = self.flow.Children().and_then(|c| c.RemoveAll()); let _ = self.flow.Children().and_then(|c| c.InsertAtTop(&self.over));
-        self.roll = None; self.tip = None; self.pen = None; self.icons.clear(); self.asked.clear(); self.thumbs.clear();
+        self.roll = None; self.tip = None; self.pen = None; self.reel_off(false); self.icons.clear(); self.asked.clear(); self.thumbs.clear();
         self.small_scale();
         if let Ok(t) = Tile::new(&self.g, view::BAR_W, view::BAR_H, s) { let _ = self.act.vis.Parent().and_then(|p| p.Children()).and_then(|c| { c.Remove(&self.act.vis)?; c.InsertAtTop(&t.vis) }); let _ = t.vis.SetOpacity(0.); self.act = t; self.act_on = false; }
     }
@@ -714,10 +722,17 @@ impl Files {
             }
             Msg::Count(p, n) => { let i = self.ents.iter().position(|e| e.path == p); self.counts.insert(p, n); if let Some(n) = i.and_then(|i| self.line_of(i)) { self.paint(n) } }
             Msg::Sum(id, p, time, size, done) => if id == self.sum_id { self.sums.insert(p, Sum { size, time, done, at: std::time::Instant::now() }); self.chrome_panel() },
+            Msg::Reel(id, s) => self.reel_show(id, s),
             Msg::Peek(id, s) => self.peek_show(Some(id), s),
             Msg::Info(p, i) => if p == self.info_ask { self.info = Some((p, i)); self.chrome_panel() },
             Msg::Disks(v, c) => { self.disks = v; self.clouds = c; self.fill_places(); if self.pc() { self.refresh() } self.chrome(None) }
             Msg::Go(p) => self.open_dir(p),
+            // doar daca omul n-a apucat sa aleaga altceva sau sa plece din folder
+            Msg::Pick(p) => if p.parent().is_some_and(|d| sys::same(&d.to_string_lossy(), &self.dir().to_string_lossy())) && !self.sel.contains(&true) {
+                self.want = vec![p]; self.show_want = true;
+                self.take_want();
+                self.sync(); self.chrome(None); self.bar_fit(); self.panel_ask()
+            },
             Msg::Online(id, s) => if id == self.gen && s != self.online { self.online = s; self.repaint(); self.chrome_panel() },
             Msg::Job(l) => self.task(l),
             Msg::Ask(q, tx) => self.quiz(q, tx),
@@ -734,7 +749,9 @@ impl Files {
                 self.want.clear();
                 load::find_disks();
                 // primul fisier sters de pe un disc ii face abia atunci Cosul
-                if self.guard.is_none() { self.guard = load::Watch::bin(); load::bg(|| post(Msg::Bin(bin::full()))) }
+                if !self.guard.as_ref().is_some_and(|g| g.alive()) { self.guard = load::Watch::bin(); load::bg(|| post(Msg::Bin(bin::full()))) }
+                // o treaba scurta isi ia cartonasul inainte sa vina vestea asta, iar fereastra inchisa ar astepta mereu
+                if self.quit { self.bye() }
             }
         }
     }
@@ -1014,6 +1031,7 @@ impl Files {
         }
         let q = self.roll_at(p);
         if q != self.roll_hot { self.roll_hot = q; if self.roll.is_some() { let n = self.bar_geo().1; self.roll_draw(n) } }
+        self.reel_aim();
         // explicatia apare daca ramai putin pe loc
         let t = self.tip_text();
         if t.as_ref().map(|t| &t.0) != self.tip_for.as_ref().map(|t| &t.0) { self.tip_off(); self.tip_for = t; if self.tip_for.is_some() { unsafe { SetTimer(Some(self.h), T_TIP, 550, None); } } }
@@ -1052,7 +1070,7 @@ impl Files {
         if push != 0. { self.to = (self.to + push.clamp(-40., 40.)).clamp(0., self.most()); self.wake(); unsafe { SetTimer(Some(self.h), T_HOLD, 16, None); } }
     }
     fn press(&mut self, p: (f32, f32), twice: bool) {
-        self.at = p; self.tip_off(); self.flush();
+        self.at = p; self.tip_off(); self.reel_off(true); self.flush();
         unsafe { SetCapture(self.h); let _ = SetFocus(Some(self.h)); }
         if let Focus::Name(_) = self.focus { if self.pen_box().is_some_and(|b| b.has(p)) { return self.text_down(p) } }
         if self.focus == Focus::Path && self.path_box().has(p) { return self.text_down(p) }
@@ -1409,7 +1427,7 @@ impl Files {
     // ---------- tastatura ----------
     fn key(&mut self, v: VIRTUAL_KEY, sys_: bool) -> bool {
         let (c, s) = (down(VK_CONTROL), down(VK_SHIFT));
-        self.tip_off();
+        self.tip_off(); self.reel_off(true);
         if sys_ {
             match v { VK_LEFT => self.step_back(false), VK_RIGHT => self.step_back(true), VK_UP => self.up(), VK_D => { self.leave(true); self.path_open() }, VK_RETURN => self.props(), _ => return false }
             return true;
@@ -1481,6 +1499,7 @@ impl Files {
                 T_HOLD => if matches!(self.press, Some(Press::Band(..))) { let p = self.to_client(sys::cursor()); let _ = KillTimer(Some(self.h), T_HOLD); self.band_to(p) } else { let _ = KillTimer(Some(self.h), T_HOLD); },
                 T_LATE => { let _ = KillTimer(Some(self.h), T_LATE); if matches!(self.focus, Focus::Name(_)) || self.press.is_some() { SetTimer(Some(self.h), T_LATE, 400, None); } else { self.refresh() } }
                 T_PEEK => self.peek_tick(),
+                T_REEL => self.reel_tick(),
                 T_SUM => { let _ = KillTimer(Some(self.h), T_SUM); self.sum_go() }
                 T_WORK => self.work(),
                 T_BYE => self.bye(),
@@ -1497,6 +1516,9 @@ impl Files {
         match w {
             3 => return LAG.with_borrow_mut(|l| { let n = l.len().max(1); let mut d: Vec<f32> = l.iter().map(|x| x.0).collect(); let mut k: Vec<f32> = l.iter().map(|x| x.1).collect(); d.sort_by(f32::total_cmp); k.sort_by(f32::total_cmp); let at = |v: &[f32], p: f32| v.get((n as f32 * p) as usize).copied().unwrap_or(0.); crate::log(&format!("CADRE {n}: intre ele p50 {:.1} p95 {:.1} max {:.1} ms; munca p50 {:.2} p95 {:.2} max {:.2} ms", at(&d, 0.5), at(&d, 0.95), at(&d, 0.9999), at(&k, 0.5), at(&k, 0.95), at(&k, 0.9999))); l.clear() }),
             8 => return crate::log(&format!("PRIVIRE {}", self.peek_state())),
+            // mouse-ul, in pixelii ferestrei; cel adevarat nu e pe ecranul probei
+            10 => { let p = xy(_l); self.inside = p.x >= 0; return if self.inside { self.moved((p.x as f32 / self.gl.s, p.y as f32 / self.gl.s)) } else { self.at = (-1., -1.); self.hover() } }
+            11 => return crate::log(&self.reel_state()),
             9 => return MODS.store(_l as u32, std::sync::atomic::Ordering::SeqCst),
             5 => return crate::log(&format!("MICI busy={} undo={} say={:?}\n{}", self.busy, self.undo.len(), self.say, self.small_state())),
             // ce sa faca scrie in fisierul dat prin ABUR_PROBA: comanda, destinatia, apoi cate un fisier pe rand
@@ -1588,9 +1610,9 @@ fn run_later(l: Later) {
         Later::Kinds => { let Some((h, m)) = with(|f| f.kinds_menu()).flatten() else { return }; if let Some(n) = ops::menu(g, h, here, &[], Path::new(""), m, false) { with(|f| f.kind_set(n)); } }
         Later::Sort => {
             let Some((h, k, pc, same, bin)) = with(|f| (f.h, f.look, f.pc(), f.cfg.same, f.bin())) else { return };
-            let t = |i: usize, s: &str, on| Row { on, ..row(i, s, ' ', "") };
-            let m = vec![t(0, "Name", k.by == 0), t(1, if bin { "Date deleted" } else { "Date modified" }, k.by == 1), t(2, if bin { "Original location" } else { "Type" }, k.by == 2), t(3, "Size", k.by == 3), gap(), t(4, "Ascending", !k.down), t(5, "Descending", k.down), gap(),
-                Row { off: pc, hint: "Ctrl+1".into(), ..t(6, "Icons", pc || !k.list) }, Row { off: pc, hint: "Ctrl+2".into(), ..t(7, "List", !pc && k.list) }, gap(), Row { off: pc, ..t(8, "Same view in every folder", same) }];
+            let t = |i: usize, s: &str, c, on| Row { on, ..row(i, s, c, "") };
+            let m = vec![t(0, "Name", '\u{E8D2}', k.by == 0), t(1, if bin { "Date deleted" } else { "Date modified" }, '\u{E787}', k.by == 1), if bin { t(2, "Original location", '\u{E8DA}', k.by == 2) } else { t(2, "Type", '\u{E7C3}', k.by == 2) }, t(3, "Size", '\u{E740}', k.by == 3), gap(), t(4, "Ascending", '\u{E74A}', !k.down), t(5, "Descending", '\u{E74B}', k.down), gap(),
+                Row { off: pc, hint: "Ctrl+1".into(), ..t(6, "Icons", '\u{F0E2}', pc || !k.list) }, Row { off: pc, hint: "Ctrl+2".into(), ..t(7, "List", '\u{E8FD}', !pc && k.list) }, gap(), Row { off: pc, ..t(8, "Same view in every folder", '\u{E8B7}', same) }];
             let Some(n) = ops::menu(g, h, here, &[], Path::new(""), m, false) else { return };
             with(|f| if n == 8 { f.set_same(!same) } else { f.set_look(match n { 0..=3 => Look { by: n as u8, down: if k.by == n as u8 { k.down } else { n == 1 || n == 3 }, ..k }, 4 => Look { down: false, ..k }, 5 => Look { down: true, ..k }, _ => Look { list: n == 7, ..k } }) });
         }
@@ -1629,11 +1651,13 @@ fn run_later(l: Later) {
                 if one && (ops::can_paste() || pic::there()) { m.push(row(7, if ops::can_paste() { "Paste into folder" } else { "Paste image into folder" }, '\u{E77F}', "")) }
             }
             m.push(row(8, if v.len() > 1 { "Copy paths" } else { "Copy path" }, '\u{E71B}', "Ctrl+Shift+C"));
+            if !pc && crate::opts::on(crate::opts::S::Beam) { m.push(row(12, "Send to a device", '\u{E724}', "")) }
             if !pc { m.extend([row(9, "Rename", '\u{E8AC}', "F2"), row(10, "Delete", '\u{E74D}', "Del"), gap()]) }
             m.push(row(11, "Properties", '\u{E946}', "Alt+Enter"));
             let Some(n) = ops::menu(g, h, at.unwrap_or(here), &v, &dir, m, all) else { return };
             match n {
                 2 => return fly(v[0].clone()),
+                12 => return crate::beam::offer(&v),
                 _ => {}
             }
             with(|f| match n {

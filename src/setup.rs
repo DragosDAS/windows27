@@ -36,6 +36,8 @@ const A_LEAN: u32 = WM_APP + 5;
 const A_SEEN: u32 = WM_APP + 6;
 /// un monitor a raspuns mai tarziu cat de luminos e
 const A_LIT: u32 = WM_APP + 11;
+/// ai ales folderul in care ajung fisierele primite, sau te-ai razgandit
+const A_DIR: u32 = WM_APP + 12;
 const A_LIST: u32 = WM_APP + 7;
 const A_PROG: u32 = WM_APP + 8;
 const A_OWN: u32 = WM_APP + 10;
@@ -105,7 +107,14 @@ const PAGES: [(char, &str, &str); 17] = [
     ('\u{E90E}', "Dock", "dock"), ('\u{E71D}', "Icons and previews", "icons"), ('\u{E721}', "Start and search", "start"), ('\u{E7F4}', "Desktop", "widgets"), ('\u{E823}', "Clock and weather", "clock"),
     ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard", "keys"), ('\u{E767}', "Sound", "sound"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{E7F8}', "Display", "display"), ('\u{E8D2}', "Text", "text"), ('\u{E771}', "Personalize", "personalize"), ('\u{EA80}', "Lights", "lights"), ('\u{ECAA}', "Installed apps", "apps"), ('\u{EA99}', "Windows Debloat", "windows"), ('\u{E713}', "General", "general"),
 ];
+/// „C:\Unu\Doi\Trei” -> „C:\…\Trei”, doar cat trebuie ca sa incapa.
+fn short_path(s: String, fits: impl Fn(&str) -> bool) -> String {
+    let v: Vec<&str> = s.split('\\').collect();
+    if v.len() < 4 || fits(&s) { return s }
+    (2..v.len()).map(|i| format!("{}\\…\\{}", v[0], v[i..].join("\\"))).find(|t| fits(t)).unwrap_or_else(|| format!("…\\{}", v[v.len() - 1]))
+}
 fn px(v: i32) -> String { format!("{v} px") }
+fn mins(v: i32) -> String { format!("{v} min") }
 fn pct(v: i32) -> String { format!("{v}%") }
 fn ms(v: i32) -> String { if v == 0 { "None".into() } else { format!("{v} ms") } }
 const PARTS: &[Part] = &[
@@ -164,6 +173,7 @@ const PARTS: &[Part] = &[
         l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),
         l("Find files", "", Flip(S::InFiles)),
         n("Look on all drives", "Your own folders come first, then the rest.", Flip(S::InDrives), || opts::on(S::InFiles)),
+        l("Pages from your browser", "Chrome, Edge, Brave, Vivaldi or Opera, whichever is your default. Read on this PC, never stored or sent.", Pick(S::InPages, &["Bookmarks and history", "Only bookmarks", "None"])),
         l("Windows settings and commands", "Type bluetooth, dark mode, restart or empty.", Flip(S::InCmds)),
         l("Math and units", "Type 150 + 20% or 5 km in mi.", Flip(S::InCalc)),
         l("Web search", "", Flip(S::InWeb)),
@@ -181,6 +191,11 @@ const PARTS: &[Part] = &[
         l("Lock in place", "They can't be dragged by mistake.", Flip(S::Lock)),
         l("Put them back in the corner", "", Do(D::Places)),
     ] },
+    Part { page: 3, head: "Side of the screen", lines: &[
+        n("Clock and weather", "", Pick(S::ClockAt, &["Left", "Right"]), || opts::on(S::Clock)),
+        n("PC stats", "", Pick(S::StatsAt, &["Left", "Right"]), || opts::on(S::Stats)),
+        n("Music", "", Pick(S::MusicAt, &["Left", "Right"]), || opts::on(S::Music)),
+    ] },
     Part { page: 3, head: "Right-click menu", lines: &[
         l("Abur's menu on the desktop", "Hold Shift for the Windows one.", Flip(S::Desk)),
     ] },
@@ -192,6 +207,7 @@ const PARTS: &[Part] = &[
     Part { page: 4, head: "Time", lines: &[
         l("Clock", "", Pick(S::H12, &["24-hour", "12-hour"])),
         l("Week starts on", "", Pick(S::Week, &["Monday", "Sunday"])),
+        n("Buttons under the calendar", "Wi-Fi, Bluetooth, microphone, do not disturb and receiving files.", Flip(S::CalBtn), || opts::on(S::BClock)),
     ] },
     Part { page: 4, head: "Weather", lines: &[
         l("Show weather", "On the clock widget.", Flip(S::Sky)),
@@ -219,6 +235,7 @@ const PARTS: &[Part] = &[
     Part { page: 6, head: "Shortcuts", lines: &[
         l("Win + E opens Abur's files", "", Flip(S::WinE)),
         l("Win + V opens Abur's clipboard history", "The last 50 things you copied, kept only until you quit. Off: the Windows one.", Flip(S::WinV)),
+        l("Clean copied links", "Removes the tracking tail, like ?si= and utm_, as you copy. The link opens the same page.", Flip(S::Links)),
         l("Win + Shift + S takes a picture with Abur", "Pick an area, draw on it, copy or save it. It reads QR codes too. Off: the Windows one.", Flip(S::Snip)),
         n("Copy text from a picture", "Adds a button that reads the words in the area you picked.", Flip(S::Ocr), || opts::on(S::Snip)),
         l("Print Screen does the same", "Off: what Windows does with it.", Flip(S::PrtSc)),
@@ -236,11 +253,17 @@ const PARTS: &[Part] = &[
         l("Choosing and saving files", "When an app asks for a file.", Flip(S::Picker)),
         l("Recycle Bin", "", Flip(S::Bin)),
     ] },
+    Part { page: 8, head: "Phones and computers nearby", lines: &[
+        l("Send and receive", "With LocalSend on the other one. Windows may ask about your network: press Allow.", Flip(S::Beam)),
+        n("Ask before receiving", "Off: saves whatever comes.", Flip(S::BeamAsk), || opts::on(S::Beam)),
+        n("Save to", "Where files from your other devices go.", Pick(S::BeamTo, &["Downloads", "Desktop", "Documents", "Other folder"]), || opts::on(S::Beam)),
+    ] },
     Part { page: 8, head: "File window", lines: &[
         l("Bring back the last tabs", "", Flip(S::Tabs)),
         l("Same view in every folder", "", Own(O::Same)),
         n("View", "", OwnPick(O::List, ["Icons", "List"]), || files::pref(0)),
         l("Details on the right", "In wide windows.", Own(O::Info)),
+        l("Play videos under the mouse", "Move across a video's picture to go through it.", Flip(S::Scrub)),
         l("Hidden files", "Changes it in Windows too.", Own(O::Hidden)),
     ] },
     Part { page: 9, head: "Color", lines: &[l("Accent", "", Hue)] },
@@ -254,6 +277,10 @@ const PARTS: &[Part] = &[
         l("Windows text tuner", "Its own steps, with pictures to choose from.", Do(D::Tuner)),
     ] },
     Part { page: WALL, head: "Windows", lines: &[l("Personalization in Windows", "Themes, accent color, slide show and lock screen.", Do(D::Theme))] },
+    Part { page: LIGHTS, head: "Mouse light", lines: &[
+        l("Off while you're away", "Logitech G mice. Saves battery: dark during the screen saver, sleep, or when the mouse rests.", Flip(S::MouseRest)),
+        n("When it rests for", "It lights up again as soon as you move it.", Slide(S::MouseWait, 1, mins), || opts::on(S::MouseRest)),
+    ] },
     Part { page: LIGHTS, head: "Thanks to", lines: &[
         l("OpenRGB", "Its authors worked out how to talk to these lights.", Do(D::Rgb)),
     ] },
@@ -320,6 +347,7 @@ fn own_set(o: O, on: bool) {
 /// De pe alt fir: anunta fereastra ca e ceva nou.
 fn ring(m: u32) { unsafe { let _ = PostMessageW(Some(HWND(WND.load(SeqCst) as _)), m, WPARAM(0), LPARAM(0)); } }
 pub fn shone() { ring(A_LIT) }
+static DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 #[derive(Clone, PartialEq)]
 enum News { Idle, Busy, Latest, Here(String), Fail }
 static NEWS: Mutex<News> = Mutex::new(News::Idle);
@@ -342,6 +370,8 @@ struct Setup {
     want: Vec<i32>, vals: Vec<f32>, /// trase sau in drum spre alta valoare, inca nescrise in fisier
     loose: Vec<usize>, grab: Option<usize>, roll: Option<f32>,
     y: f32, to: f32, live: bool, then: Instant, turn: f32, at: (f32, f32), inside: bool, stale: bool, foc: Option<usize>, sure: bool,
+    /// folderul ales pentru fisierele primite; `asking`: il alegi chiar acum
+    beam: String, asking: bool,
     news: News, city: String, hot: Option<&'static str>, clear: bool,
     voices: Vec<sound::Voice>, names: HashMap<String, String>, faces: HashMap<String, Option<Pix>>, /** programul de al carui volum tragi */ hold: Option<usize>,
     /// aplicatiile venite cu Windows: le-am cautat deja?, cele in curs de scos, cea pe care ai apasat o data, cea ramasa
@@ -414,7 +444,7 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
         gl.set_blur(sys::transparency());
         let mut me = Setup {
             g, h, gl, shade, page: page.unwrap_or(0) as u8, rows: vec![], tall: 0., ed: Field::default(), want: vec![], vals: vec![], loose: vec![], grab: None, roll: None,
-            y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
+            y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, beam: String::new(), asking: false, city: String::new(), hot: None, clear: true,
             voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None, extra: vec![], asked: false, kept: String::new(), going: vec![], sure_of: None,
             sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None, sights: vec![], chip: 0, tug: None, born: Instant::now(),
             progs: vec![], counting: false, recount: false, weighed: false, counted: None, busy: vec![], said: None, wish: find.cloned(),
@@ -501,6 +531,7 @@ impl Setup {
                 A_NEWS => { self.news = NEWS.lock().unwrap().clone(); self.draw(); ok }
                 A_LEAN => { if let Some((v, no)) = FOUND.lock().unwrap().take() { self.found(v, no) } self.look(); self.lay(); ok }
                 A_SEEN => { if let Some((v, d)) = SEEN.lock().unwrap().take() { self.seen(v, d) } ok }
+                A_DIR => { self.asking = false; if let Some(p) = DIR.lock().unwrap().take() { opts::beam_dir_set(&p) } self.look(); ok }
                 A_LIT => { self.lit(); self.lay(); self.draw(); ok }
                 A_PROG => { let v = std::mem::take(&mut *TOLD.lock().unwrap()); for t in v { self.told(t) } ok }
                 // cautat din Start, cand fereastra era deja deschisa
@@ -588,6 +619,7 @@ impl Setup {
         self.want = new;
         self.sights = stats::sights();
         self.city = crate::app::city();
+        self.beam = opts::beam_dir().map_or(String::new(), |p| p.to_string_lossy().into_owned());
         self.hot = opts::dock().and_then(hot_now);
         self.clear = sys::transparency();
         self.gl.set_blur(self.clear);
@@ -877,6 +909,12 @@ impl Setup {
         if !v.is_empty() { opts::put(&v, false) }
     }
     /// Alege valoarea `v` pe randul `i`.
+    /// Pana alegi, ramane folderul dinainte.
+    fn ask_dir(&mut self) {
+        if std::mem::replace(&mut self.asking, true) { return }
+        let h = self.h.0 as isize;
+        std::thread::spawn(move || { let p = screen::folder(HWND(h as _), w!("Where files from your devices go"), opts::beam_dir()); *DIR.lock().unwrap() = p; ring(A_DIR) });
+    }
     fn choose(&mut self, i: usize, v: i32) {
         let k = line(i).kind;
         match k {
@@ -890,6 +928,7 @@ impl Setup {
             }
             Many(s) => { let (n, Some(a)) = (self.want[s as usize], self.sights.get(v as usize)) else { return }; let n = stats::flip(n, a.0, &self.sights); self.chip = v as usize; if n != self.want[s as usize] { self.want[s as usize] = n; opts::set(s, n) } }
             Own(o) | OwnPick(o, _) => { self.want[opts::COUNT + o as usize] = v; own_set(o, v != 0); self.want[opts::COUNT + o as usize] = own(o) }
+            Pick(S::BeamTo, _) if v == 3 => self.ask_dir(),
             k => if let Some(s) = set_of(k) { self.want[s as usize] = v; opts::set(s, v); if matches!(s, S::Hot) { unsafe { SetTimer(Some(self.h), T_SURE, 200, None); } } if s == S::AppsBy { self.lay() } },
         }
         self.wake(); self.draw();
@@ -1119,7 +1158,7 @@ impl Setup {
                 }
             }
             // ecranele si fundalul, grupate dupa titlu, inaintea trimiterii la Windows
-            if HOME.contains(&p.page) {
+            if HOME.contains(&p.page) && (n == 0 || PARTS[n - 1].page != p.page) {
                 if q.is_empty() && p.page == SCREEN && self.back.is_some() { v.push((What::Ask, y, 64.)); y += 78. }
                 let on: Vec<usize> = (0..self.sets.len()).filter(|i| { let s = &self.sets[*i]; let all = format!("{} {} {} {page} {}", s.name, s.note, s.head, WORDS[s.on as usize]).to_lowercase(); HOME[s.on as usize] == p.page && (q.is_empty() || !matches!(s.how, How::Show | How::Word)) && q.split_whitespace().all(|w| all.contains(w)) }).collect();
                 if !q.is_empty() && !on.is_empty() { last = Some(p.page); v.push((What::Page(p.page), y, 40.)); y += 40. }
@@ -1476,7 +1515,13 @@ impl Setup {
         let want = slot(x.kind).map_or(0, |s| self.want[s]);
         let end = a.x + a.w - 18.;
         let head = match x.kind { Side | Align | Hue => 46., _ => if self.beside(x) { a.h } else { a.h - 44. } };
-        let free = match x.kind { Slide(..) => self.track().0 - a.x - 34., Flip(_) | Own(_) => a.w - 96., Do(_) => a.w - 170., _ => a.w - 36. };
+        let free = match x.kind {
+            Slide(..) => self.track().0 - a.x - 34., Flip(_) | Own(_) => a.w - 96., Do(_) => a.w - 170.,
+            Pick(_, v) if self.beside(x) => a.w - 54. - v.iter().map(|s| self.width(s)).sum::<f32>(),
+            _ => a.w - 36.,
+        };
+        // dintr-o cale lunga conteaza discul si ultimele foldere
+        let note = if matches!(x.kind, Pick(S::BeamTo, _)) && want == 3 { short_path(note, |s| self.g.measure(s, 12., 400) <= free) } else { note };
         if note.is_empty() { c.text(x.name, r(a.x + 18., a.y, free, head - 1.), 13.5, 550, WHITE, Al::L) } else {
             let y = a.y + (head - 40.) / 2.;
             c.text(x.name, r(a.x + 18., y, free, 21.), 13.5, 550, WHITE, Al::L);
@@ -1579,7 +1624,12 @@ impl Setup {
     fn note(&self, x: &Line) -> String {
         match x.kind {
             Do(D::City) => if self.city.is_empty() { "None yet".into() } else { self.city.clone() },
-            Do(D::Places) => "Top right of the main monitor.".into(),
+            Pick(S::BeamTo, _) if self.want[S::BeamTo as usize] == 3 && !self.beam.is_empty() => {
+                // un disc scos se vede fara sa-l atingem; unul adormit ar tine fereastra pe loc
+                let on = self.beam.bytes().next().filter(|_| self.beam[1..].starts_with(':')).is_none_or(|d| unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() } >> (d.to_ascii_uppercase().wrapping_sub(b'A') & 31) & 1 != 0);
+                if on { self.beam.clone() } else { format!("{} isn't connected. Using Downloads.", &self.beam[..2]) }
+            }
+            Do(D::Places) => "Each at the top of its side, on the main monitor.".into(),
             Do(D::Windows) => "Network, accounts and the rest.".into(),
             Do(D::Update) => { let v = update::ver(); match &self.news { News::Latest => format!("You have {v}, the latest one."), News::Here(n) => format!("You have {v}. Version {n} is ready."), News::Fail => format!("You have {v}. GitHub didn't answer, try again in a moment."), _ => format!("You have {v}.") } }
             Pick(S::Hot, v) => { let n = self.want[S::Hot as usize] as usize; match self.hot { Some(h) if n < 3 && v[n] != h => format!("Another app is using it, so {h} opens it for now."), _ => x.note.into() } }
@@ -1620,6 +1670,14 @@ mod tests {
         // luminile isi fac singure randurile, dupa jocul ales
         for i in 0..opts::COUNT { let s = opts::at(i); assert_eq!(v.iter().filter(|x| **x == i).count(), !format!("{s:?}").starts_with("Ram") as usize, "{s:?}") }
         for p in PARTS { assert!((p.page as usize) < PAGES.len()) }
+    }
+    #[test] fn a_long_path_keeps_its_end() {
+        let f = |s: &str, n| short_path(s.into(), |t| t.chars().count() <= n);
+        assert_eq!(f("C:\\Unu\\Doi\\Trei", 20), "C:\\Unu\\Doi\\Trei");
+        assert_eq!(f("C:\\Unu\\Doi\\Trei", 14), "C:\\…\\Doi\\Trei");
+        assert_eq!(f("C:\\Unu\\Doi\\Trei", 11), "C:\\…\\Trei");
+        assert_eq!(f("C:\\Unu\\Doi\\Trei", 3), "…\\Trei");
+        assert_eq!(f("C:\\Telefon", 3), "C:\\Telefon");
     }
     #[test] fn answers_match_the_range() {
         for x in PARTS.iter().flat_map(|p| p.lines) {

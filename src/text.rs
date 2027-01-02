@@ -3,10 +3,13 @@
 use crate::gfx::Print;
 use crate::screen::{How, One, Set, K};
 use crate::{lean, sys};
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -94,25 +97,109 @@ fn menus_set(w: [i32; 5]) {
 fn tell() { if toy().is_none() { unsafe { let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(SPI_SETFONTSMOOTHINGTYPE.0 as usize), LPARAM(0)); } } }
 
 // ---------- cum era ----------
-fn kept() -> Map<String, Value> { std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+type Vals = BTreeMap<String, i32>;
+/// Un monitor la care am schimbat ceva: ce avea inainte si, cat e scos, ce avea cand a plecat.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Mon { was: Vals, now: Vals }
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept { #[serde(skip_serializing_if = "Value::is_null")] all: Value, /** ce monitor purta fiecare nume, ultima data */ on: BTreeMap<String, String>, mon: BTreeMap<String, Mon>, /** pana la 0.7 se tineau pe nume */ #[serde(flatten, skip_serializing)] old: BTreeMap<String, Value> }
+impl Kept {
+    fn read() -> Kept {
+        let mut k: Kept = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for (scr, v) in std::mem::take(&mut k.old) {
+            let was = EACH.iter().filter_map(|n| Some((n.to_string(), v.get(n)?.as_i64()? as i32))).collect();
+            k.mon.insert(owner(&scr), Mon { was, now: Vals::new() });
+        }
+        if k.on.is_empty() { k.on = owners() }
+        k
+    }
+    fn save(&self) -> bool { std::fs::write(file(), serde_json::to_vec_pretty(self).unwrap_or_default()).is_ok() }
+    fn empty(&self) -> bool { self.all.is_null() && self.mon.is_empty() }
+}
+/// Ce e scris acum in contul tau pentru un nume de ecran.
+fn vals(scr: &str) -> Vals { EACH.iter().filter_map(|n| Some((n.to_string(), lean::read(&key(scr), n)? as i32))).collect() }
+fn lay(scr: &str, v: &Vals) { for n in EACH { put(scr, n, v.get(n).copied()) } }
 /// Inainte de prima schimbare: tine minte ce era. `scr` gol: cele comune tuturor ecranelor.
 fn keep(scr: &str) -> bool {
-    let mut m = kept();
-    if m.contains_key(if scr.is_empty() { "all" } else { scr }) { return true }
-    if scr.is_empty() { m.insert("all".into(), json!({ "type": smooth(), "menus": menus() })); } else {
-        m.insert(scr.into(), EACH.iter().map(|n| (n.to_string(), lean::read(&key(scr), n).into())).collect::<Map<_, _>>().into());
-    }
-    std::fs::write(file(), serde_json::to_vec_pretty(&m).unwrap_or_default()).is_ok()
+    let (mut k, who) = (Kept::read(), owner(scr));
+    if scr.is_empty() { if !k.all.is_null() { return true } k.all = json!({ "type": smooth(), "menus": menus() }) }
+    else { if k.mon.contains_key(&who) { return true } k.mon.insert(who, Mon { was: vals(scr), now: Vals::new() }); }
+    k.save()
 }
 fn undo() {
-    let m = kept();
-    for (scr, v) in m.iter().filter(|x| x.0 != "all") { for n in EACH { put(scr, n, v[n].as_i64().map(|v| v as i32)) } }
-    if let Some(a) = m.get("all") {
-        if let Some(t) = a["type"].as_i64() { smooth_set(t as i32) }
-        if let Ok(w) = serde_json::from_value::<[i32; 5]>(a["menus"].clone()) { menus_set(w) }
-    }
+    let (k, cur) = (Kept::read(), owners());
+    // un monitor scos n-are nimic de pus la loc: numele lui e liber sau al altuia
+    for (id, m) in &k.mon { if let Some(scr) = cur.iter().find(|c| c.1 == id).map(|c| c.0).or(id.starts_with("DISPLAY").then_some(id)) { lay(scr, &m.was) } }
+    if let Some(t) = k.all["type"].as_i64() { smooth_set(t as i32) }
+    if let Ok(w) = serde_json::from_value::<[i32; 5]>(k.all["menus"].clone()) { menus_set(w) }
     let _ = std::fs::remove_file(file());
     tell();
+}
+
+// ---------- pe ce monitor ----------
+/// Numele ecranelor si monitorul care poarta fiecare nume acum, ca „GBT2729#5&11d0e1c1&0&UID37120”.
+fn owners() -> BTreeMap<String, String> {
+    // in probe: „DISPLAY1=a,DISPLAY2=b”, sau un fisier in care scrie asta
+    #[cfg(any(feature = "probe", test))]
+    if let Ok(s) = std::env::var("ABUR_ECRANE") { let s = if s.contains('=') { s } else { std::fs::read_to_string(s).unwrap_or_default() }; return s.trim().split(',').filter_map(|x| x.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect() }
+    let mut v = BTreeMap::new();
+    let new = || DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    for i in 0..64 {
+        let (mut a, mut m) = (new(), new());
+        unsafe {
+            if !EnumDisplayDevicesW(None, i, &mut a, 0).as_bool() { break }
+            if !a.StateFlags.contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || !EnumDisplayDevicesW(PCWSTR(a.DeviceName.as_ptr()), 0, &mut m, EDD_GET_DEVICE_INTERFACE_NAME).as_bool() { continue }
+        }
+        let id = String::from_utf16_lossy(&m.DeviceID);
+        v.insert(name(&a.DeviceName), id.trim_end_matches('\0').split('#').skip(1).take(2).collect::<Vec<_>>().join("#"));
+    }
+    v
+}
+fn owner(scr: &str) -> String { owners().remove(scr).filter(|s| !s.is_empty()).unwrap_or_else(|| scr.into()) }
+/// Windows mai schimba intre ele numele monitoarelor si tine reglajele pe nume: le ducem dupa monitorul lor.
+/// Doar daca ai schimbat ceva de aici; altfel nu ne atingem de nimic. Spune daca a mutat ceva.
+pub fn follow() -> bool {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
+    // o proba nu umbla niciodata la reglajele adevarate
+    if cfg!(feature = "probe") && toy().is_none() || !file().exists() { return false }
+    let (mut k, on) = (Kept::read(), owners());
+    if k.mon.is_empty() || on.is_empty() { return false }
+    // in alta mufa, acelasi monitor are alta coada; daca e singurul de felul lui, tot el e
+    let kind = |s: &str| s.split('#').next().unwrap_or_default().to_string();
+    let mut same = true;
+    for id in k.mon.keys().cloned().collect::<Vec<_>>() {
+        if on.values().any(|o| *o == id) { continue }
+        let v: Vec<&String> = on.values().filter(|o| kind(o) == kind(&id) && !k.mon.contains_key(*o) && !k.on.values().any(|x| x == *o)).collect();
+        if let [o] = v[..] { for x in k.on.values_mut() { if *x == id { *x = o.clone() } } if let Some(m) = k.mon.remove(&id) { k.mon.insert(o.clone(), m); } same = false }
+    }
+    if on == k.on { if !same { k.save(); } return false }
+    let old: BTreeMap<&String, Vals> = k.on.keys().chain(on.keys()).map(|n| (n, vals(n))).collect();
+    for (n, id) in &k.on { if let Some(m) = k.mon.get_mut(id) { m.now = old[n].clone() } }
+    let mut moved = false;
+    for (n, id) in &on {
+        let then = k.on.iter().find(|x| x.1 == id).map(|x| x.0);
+        if then == Some(n) { continue }
+        let before = k.on.get(n);
+        let v = match (k.mon.get(id), then) {
+            (Some(m), _) => m.now.clone(),
+            (None, Some(t)) => old[t].clone(),
+            // un monitor nou, pe numele unuia reglat de tine, o ia de la inceput
+            _ if before.is_some_and(|w| k.mon.contains_key(w)) => Vals::new(),
+            _ => continue,
+        };
+        if v == old[n] { continue }
+        // cel care a purtat numele e scos: isi gaseste valorile cand revine
+        if let Some(w) = before { if !k.mon.contains_key(w) && !on.values().any(|x| x == w) && !old[n].is_empty() { k.mon.insert(w.clone(), Mon { was: old[n].clone(), now: old[n].clone() }); } }
+        lay(n, &v);
+        moved = true;
+    }
+    k.on = on;
+    k.save();
+    if moved { tell() }
+    moved
 }
 
 // ---------- randurile ----------
@@ -136,7 +223,7 @@ pub fn rows(scr: &[(String, [u16; 32])]) -> Vec<Set> {
     let e = scr.first().map_or(0, |s| edge(&name(&s.1)));
     add("Edges of letters", "Color is sharper on LCD, but leaves colored fringes on OLED.", T::Edge, list(&EDGES, e));
     if let Some(w) = menus() { add("Menus and titles in older apps", "", T::Menus, list(&WEIGHTS.map(|w| w.0), WEIGHTS.iter().rposition(|x| w[4] >= x.1).unwrap_or(0))) }
-    let was = !kept().is_empty();
+    let was = !Kept::read().empty();
     add("Back to how it was", if was { "What you had before Abur changed anything here." } else { "Nothing changed here yet." }, T::Undo, How::Push("Put back", was));
     add("Open apps keep their old text", "Close and open them again to see the new one.", T::Word, How::Word);
     v
@@ -172,7 +259,53 @@ pub fn set(t: T, dev: &[u16; 32], v: i32, all: &[[u16; 32]]) -> bool {
 mod tests {
     use super::*;
     fn dev(s: &str) -> [u16; 32] { let mut d = [0; 32]; for (i, c) in s.encode_utf16().enumerate() { d[i] = c } d }
+    // amandoua probele scriu in aceeasi cheie
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test] fn text_choices_follow_their_monitor() {
+        let _one = ONE.lock();
+        std::env::set_var("ABUR_SCRIS", "Software\\Abur-test-scris");
+        let clean = || { unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!("Software\\Abur-test-scris")); } let _ = std::fs::remove_file(file()); };
+        let on = |s: &str| std::env::set_var("ABUR_ECRANE", s);
+        let see = || ["DISPLAY1", "DISPLAY2"].map(|n| (get(n, GAMMA), get(n, GRAY)));
+        let d1 = dev("\\\\.\\DISPLAY1");
+        clean();
+        on("DISPLAY1=GBT#a,DISPLAY2=SAM#b");
+        // cat n-ai schimbat nimic, nu ne atingem de ce e acolo
+        put("DISPLAY1", GAMMA, Some(1500)); on("DISPLAY1=SAM#b,DISPLAY2=GBT#a");
+        assert!(!follow() && see() == [(Some(1500), None), (None, None)] && !file().exists());
+        on("DISPLAY1=GBT#a,DISPLAY2=SAM#b"); put("DISPLAY2", GAMMA, Some(1100));
+        assert!(set(T::Dark, &d1, 400, &[d1]) && !follow());
+        let own = [(Some(1500), Some(400)), (Some(1100), None)];
+        assert_eq!(see(), own);
+        // numele se schimba intre ele: fiecare isi ia valorile cu el, si pe cele puse de altcineva
+        on("DISPLAY1=SAM#b,DISPLAY2=GBT#a");
+        assert!(follow() && see() == [own[1], own[0]] && !follow());
+        // unul pleaca, celalalt ii ia numele, apoi revin
+        on("DISPLAY1=GBT#a");
+        assert!(follow() && see()[0] == own[0]);
+        on("DISPLAY1=SAM#b,DISPLAY2=GBT#a");
+        assert!(follow() && see() == [own[1], own[0]]);
+        // in alta mufa e tot el; un monitor nou pe numele lui o ia de la inceput
+        on("DISPLAY1=GBT#z,DISPLAY2=LG#c");
+        assert!(follow());
+        assert_eq!(see(), [own[0], (None, None)]);
+        // „cum era” ajunge tot la el
+        set(T::Undo, &[0; 32], 0, &[]);
+        assert_eq!(see(), [(Some(1500), None), (None, None)]);
+        // fisierul vechi, pe nume
+        clean();
+        on("DISPLAY1=GBT#a,DISPLAY2=SAM#b"); put("DISPLAY1", GAMMA, Some(2000));
+        std::fs::write(file(), r#"{"DISPLAY1":{"GammaLevel":1300,"PixelStructure":null}}"#).unwrap();
+        assert!(!follow() && Kept::read().mon["GBT#a"].was == Vals::from([("GammaLevel".into(), 1300)]) && Kept::read().save());
+        on("DISPLAY1=SAM#b,DISPLAY2=GBT#a");
+        assert!(follow() && see() == [(None, None), (Some(2000), None)]);
+        set(T::Undo, &[0; 32], 0, &[]);
+        assert_eq!(see(), [(None, None), (Some(1300), None)]);
+        clean();
+        for v in ["ABUR_SCRIS", "ABUR_ECRANE"] { std::env::remove_var(v) }
+    }
     #[test] fn text_choices_come_back_as_they_were() {
+        let _one = ONE.lock();
         const K: &str = "Software\\Abur-test-scris";
         std::env::set_var("ABUR_SCRIS", K);
         let clean = || { unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!("Software\\Abur-test-scris")); } let _ = std::fs::remove_file(file()); };

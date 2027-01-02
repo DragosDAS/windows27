@@ -9,7 +9,7 @@ pub enum Do {
     Tool(&'static str, &'static str),
     /// ca in meniul Start: 0 blocheaza, 1 repaus, 2 reporneste, 3 opreste, 4 iese din cont
     Power(u8),
-    Shot, Tasks, Clips, Bin, EmptyBin, Mute, Wifi, Bluetooth, Desktop,
+    Shot, Tasks, Clips, /** ce ai copiat, catre alt aparat */ Beam, Bin, EmptyBin, Mute, Wifi, Bluetooth, Desktop,
 }
 /// `words`: alte cuvinte dupa care se gaseste.
 pub struct Cmd { pub name: &'static str, words: &'static str, pub ic: char, pub run: Do }
@@ -18,7 +18,7 @@ const fn s(name: &'static str, words: &'static str, ic: char, page: &'static str
 use Do::*;
 pub const ALL: &[Cmd] = &[
     c("Lock", "lock screen", '\u{E72E}', Power(0)), c("Sleep", "suspend", '\u{E708}', Power(1)), c("Restart", "reboot", '\u{E777}', Power(2)), c("Shut down", "shutdown power off turn", '\u{E7E8}', Power(3)), c("Sign out", "log off logout signout", '\u{F3B1}', Power(4)),
-    c("Take a screenshot", "snip capture picture", '\u{E722}', Shot), c("Task Manager", "processes performance cpu", '\u{E9D9}', Tasks), c("Clipboard history", "copied paste", '\u{E77F}', Clips),
+    c("Take a screenshot", "snip capture picture", '\u{E722}', Shot), c("Task Manager", "processes performance cpu", '\u{E9D9}', Tasks), c("Clipboard history", "copied paste", '\u{E77F}', Clips), c("Send what I copied", "phone device nearby share localsend clipboard", '\u{E724}', Beam),
     c("Open Recycle Bin", "trash deleted", '\u{E74D}', Bin), c("Empty Recycle Bin", "trash delete", '\u{E74D}', EmptyBin), c("Mute or unmute", "sound volume silence", '\u{E74F}', Mute),
     c("Turn Wi-Fi on or off", "wifi wireless", '\u{E701}', Wifi), c("Turn Bluetooth on or off", "wireless", '\u{E702}', Bluetooth), c("Show desktop", "minimize all", '\u{E7F4}', Desktop),
     s("Bluetooth and devices", "pair headphones", '\u{E702}', "bluetooth"), s("Wi-Fi", "wifi wireless network internet", '\u{E701}', "network-wifi"), s("Network and internet", "ethernet ip address connection", '\u{E774}', "network-status"),
