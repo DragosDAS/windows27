@@ -47,6 +47,7 @@ impl App {
         let any = |a: &[S]| a.iter().any(|s| v.contains(s));
         use S::*;
         if any(&[Accent, Dark, Blur]) { self.repaint() }
+        if any(&[Menu, Dirs, Face, Gear]) { self.start_close(false) }
         if any(&[Running]) { self.refresh() }
         let moved = any(&[Side, Align, Full]) && (self.side != edge::Side::now() || any(&[Align, Full]));
         if moved {
@@ -84,6 +85,7 @@ impl App {
         if any(&[Clock, Sky]) && self.sky.is_none() { self.weather() }
         if any(&[H12, Fahr, Sky, Week]) { self.draw(K::Clock); if self.open { self.draw(K::Panel) } for k in [K::Cal, K::Wx] { if self.fly == Some(k) { self.draw(k) } } }
         if any(&[WSize]) { self.place_widgets() }
+        if any(&[See]) { self.stats_fit(); self.stat_tick() }
         if any(&[Every]) { self.stat_arm() }
         if any(&[Lyrics]) { self.lyr.clear(); self.lyr_for.clear() }
         if any(&[Rest, Lyrics, Music]) { self.media_tick() }
@@ -181,10 +183,12 @@ impl App {
     pub(super) fn place_widgets(&mut self) {
         let (m, s, big) = (self.bays[0].mon.m, self.bays[0].mon.s, opts::n(S::WSize));
         let b = big as f32 / 100.;
+        self.st.drives(opts::n(S::See));
+        let tall = self.stat_h();
         let x = m.right - ((290. * b + 24.) * s) as i32;
         let mut y = m.top + (24. * s) as i32;
         let mut at = vec![];
-        for (k, h) in DESK.into_iter().zip([124., 172., 148.]) {
+        for (k, h) in DESK.into_iter().zip([124., tall, 148.]) {
             let mut sp = self.cfg.spots.entry(format!("{k:?}")).or_insert(Spot { x, y, on: true, z: big }).clone();
             let was = if sp.z > 0 { sp.z as f32 / 100. } else { 1. };
             // monitorul pe care l-ai pus poate fi scos: pana revine, sta pe cel principal
@@ -203,15 +207,41 @@ impl App {
         self.clear_way(&mut at);
         for (k, to, new) in at {
             let busy = self.glide.iter().position(|g| g.0 == k).map(|i| self.glide.swap_remove(i)).is_some();
+            let from = self.stats.h;
+            let grow = k == K::Stats && from != tall;
+            if k == K::Stats { self.tall = None }
             let g = self.glass(k).unwrap();
             let was = g.rect();
             let far = (was.left, was.top) != (to.left, to.top);
-            if (far || busy) && !new && g.shown.get() && opts::pace() > 0. {
+            if (far || busy || grow) && !new && g.shown.get() && opts::pace() > 0. {
                 if self.glide.is_empty() && !self.moving && !self.menu.live && !self.hov.live { self.then = std::time::Instant::now() }
                 self.glide.push((k, [was.left, was.top, to.left, to.top], std::time::Instant::now()));
-            } else { g.place(to.left, to.top, HWND_BOTTOM) }
+                if grow { self.tall = Some((from, tall)) }
+            } else {
+                if grow { let _ = g.size(290., tall); }
+                g.place(to.left, to.top, HWND_BOTTOM);
+                if grow { self.draw(k) }
+            }
             if new { self.draw(k) }
         }
+    }
+    /// Widgetul cu cifre are alta inaltime. Marginea dinspre mijlocul ecranului se misca, iar cele lipite de ea o urmeaza.
+    pub(super) fn stats_fit(&mut self) {
+        let was = self.tall.map_or(self.stats.h, |t| t.1);
+        self.st.drives(opts::n(S::See));
+        let now = self.stat_h();
+        let name = format!("{:?}", K::Stats);
+        if let Some(sp) = self.cfg.spots.get(&name).cloned().filter(|_| was != now) {
+            let mon = &self.bays[self.bay_at(POINT { x: sp.x + 145, y: sp.y + 60 })].mon;
+            let s = mon.s * if sp.z > 0 { sp.z as f32 / 100. } else { 1. };
+            let px = |v: f32| (v * s).round() as i32;
+            let near: Vec<(K, i32, i32)> = [(K::Clock, 124.), (K::Music, 148.)].into_iter().filter_map(|(k, h)| { let p = self.cfg.spots.get(&format!("{k:?}"))?; ((p.x - sp.x).abs() < px(30.)).then(|| (k, p.y, p.y + px(h))) }).collect();
+            let (by, v) = pushed((sp.y, sp.y + px(was)), px(now) - px(was), &near, px(30.), (mon.m.top + mon.m.bottom) / 2);
+            if by != 0 { if let Some(p) = self.cfg.spots.get_mut(&name) { p.y += by } }
+            for (k, d) in v { if let Some(p) = self.cfg.spots.get_mut(&format!("{k:?}")) { p.y += d } }
+            self.cfg.save();
+        }
+        self.place_widgets();
     }
     /// Widgeturile se dau la o parte din fata dockului, toata coloana odata. Locul ales de tine ramane tinut minte.
     fn clear_way(&self, at: &mut [(K, RECT, bool)]) {
@@ -234,11 +264,29 @@ impl App {
             let n = if long > 0. { (t.elapsed().as_secs_f32() / long).min(1.) } else { 1. };
             let e = 1. - (1. - n).powi(4);
             let at = |a: i32, b: i32| a + ((b - a) as f32 * e).round() as i32;
+            let tall = self.tall.filter(|_| k == K::Stats);
             let g = self.glass(k).unwrap();
-            unsafe { let _ = SetWindowPos(g.hwnd, None, at(p[0], p[2]), at(p[1], p[3]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+            if let Some((a, b)) = tall { let _ = g.stretch(290., if n < 1. { a + (b - a) * e } else { b }); }
+            let (w, h) = g.px();
+            unsafe { let _ = SetWindowPos(g.hwnd, None, at(p[0], p[2]), at(p[1], p[3]), w, h, if tall.is_some() { SWP_NOZORDER | SWP_NOACTIVATE } else { SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE }); }
+            if tall.is_some() { self.draw(k); if n >= 1. { self.tall = None } }
             if n < 1. { self.glide.push((k, p, t)) }
         }
     }
+}
+/// Un widget, intre `me.0` si `me.1`, creste cu `d`: cu cat se muta el si cu cat fiecare din cele lipite de el. In
+/// jumatatea de jos a ecranului creste in sus.
+fn pushed(me: (i32, i32), d: i32, near: &[(K, i32, i32)], gap: i32, mid: i32) -> (i32, Vec<(K, i32)>) {
+    let up = (me.0 + me.1) / 2 > mid;
+    let mut v = near.to_vec();
+    v.sort_by_key(|x| if up { -x.2 } else { x.1 });
+    let (mut edge, mut out) = (if up { me.0 } else { me.1 }, vec![]);
+    for (k, a, b) in v {
+        if !(-4..=gap).contains(&if up { edge - b } else { a - edge }) { continue }
+        out.push((k, if up { -d } else { d }));
+        edge = if up { a } else { b };
+    }
+    (if up { -d } else { 0 }, out)
 }
 /// Coltul unui widget mutat de la marimea `was` la `now`. `size` e marimea lui obisnuita, in pixeli.
 fn grown(p: (i32, i32), size: (f32, f32), was: f32, now: f32, m: RECT) -> (i32, i32) {
@@ -255,6 +303,13 @@ fn crisp(key: &str) -> String { format!("{BIG}{key}") }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn neighbours_follow_the_stats() {
+        // sus: ceasul sta, muzica vine dupa el; una pusa departe ramane
+        assert_eq!(pushed((160, 332), -74, &[(K::Clock, 24, 148), (K::Music, 344, 492)], 30, 720), (0, vec![(K::Music, -74)]));
+        assert_eq!(pushed((160, 332), 37, &[(K::Music, 600, 748)], 30, 720), (0, vec![]));
+        // jos: marginea de jos ramane, iar cele de deasupra urca una dupa alta
+        assert_eq!(pushed((1100, 1272), 37, &[(K::Clock, 800, 924), (K::Music, 936, 1084)], 30, 720), (-37, vec![(K::Music, -37), (K::Clock, -37)]));
+    }
     #[test] fn widgets_keep_their_corner() {
         let m = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
         // lipit de dreapta sus: marginea creste odata cu el, iar cel de sub el ii face loc

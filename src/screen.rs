@@ -1,10 +1,11 @@
 //! Ecranele si fundalul Windows-ului: ce se poate alege pentru fiecare si alegerea ta. Totul merge pe alt fir, fiindca
 //! Windows raspunde uneori abia dupa o secunda, cat se stinge si se aprinde ecranul.
 use crate::gfx::Pix;
-use crate::{files, lean, ram, sys, text};
+use crate::{files, gear, lean, ram, sys, text};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
@@ -15,7 +16,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum K { Size, Rate, Scale, Turn, Photo, Fit, Apps, Bar, Clear, Text(text::T), Ram(ram::R) }
+pub enum K { Glow, Size, Rate, Scale, Turn, Photo, Fit, Apps, Bar, Clear, Text(text::T), Ram(ram::R) }
 /// Latime, inaltime, de cate ori pe secunda, cum e intors. La scara si la poza conteaza doar primul numar.
 type Val = [i32; 4];
 #[derive(Clone)]
@@ -24,7 +25,7 @@ impl One { pub fn new(text: &str, hint: &'static str, v: i32) -> One { One { tex
 #[derive(Clone)]
 pub enum How {
     /** raspunsurile si cel de acum */ List(Vec<One>, usize), Flip(bool), Photo(Option<Pix>),
-    Bar { range: (i32, i32), step: i32, def: i32, val: i32, say: fn(i32) -> String },
+    Bar { range: (i32, i32), step: i32, /** cum e de la inceput, daca exista asa ceva */ def: Option<i32>, val: i32, say: fn(i32) -> String },
     /** o culoare, aleasa de pe curcubeu */ Tint(u32), /** butonul si daca se poate apasa */ Push(&'static str, bool),
     /** desenul care arata ce ai ales */ Show, /** doar o vorba */ Word,
 }
@@ -45,7 +46,7 @@ const FACE: (u32, u32) = (256, 144);
 
 pub fn read() -> Vec<Set> {
     unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
-    let mut v = displays();
+    let mut v = displays(lamps());
     // scrisul are un grup pentru fiecare ecran, cu aceleasi titluri
     let mut each: Vec<(String, [u16; 32])> = vec![];
     for s in &v { if each.last().is_none_or(|e| e.1 != s.dev) { each.push((s.head.clone(), s.dev)) } }
@@ -131,7 +132,30 @@ fn scales(min: i32, cur: i32, max: i32) -> (Vec<One>, usize) {
     let at = ((cur - min).max(0) as usize).min(v.len() - 1);
     (v, at)
 }
-fn displays() -> Vec<Set> {
+/// Luminozitatea fiecarui ecran, ceruta deodata: un monitor raspunde abia dupa vreo zecime de secunda.
+fn lamps() -> Vec<([u16; 32], isize, mpsc::Receiver<()>)> {
+    sys::monitors().into_iter().map(|m| {
+        let ((tx, rx), id) = (mpsc::channel(), m.id.0 as isize);
+        // un raspuns intarziat se pune pe rand cand vine
+        std::thread::spawn(move || { gear::glow(id); if tx.send(()).is_err() { crate::setup::shone() } });
+        (m.name, id, rx)
+    }).collect()
+}
+/// Cat tragi de bara, se vede pe loc.
+pub fn glow(dev: &[u16; 32], v: i32) { if let Some(m) = monitor(dev) { gear::glow_set(m, v as f32 / 100.) } }
+/// Randul luminozitatii, dupa ce stim despre monitor.
+pub fn lit(m: isize) -> (String, How) {
+    match gear::heard(m) {
+        Some(Some(k)) => (String::new(), How::Bar { range: (0, 100), step: 1, def: None, val: (k * 100.).round() as i32, say: |v| format!("{v}%") }),
+        Some(None) => ("This monitor doesn't answer. Some need DDC/CI turned on in their own menu.".into(), How::Word),
+        None => ("Asking the monitor…".into(), How::Word),
+    }
+}
+/// Monitorul cu numele asta, daca mai e legat.
+pub fn monitor(dev: &[u16; 32]) -> Option<isize> { sys::monitors().iter().find(|m| m.name == *dev).map(|m| m.id.0 as isize) }
+fn displays(lamps: Vec<([u16; 32], isize, mpsc::Receiver<()>)>) -> Vec<Set> {
+    // pagina nu sta dupa unul care tace
+    let till = Instant::now() + Duration::from_millis(400);
     let mut all: Vec<(Scr, DEVMODEW)> = screens().into_iter().filter_map(|s| { let m = mode(&s.dev, ENUM_CURRENT_SETTINGS)?; Some((s, m)) }).collect();
     // cel principal sta mereu in 0,0
     let at = |m: &DEVMODEW| { let p = unsafe { m.Anonymous1.Anonymous2.dmPosition }; (p.x, p.y) };
@@ -146,6 +170,10 @@ fn displays() -> Vec<Set> {
             // imaginile intretesute si cele cu putine culori sunt pentru televizoare vechi
             if m.dmBitsPerPel == 32 && unsafe { m.Anonymous2.dmDisplayFlags } & 2 == 0 { modes.push(val(&m)) }
         }
+        let lamp = lamps.iter().find(|l| l.0 == s.dev);
+        if let Some(l) = lamp { let _ = l.2.recv_timeout(till.saturating_duration_since(Instant::now())); }
+        let (note, how) = lit(lamp.map_or(0, |l| l.1));
+        v.push(Set { on: 0, head: head.clone(), name: "Brightness", note, how, what: K::Glow, dev: s.dev });
         let mut add = |name, note: &str, what, (l, at): (Vec<One>, usize)| v.push(Set { on: 0, head: head.clone(), name, note: note.into(), how: How::List(l, at), what, dev: s.dev });
         let best = if now[3] & 1 == 1 { (s.best.1, s.best.0) } else { s.best };
         let here = |v: &[Val], k: usize| v.iter().position(|x| x[..=k] == now[..=k]).unwrap_or(0);
@@ -256,7 +284,7 @@ pub fn set(s: &Set, n: usize, own: HWND) -> Done {
         K::Bar => flip("SystemUsesLightTheme", n == 0),
         K::Clear => flip("EnableTransparency", n != 0),
         // astea se schimba pe loc, din fereastra
-        K::Text(_) | K::Ram(_) => Done::No,
+        K::Glow | K::Text(_) | K::Ram(_) => Done::No,
     }
 }
 

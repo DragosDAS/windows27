@@ -75,7 +75,7 @@ pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
     Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
     Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), /** al catelea rand de cautari, ce s-a gasit si daca se mai cauta */ Files(u32, Vec<PathBuf>, bool), Vid(crate::grab::News), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
-    /** s-a schimbat un semn din bara */ Tags, /** cat e gata din ceva */ Runs, /** desktopurile virtuale */ Desks(desks::Desks), /** cat de luminos e monitorul */ Glow(isize, Option<f32>), /** un cuvant despre ce tocmai s-a facut */ Say(char, String), /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
+    /** de fixat in dock, de la locul asta: numele si id-ul */ Keep(usize, Vec<(String, String)>), /** s-a schimbat un semn din bara */ Tags, /** cat e gata din ceva */ Runs, /** desktopurile virtuale */ Desks(desks::Desks), /** cat de luminos e monitorul */ Glow(isize, Option<f32>), /** un cuvant despre ce tocmai s-a facut */ Say(char, String), /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -228,10 +228,13 @@ unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: 
         EVENT_SYSTEM_FOREGROUND => push(K::Ctl, h, A_FG, 0, 0),
         EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => push(K::Ctl, h, A_MIN, (ev == EVENT_SYSTEM_MINIMIZESTART) as usize, 0),
         EVENT_SYSTEM_MOVESIZEEND => push(K::Ctl, h, A_MOVE, 0, 0),
-        // fereastra activa s-a mutat: ne trezim doar cand trece in sau din maximizat
+        // fereastra activa s-a mutat: ne trezim doar cand trece in sau din maximizat ori pe tot ecranul
         _ => {
-            let now = (h == GetForegroundWindow()) as isize * (1 + IsZoomed(h).as_bool() as isize);
-            if now != 0 && ZOOM.swap(now, SeqCst) != now { push(K::Ctl, h, A_MOVE, 0, 0) }
+            let top = GetForegroundWindow();
+            // pe desktopul ascuns al probelor nimic nu e in fata
+            if h != top && !(cfg!(feature = "probe") && top.is_invalid()) { return }
+            let now = 1 + sys::reach(h) as isize;
+            if ZOOM.swap(now, SeqCst) != now { push(K::Ctl, h, A_MOVE, 0, 0) }
         }
     }
 }
@@ -258,6 +261,8 @@ impl Cfg {
         if let Some(p) = std::env::var_os("ABUR_CFG") { return p.into() }
         sys::here().join("abur.json")
     }
+    /// Scurtaturile trase pe dock care nu duc la o aplicatie stiuta de Windows.
+    fn links() -> PathBuf { Self::file().with_file_name("shortcuts") }
     fn load() -> Cfg { std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
     fn save(&self) { if let Ok(s) = serde_json::to_vec_pretty(self) { let _ = std::fs::write(Self::file(), s); } }
 }
@@ -291,7 +296,7 @@ const DESK: [K; 3] = [K::Clock, K::Stats, K::Music];
 struct App {
     g: Gfx, cfg: Cfg, ctl: HWND, bays: Vec<Bay>, cur: usize, pop: usize, top: usize, dw: f32, loc: HWINEVENTHOOK,
     tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, hover_w: Glass, cal: Glass, wx: Glass, clips_w: Glass, month: i32, out: [bool; 3], pics: HWND, sheet: HWND, air: HWND, lift: Option<lift::Lift>,
-    menu: start::Menu, sw: switch::Switch, hov: hover::Hover, clips: clips::Clips, load: Option<ferry::Load>, host: K, listed: u64,
+    menu: start::Menu, sw: switch::Switch, hov: hover::Hover, clips: clips::Clips, load: Option<ferry::Load>, /** locul pe care i-l facem scurtaturii trase peste dock */ slot: Option<usize>, host: K, listed: u64,
     /// ferestrele care te cheama si pe care nu le-ai deschis inca
     calls: HashSet<isize>,
     /// semnele puse de aplicatii (mesaje necitite), dupa cheia iconitei; cel mai nou la coada
@@ -319,7 +324,7 @@ struct App {
     /// panoul ascuns vine de jos; dockul pleaca de pe latura lui, spre asta
     low: bool, away_to: Option<Side>,
     /// ai cerut versiunea noua din setari: cum aflam de ea, o si instalam
-    eager: bool, /** widgeturi in drum spre alt loc: de unde, pana unde si de cand */ glide: Vec<(K, [i32; 4], std::time::Instant)>,
+    eager: bool, /** widgeturi in drum spre alt loc: de unde, pana unde si de cand */ glide: Vec<(K, [i32; 4], std::time::Instant)>, /** widgetul cu cifre, in drum spre alta inaltime */ tall: Option<(f32, f32)>,
 }
 
 pub fn run() -> Result<()> {
@@ -364,7 +369,7 @@ pub fn run() -> Result<()> {
         crate::mem("ferestre");
         let mut a = App {
             g, cfg, ctl, bays: vec![], cur: 0, pop: 0, top: 0, dw: 400., loc: HWINEVENTHOOK::default(), tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, hover_w, cal, wx, clips_w, month: 0, out: [false; 3], pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, sheet: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
-            menu: Default::default(), sw: Default::default(), hov: Default::default(), clips: Default::default(), load: None, host: K::Search, listed: 0, calls: HashSet::new(), tags: vec![],
+            menu: Default::default(), sw: Default::default(), hov: Default::default(), clips: Default::default(), load: None, slot: None, host: K::Search, listed: 0, calls: HashSet::new(), tags: vec![],
             runs: vec![], run_of: HashMap::new(), near: vec![], near_w: 0., near_wait: false, near_more: false, haul: None, gap: None, stay: None, batt: None, langs: vec![], lang: 0, desks: Default::default(), glow: HashMap::new(), armed: None, far: false, say: None,
             fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
             apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 400., moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(), lost: HashMap::new(),
@@ -375,7 +380,7 @@ pub fn run() -> Result<()> {
             vid: Default::default(), temp: None, sure: false, temp_msg: String::new(),
             m_shell: RegisterWindowMessageW(w!("SHELLHOOK")), m_tb: RegisterWindowMessageW(w!("TaskbarCreated")), quit: false, swap: false, hot: "", quiet: tick(),
             news: News::None, news_w: None, found: None, asking: false, asked_ok: None, looked: 0,
-            side: Side::now(), bits: [0.; 8], dpx: 0, low: false, away_to: None, eager: false, glide: vec![],
+            side: Side::now(), bits: [0.; 8], dpx: 0, low: false, away_to: None, eager: false, glide: vec![], tall: None,
         };
         if let Some(t) = a.cfg.turbo.take() { if let Ok(g) = GUID::try_from(t.as_str()) { sys::power_set(&g) } a.cfg.save() }
         SHELL.store(a.m_shell, SeqCst);
@@ -735,6 +740,7 @@ impl App {
                 let mut w = RECT::default();
                 let _ = GetWindowRect(e.h, &mut w);
                 self.glide.retain(|g| g.0 != k);
+                if k == K::Stats && self.tall.take().is_some() { let h = self.stat_h(); let _ = self.stats.size(290., h); self.draw(k) }
                 if let Some(sp) = self.cfg.spots.get_mut(&format!("{k:?}")) { sp.x = w.left; sp.y = w.top; sp.z = opts::n(S::WSize); self.cfg.save() }
                 // pe un monitor cu alta scara ia marimea potrivita acolo
                 let s = self.bays[self.bay_at(mid(w))].mon.s * opts::n(S::WSize) as f32 / 100.;
@@ -908,6 +914,7 @@ impl App {
                 if self.field().shown.get() && !self.q.s.is_empty() { self.results() }
             }
             Ui::Icons(v) => { self.icons_came(v); crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } if self.hov.on { self.draw(K::Hover) } if self.clips.on { self.draw(K::Clips) } }
+            Ui::Keep(at, v) => self.kept(at, v),
             Ui::Tags => self.tags_up(),
             Ui::Runs => self.runs_up(),
             Ui::Desks(d) => self.desks_up(d),
@@ -1127,8 +1134,12 @@ impl App {
     fn stat_arm(&self) { if self.stat_wanted() { timer(self.ctl, T::Stats, opts::n(S::Every) as u32 * 1000) } else { stop(self.ctl, T::Stats) } }
     fn stat_tick(&mut self) {
         if !self.stat_wanted() { return }
-        let p = self.open && self.tab == 1;
+        let (p, see) = (self.open && self.tab == 1, opts::n(S::See));
+        self.st.blind = !p && see & 2 == 0;
+        self.st.drives(see);
         self.st.sample(p);
+        // un disc scos sau pus intre timp
+        if self.tall.is_none() && self.stat_h() != self.stats.h { self.stats_fit() }
         crate::mem("stats");
         if self.seen(K::Stats) { self.draw(K::Stats) }
         if p { self.draw(K::Panel) }
@@ -1416,13 +1427,14 @@ impl App {
             let bar = if call > 0. && mark == 0 { 16. } else { bar };
             let tag = self.tags.iter().rev().find(|t| sys::same(&t.0, &it.key)).map(|t| t.1.clone());
             let run = self.runs.iter().rev().find(|r| sys::same(&r.0, &it.key)).map(|r| (r.1, r.2));
+            let room = self.slot.is_some_and(|s| i >= s) as usize;
             let m = &mut self.mv[i];
             // pasii mici se vad dintr-odata: o copiere lunga nu tine dockul treaz pana la capat
             match run {
                 Some((part, how)) => { m.how = how; if snap || m.rk < 0.02 || (part - m.run).abs() < 0.04 { m.run = part } else { busy |= ease(&mut m.run, part, k(0.11), 0.005) } busy |= ease(&mut m.rk, 1., k(0.08), 0.01) }
                 None => busy |= ease(&mut m.rk, 0., k(0.12), 0.01),
             }
-            if Some(i) != held { busy |= ease(&mut m.x, i as f32 * cell(), k(0.055), 0.3) }
+            if Some(i) != held { busy |= ease(&mut m.x, (i + room) as f32 * cell(), k(0.055), 0.3) }
             if ready { busy |= ease(&mut m.s, 1., k(0.075), 0.01) }
             busy |= ease(&mut m.bar, bar, k(0.055), 0.2);
             busy |= ease(&mut m.lit, lit, k(0.045), 0.02);
@@ -1536,22 +1548,29 @@ impl App {
         if t.is_empty() || (own && !opts::on(S::Names)) || (k == K::Dock && self.fly.is_some()) { return self.tip.show(false) }
         self.tip_at(k, a, &t);
     }
+    /// Scrie eticheta; spune cat e de lata.
+    fn tip_say(&mut self, s: f32, t: &str) -> f32 {
+        let w = (self.g.measure(t, 12.5, 500) + 24.).ceil().min(420.);
+        self.tip.scale(s);
+        let _ = self.tip.size(w, 28.);
+        self.tip.draw(&self.g, |c| c.text(t, r(8., 0., w - 16., 27.), 12.5, 500, WHITE, Al::C));
+        w
+    }
+    /// Langa dock, in dreptul punctului `c` de pe lungul lui.
+    fn tip_by(&mut self, c: i32, t: &str) {
+        let s = self.dock().s;
+        let w = self.tip_say(s, t);
+        let (x, y) = self.bays[self.cur].perch(self.tw, c, (w * s) as i32, (28. * s) as i32, (8. * s) as i32);
+        self.tip.place(x, y, HWND_TOPMOST);
+        self.tip.show(true)
+    }
     fn tip_at(&mut self, k: K, a: Act, t: &str) {
         let g = self.glass(k).unwrap();
         let s = g.s;
         let (b, rc) = (g.rect(), g.hits.iter().find(|h| h.1 == a).map(|h| h.0));
         let Some(rc) = rc else { return };
-        let w = (self.g.measure(t, 12.5, 500) + 24.).ceil().min(420.);
-        self.tip.scale(s);
-        let _ = self.tip.size(w, 28.);
-        self.tip.draw(&self.g, |c| c.text(t, r(8., 0., w - 16., 27.), 12.5, 500, WHITE, Al::C));
-        if k == K::Dock {
-            let y = &self.bays[self.cur];
-            let c = if y.side.up() { b.top + ((rc.y + rc.h / 2.) * s) as i32 } else { b.left + ((rc.x + rc.w / 2.) * s) as i32 };
-            let (x, y) = y.perch(self.tw, c, (w * s) as i32, (28. * s) as i32, (8. * s) as i32);
-            self.tip.place(x, y, HWND_TOPMOST);
-            return self.tip.show(true);
-        }
+        if k == K::Dock { return self.tip_by(if self.bays[self.cur].side.up() { b.top + ((rc.y + rc.h / 2.) * s) as i32 } else { b.left + ((rc.x + rc.w / 2.) * s) as i32 }, t) }
+        let w = self.tip_say(s, t);
         let m = self.bays[self.bay_at(mid(b))].mon.m;
         let x = (b.left + ((rc.x + rc.w / 2. - w / 2.) * s) as i32).clamp(m.left + 4, m.right - (w * s) as i32 - 4);
         self.tip.place(x, b.top + ((rc.y.max(0.) - 30.) * s) as i32, HWND_TOPMOST);
@@ -1694,8 +1713,9 @@ impl App {
             Some(x) if x == b => self.launch(i),
             Some(x) if x == b + 1 => {
                 let p = self.cfg.pins.get_or_insert_default();
-                if it.pinned { p.retain(|p| p.id != it.key) } else { p.push(Pin { name: it.name, id: it.key }) }
+                if it.pinned { p.retain(|p| p.id != it.key) } else { p.push(Pin { name: it.name, id: it.key.clone() }) }
                 self.cfg.save();
+                self.unkept(&it.key);
                 self.refresh();
             }
             Some(_) => for h in it.wins { unsafe { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } },
@@ -1717,9 +1737,12 @@ impl App {
     fn widget_menu(&mut self, k: K) {
         let mut m = vec![("Hide".to_string(), false)];
         if k == K::Clock { m.push(("Change city".into(), false)) }
+        let all = if k == K::Stats { crate::stats::sights() } else { vec![] };
+        let see = opts::n(S::See);
+        if !all.is_empty() { m.push((String::new(), false)); m.extend(all.iter().map(|a| (a.1.clone(), see & a.0 != 0))) }
         m.extend([(String::new(), false), ("Abur settings".into(), false)]);
         let n = m.len() - 1;
-        match crate::menu::pick(&self.g, self.ctl, &m, false) { Some(0) => self.toggle(k), Some(x) if x == n => crate::setup::open("widgets"), Some(1) => self.search_open(true), _ => {} }
+        match crate::menu::pick(&self.g, self.ctl, &m, false) { Some(0) => self.toggle(k), Some(x) if x == n => crate::setup::open("widgets"), Some(x) if k == K::Stats => self.tune(S::See, crate::stats::flip(see, all[x - 2].0, &all)), Some(1) => self.search_open(true), _ => {} }
     }
     fn toggle(&mut self, k: K) {
         if k == K::Music { self.quiet = tick() }
@@ -1797,7 +1820,7 @@ impl App {
         self.edited(new);
     }
     fn blink(&self) { let t = unsafe { GetCaretBlinkTime() }; if t != u32::MAX && t > 0 { timer(self.ctl, T::Blink, t) } }
-    fn field_w(&self) -> f32 { if self.host == K::Start { start::MW - FX - 24. } else if self.host == K::Clips { clips::LW - FX - 24. } else if self.city_msg.is_empty() { SW_ - FX - 24. } else { 230. } }
+    fn field_w(&self) -> f32 { if self.host == K::Start { start::wide() - FX - 24. } else if self.host == K::Clips { clips::LW - FX - 24. } else if self.city_msg.is_empty() { SW_ - FX - 24. } else { 230. } }
     /// Pozitia din text de sub mouse.
     fn under(&self, l: isize) -> usize { self.q.snap(self.g.index(&self.q.s, self.field().pt(l).0 - FX + self.off, 19., 500)) }
     fn let_go(&mut self) { self.pull = false; unsafe { let _ = ReleaseCapture(); } }
@@ -1985,7 +2008,7 @@ impl App {
         self.st.sample(true); std::thread::sleep(std::time::Duration::from_millis(300)); self.st.sample(true);
         self.temp = Some(1_300_000_000); if let Some(p) = &self.art { self.vid = crate::grab::Grab::sample(p.clone()) }
         // cifre inventate, ca in poze sa nu apara calculatorul de pe care au fost facute
-        (self.st.cpu, self.st.gpu, self.st.temp, self.st.vram, self.st.ram, self.st.disk) = (0.23, 0.38, 54, (3.1, 8.), (12.4, 32.), (719., 931.));
+        (self.st.cpu, self.st.gpu, self.st.temp, self.st.vram, self.st.ram) = (0.23, 0.38, 54, (3.1, 8.), (12.4, 32.));
         self.st.hcpu = (0..45).map(|i| 0.22 + 0.12 * (i as f32 * 0.35).sin() + 0.06 * (i as f32 * 0.9).cos()).collect();
         self.st.hgpu = (0..45).map(|i| 0.36 + 0.16 * (i as f32 * 0.22).cos() + 0.05 * (i as f32 * 1.1).sin()).collect();
         self.st.top = [("Browser", 2.4), ("Video editor", 1.9), ("Chat", 0.6), ("Music", 0.3)].iter().map(|x| (x.0.to_string(), x.1)).collect();
@@ -2142,15 +2165,22 @@ impl App {
             None => c.wrap(if self.cfg.city.is_empty() { "Choose a city for weather" } else { "Loading weather…" }, r(192., 20., 80., 84.), 12., 500, SOFT, Al::C),
         }
     }
-    fn v_stats(&self, c: &Ctx) {
-        let s = &self.st;
+    fn stat_h(&self) -> f32 { 24. + 37. * self.stat_rows().len() as f32 }
+    /// Randurile alese: numele, cat e plin si ce scrie la capat.
+    fn stat_rows(&self) -> Vec<(String, f32, String)> {
+        let (s, see) = (&self.st, opts::n(S::See));
         let gpu = if s.has_gpu() { format!("{:.0}%   {}°C", s.gpu * 100., s.temp) } else { "—".into() };
-        let rows = [
-            ("CPU", s.cpu, format!("{:.0}%", s.cpu * 100.)), ("GPU", s.gpu, gpu),
-            ("RAM", s.ram.0 / s.ram.1.max(1.), format!("{:.1} / {:.0} GB", s.ram.0, s.ram.1)),
-            ("Drive C", s.disk.0 / s.disk.1.max(1.), format!("{:.0} GB free", s.disk.1 - s.disk.0)),
-        ];
-        for (i, (n, v, t)) in rows.iter().enumerate() {
+        // cand singurul disc ales nu mai e in calculator, arata procesorul
+        let cpu = see & 1 != 0 || see & 6 == 0 && s.disks.is_empty();
+        let mut v = vec![];
+        if cpu { v.push(("CPU".into(), s.cpu, format!("{:.0}%", s.cpu * 100.))) }
+        if see & 2 != 0 { v.push(("GPU".into(), s.gpu, gpu)) }
+        if see & 4 != 0 { v.push(("RAM".into(), s.ram.0 / s.ram.1.max(1.), format!("{:.1} / {:.0} GB", s.ram.0, s.ram.1))) }
+        v.extend(s.disks.iter().map(|d| (format!("Drive {}", d.0), d.1 / d.2.max(1.), format!("{:.0} GB free", d.2 - d.1))));
+        v
+    }
+    fn v_stats(&self, c: &Ctx) {
+        for (i, (n, v, t)) in self.stat_rows().iter().enumerate() {
             let y = 14. + i as f32 * 37.;
             c.text(n, r(20., y, 80., 20.), 13., 600, WHITE, Al::L);
             c.text(t, r(100., y, 170., 20.), 13., 500, SOFT, Al::R);

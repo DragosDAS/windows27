@@ -165,7 +165,7 @@ pub fn rows() -> Vec<Set> {
     if g.colors > 1 && !(g.random && f.random) { add(FX, "Second color", "", R::B, How::Tint(f.b)) }
     if !g.ways.is_empty() { add(FX, "Direction", "", R::Way, How::List(g.ways.iter().map(|w| One::new(w.0, "", w.1 as i32)).collect(), g.ways.iter().position(|w| w.1 == f.to()).unwrap_or(0))) }
     if g.moves { add(FX, "Speed", "", R::Speed, How::List(["Slow", "Medium", "Fast"].iter().enumerate().map(|(i, s)| One::new(s, "", i as i32)).collect(), f.speed.min(2) as usize)) }
-    if g.level { add(FX, "Brightness", "", R::Level, How::Bar { range: (10, 100), step: 5, def: 100, val: f.level as i32, say: |v| format!("{v}%") }) }
+    if g.level { add(FX, "Brightness", "", R::Level, How::Bar { range: (10, 100), step: 5, def: Some(100), val: f.level as i32, say: |v| format!("{v}%") }) }
     v
 }
 /// Alegerea `v`, pusa peste celelalte; cat tragi, pagina o arata inainte sa fie scrisa.

@@ -192,7 +192,7 @@ impl App {
     pub fn lead(&self) -> f32 { self.ends(&self.bits, self.near_w).0 + self.off(&self.bays[self.cur], self.dw, &self.bits, self.near_w) }
     fn off(&self, b: &Bay, l: f32, v: &Bits, near: f32) -> f32 { if b.full { start(b.long(l), l, self.ends(v, near).1, b.at) } else { 0. } }
     /// Lungimea spre care merge dockul.
-    pub fn dock_len(&self) -> f32 { let (a, b) = self.ends(&self.want(), self.near_want()); (a + cell() * self.items.len() as f32 + b).max(64.) }
+    pub fn dock_len(&self) -> f32 { let (a, b) = self.ends(&self.want(), self.near_want()); (a + cell() * (self.items.len() + self.slot.is_some() as usize) as f32 + b).max(64.) }
     /// De unde incep pictogramele de langa ceas, pe lungul dockului, dupa ce se opreste totul.
     pub fn near_from(&self, b: &Bay) -> f32 { let (v, n) = (self.want(), self.near_want()); b.long(self.tw) - self.ends(&v, n).1 + 9. * most(&v[TAIL..], n) + v[TAIL] * self.sizes()[TAIL] }
     /// Miscarea lor; spune daca mai au drum.
@@ -275,6 +275,8 @@ impl App {
             let w = m.bar * m.s;
             if w > 0.5 { c.fill(at(x + m.x + (size - w) / 2., 43., w, 3.), 1.5, if m.call > 0.5 { CALL } else if on { acc() } else { SOFT }) }
         };
+        // aici cade scurtatura pe care o tragi
+        if let Some(i) = self.slot { c.fill(at(x + i as f32 * size + (size - 36.) / 2., 6., 36., 36.), 10., rgb(0xffffff, 0.12)) }
         for g in &self.gone { one(&g.0, &g.1, false, false) }
         for i in 0..self.items.len() { c.hit(at(x + i as f32 * size, 0., size, DOCK_H + b.gap), Act::Item(i)); }
         // cea trasa se deseneaza ultima, ca sa treaca peste celelalte

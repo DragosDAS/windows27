@@ -120,16 +120,18 @@ impl Gpu {
 
 #[derive(Default)]
 pub struct Stats {
-    pub cpu: f32, pub gpu: f32, pub temp: u32, pub vram: (f32, f32), pub ram: (f32, f32), pub disk: (f32, f32),
+    pub cpu: f32, pub gpu: f32, pub temp: u32, pub vram: (f32, f32), pub ram: (f32, f32), /// litera, cat e ocupat si cat are, pentru cele alese
+    pub disks: Vec<(char, f32, f32)>,
     pub hcpu: Vec<f32>, pub hgpu: Vec<f32>, pub top: Vec<(String, f32)>,
     /// cineva se uita la fiecare parte a placii video
-    pub whole: bool,
+    pub whole: bool, /// nimeni nu se uita la placa video, deci nici n-o intrebam
+    pub blind: bool,
     last: (u64, u64), nv: Option<Gpu>, tried: bool,
 }
 const G: f32 = 1073741824.;
 impl Stats {
     /// Cifrele de acum, fara legatura cu placa video; bune de trimis intre fire.
-    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disk: self.disk, hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
+    pub fn copy(&self) -> Stats { Stats { cpu: self.cpu, gpu: self.gpu, temp: self.temp, vram: self.vram, ram: self.ram, disks: self.disks.clone(), hcpu: self.hcpu.clone(), hgpu: self.hgpu.clone(), ..Default::default() } }
     /// Nimic daca nu avem voie sa intrebam despre programul asta. `old`: raspunsul de data trecuta.
     pub fn gpu_of(&self, pid: u32, old: Option<&[i64]>) -> Option<Vec<i64>> {
         unsafe {
@@ -162,17 +164,37 @@ impl Stats {
             }
             let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
             if GlobalMemoryStatusEx(&mut m).is_ok() { self.ram = ((m.ullTotalPhys - m.ullAvailPhys) as f32 / G, m.ullTotalPhys as f32 / G) }
-            let (mut free, mut tot) = (0, 0);
-            if GetDiskFreeSpaceExW(w!("C:\\"), Some(&mut free), Some(&mut tot), None).is_ok() { self.disk = ((tot - free) as f32 / G, tot as f32 / G) }
-            if let Some(n) = &mut self.nv { (self.gpu, self.temp, self.vram) = n.read(self.whole) }
+            if let Some(n) = self.nv.as_mut().filter(|_| !self.blind) { (self.gpu, self.temp, self.vram) = n.read(self.whole) }
         }
-        for (h, v) in [(&mut self.hcpu, self.cpu), (&mut self.hgpu, self.gpu)] {
+        for (h, v) in [(&mut self.hcpu, self.cpu), (&mut self.hgpu, self.gpu)].into_iter().take(2 - self.blind as usize) {
             if h.len() >= 45 { h.remove(0); }
             h.push(v);
         }
         if top { self.top = busiest() }
     }
 }
+impl Stats {
+    /// Discurile alese in `see`. Cel scos din calculator nu mai are rand, dar ramane ales.
+    pub fn drives(&mut self, see: i32) { self.disks = (0..26).filter(|i| see & 8 << i != 0).filter_map(|i| { let l = (b'A' + i) as char; space(l).map(|s| (l, s.0, s.1)) }).collect() }
+}
+/// Cat e ocupat si cat are un disc, in GB.
+fn space(l: char) -> Option<(f32, f32)> {
+    // in poze si in probe, doua discuri inventate
+    if crate::demo() { return match l { 'C' => Some((719., 931.)), 'D' => Some((1240., 1863.)), _ => None } }
+    let (mut free, mut tot) = (0, 0);
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(sys::wide(&format!("{l}:\\")).as_ptr()), Some(&mut free), Some(&mut tot), None).ok()? };
+    (tot > 0).then_some(((tot - free) as f32 / G, tot as f32 / G))
+}
+/// Tot ce poate arata widgetul: bitul din `S::See` si numele.
+pub fn sights() -> Vec<(i32, String)> {
+    let mut v: Vec<(i32, String)> = [(1, "CPU"), (2, "GPU"), (4, "RAM")].map(|x| (x.0, x.1.into())).into();
+    let mut all: Vec<char> = if crate::demo() { vec!['C', 'D'] } else { crate::tools::drives().iter().filter_map(|p| p.to_str()?.chars().next()).filter(char::is_ascii_uppercase).collect() };
+    all.dedup();
+    v.extend(all.into_iter().filter(|l| space(*l).is_some()).map(|l| (8 << (l as u8 - b'A'), format!("Drive {l}"))));
+    v
+}
+/// Pune sau scoate un rand. Ultimul din cele care se vad ramane: un widget gol nu spune nimic.
+pub fn flip(see: i32, bit: i32, all: &[(i32, String)]) -> i32 { let v = see ^ bit; if all.iter().any(|a| v & a.0 != 0) { v } else { see } }
 /// "3-22-2024" sau "03/22/2024", scris pe intelesul tuturor.
 pub fn day(s: &str) -> String {
     let p: Vec<usize> = s.split(['-', '/']).filter_map(|x| x.parse().ok()).collect();
@@ -217,4 +239,16 @@ fn busiest() -> Vec<(String, f32)> {
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.truncate(4);
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn the_last_row_stays() {
+        let all = [(1, "CPU".to_string()), (2, "GPU".into()), (32, "Drive C".into())];
+        assert_eq!(flip(39, 2, &all), 37);
+        assert_eq!(flip(1, 32, &all), 33);
+        // nici cand ramane ales doar un disc care nu mai e aici
+        assert_eq!((flip(1, 1, &all), flip(1 | 64, 1, &all)), (1, 65));
+    }
 }

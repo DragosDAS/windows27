@@ -1,6 +1,7 @@
 //! Lista de aplicatii (din folderul virtual AppsFolder) si iconitele lor.
 use crate::gfx::Pix;
 use crate::sys;
+use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -51,6 +52,48 @@ pub fn list() -> Vec<App> {
 /// Calculatorul din Windows, in locul caruia se deschide al nostru.
 pub fn is_calc(id: &str) -> bool { let i = id.to_lowercase(); i.contains("microsoft.windowscalculator_") || i.ends_with("\\system32\\calc.exe") }
 fn stem(p: &str) -> &str { let f = p.rsplit('\\').next().unwrap_or(p); f.rsplit_once('.').map_or(f, |x| x.0) }
+/// Scurtaturile si programele: trase pe dock, raman fixate acolo.
+pub fn keeps(p: &Path) -> bool { p.extension().is_some_and(|e| ["lnk", "exe", "url", "appref-ms"].iter().any(|x| e.eq_ignore_ascii_case(x))) }
+/// Numele si id-ul sub care se fixeaza un fisier. Id-ul e cel al ferestrei pe care o deschide, ca aplicatia sa nu apara
+/// de doua ori; cand nu exista asa ceva (un joc, o pagina, un profil de browser), pastram scurtatura in `dir`.
+pub fn keep(apps: &[App], p: &Path, dir: &Path) -> Option<(String, String)> {
+    let (name, full) = (p.file_stem()?.to_string_lossy().trim_end_matches(" - Shortcut").to_string(), p.to_string_lossy().to_string());
+    let app = |a: &App| (a.name.clone(), a.id.clone());
+    let program = |exe: &str| of(apps, &sys::Win { h: Default::default(), exe: exe.into(), aumid: String::new() }).map_or_else(|| (name.clone(), exe.to_string()), app);
+    let is = |e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+    if is("exe") { return Some(program(&full)) }
+    if is("lnk") {
+        let (to, args, id) = link(p);
+        let same = |a: &&App| !id.is_empty() && sys::same(&a.id, &id) || !to.is_empty() && (sys::same(&a.id, &to) || sys::same(&a.target, &to) && sys::same(&a.name, &name));
+        if let Some(a) = apps.iter().find(same) { return Some(app(a)) }
+        // scurtaturile unui instalator arata spre un program care tine doar iconita
+        if args.is_empty() && !to.to_lowercase().contains("\\windows\\installer\\") && Path::new(&to).is_absolute() && Path::new(&to).exists() {
+            return Some(if to.to_lowercase().ends_with(".exe") { program(&to) } else { (name, to) })
+        }
+    }
+    copy(p, dir).inspect_err(|e| crate::log(&format!("scurtatura {full}: {e}"))).ok().map(|c| (name, c.to_string_lossy().into()))
+}
+/// Unde duce o scurtatura: programul, ce ii spune, si id-ul aplicatiei, daca are.
+fn link(p: &Path) -> (String, String, String) {
+    const ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436f2667_14e2_4feb_b30a_146c53b5b674), pid: 100 };
+    let w = sys::wide(&p.to_string_lossy());
+    let i: Result<IShellItem2> = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) };
+    let get = |k: &PROPERTYKEY| i.as_ref().ok().and_then(|i| unsafe { let p = i.GetString(k).ok()?; let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as _)); Some(s.trim().to_string()) }).unwrap_or_default();
+    (get(&TARGET), get(&ARGS), get(&windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID))
+}
+/// O copie a noastra, ca fixarea sa nu dispara odata cu scurtatura de pe desktop.
+fn copy(p: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    if p.parent() == Some(dir) { return Ok(p.into()) }
+    std::fs::create_dir_all(dir)?;
+    let b = std::fs::read(p)?;
+    let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+    let (s, e) = (part(p.file_stem()), part(p.extension()));
+    for n in 1.. {
+        let to = dir.join(if n == 1 { format!("{s}.{e}") } else { format!("{s} ({n}).{e}") });
+        match std::fs::read(&to) { Ok(x) if x == b => return Ok(to), Ok(_) => continue, Err(_) => { std::fs::write(&to, &b)?; return Ok(to) } }
+    }
+    unreachable!()
+}
 /// Gaseste aplicatia careia ii apartine o fereastra.
 pub fn of<'a>(apps: &'a [App], w: &sys::Win) -> Option<&'a App> {
     let s = stem(&w.exe);
@@ -185,6 +228,28 @@ fn pictures(mut b: &[u8]) -> Vec<Option<Pix>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_dropped_shortcut_finds_its_app() {
+        let d = std::env::temp_dir().join(format!("abur-scurtaturi-{}", std::process::id()));
+        let (from, to) = (d.join("de"), d.join("in"));
+        std::fs::create_dir_all(&from).unwrap();
+        let app = |name: &str, id: &str, target: &str| App { name: name.into(), id: id.into(), target: target.into() };
+        let apps = [app("Paint", "Paint.Id", "C:\\Apps\\paint.exe"), app("Notes", "Notes.Id", "")];
+        let pin = |p: &Path| keep(&apps, p, &to).unwrap();
+        // aceeasi cheie ca a ferestrei: dupa cale, dupa nume, sau chiar calea
+        assert_eq!(pin(Path::new("c:\\apps\\PAINT.exe")), ("Paint".into(), "Paint.Id".into()));
+        assert_eq!(pin(Path::new("D:\\x\\notes.exe")).1, "Notes.Id");
+        assert_eq!(pin(Path::new("D:\\x\\Joc.exe")), ("Joc".into(), "D:\\x\\Joc.exe".into()));
+        // un joc din Steam: pastram o copie, o singura data
+        let u = from.join("Joc mare - Shortcut.url");
+        std::fs::write(&u, "[InternetShortcut]\nURL=steam://rungameid/1").unwrap();
+        let (n, k) = pin(&u);
+        assert_eq!((n.as_str(), k == pin(&u).1, Path::new(&k).parent() == Some(to.as_path())), ("Joc mare", true, true));
+        std::fs::write(&u, "[InternetShortcut]\nURL=steam://rungameid/2").unwrap();
+        assert!(pin(&u).1.ends_with("Joc mare - Shortcut (2).url"));
+        assert_eq!(pin(Path::new(&k)).1, k);
+        assert!(keeps(&u) && keeps(Path::new("a.LNK")) && !keeps(Path::new("a.txt")) && !keeps(Path::new("lnk")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     use std::cell::Cell;
     fn keys(s: &str) -> Vec<String> { s.chars().map(String::from).collect() }
     fn one(k: &str) -> Vec<u8> { if k == "-" { vec![0; 8] } else { [&1u32.to_le_bytes()[..], &1u32.to_le_bytes(), &[k.as_bytes()[0]; 4]].concat() } }

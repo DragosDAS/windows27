@@ -127,9 +127,9 @@ pub fn rows(scr: &[(String, [u16; 32])]) -> Vec<Set> {
         let (n, mut add) = (name(dev), |name, note: &str, what, how| v.push(Set { on: 2, head: head.clone(), name, note: note.into(), how, what: K::Text(what), dev: *dev }));
         let p = now(&n);
         add("", "", T::Show, How::Show);
-        add("Dark text", "How thick it gets on a light page.", T::Dark, How::Bar { range: DARK, step: 10, def: 100, val: (p.dark * 100.).round() as i32, say: |v| format!("{}%", v / 4) });
+        add("Dark text", "How thick it gets on a light page.", T::Dark, How::Bar { range: DARK, step: 10, def: Some(100), val: (p.dark * 100.).round() as i32, say: |v| format!("{}%", v / 4) });
         // spre stanga subtire, spre dreapta gros, ca la cealalta bara
-        add("Light text", "How thick it gets on a dark page.", T::Light, How::Bar { range: LIGHT, step: 50, def: 1800, val: (p.gamma * 1000.).round() as i32, say: |v| format!("{}%", (v - LIGHT.0) / 12) });
+        add("Light text", "How thick it gets on a dark page.", T::Light, How::Bar { range: LIGHT, step: 50, def: Some(1800), val: (p.gamma * 1000.).round() as i32, say: |v| format!("{}%", (v - LIGHT.0) / 12) });
     }
     let mut add = |name, note: &str, what, how| v.push(Set { on: 2, head: if scr.len() == 1 { "Everywhere".into() } else { "On every monitor".into() }, name, note: note.into(), how, what: K::Text(what), dev: [0; 32] });
     let list = |v: &[&str], at| How::List(v.iter().enumerate().map(|(i, s)| One::new(s, if i == 0 && *s == EDGES[0] { "Best on OLED" } else { "" }, i as i32)).collect(), at);

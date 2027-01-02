@@ -179,6 +179,18 @@ pub fn is_desktop(h: HWND) -> bool { matches!(class_of(h).as_str(), "Progman" | 
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cover { None, Touch, Maximized, Fullscreen }
+/// Un browser maximizat isi trece clipul pe tot ecranul fara sa iasa din maximizat: doar isi scoate rama. Cele cu
+/// WS_POPUP n-au avut-o niciodata, deci la ele nu inseamna nimic.
+fn bare(h: HWND) -> bool { unsafe { GetWindowLongPtrW(h, GWL_STYLE) as u32 & (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_POPUP.0) == 0 } }
+/// Cat ocupa o fereastra din monitorul ei: 0 o parte, 1 maximizata, 2 tot, peste orice.
+pub fn reach(h: HWND) -> u8 {
+    unsafe {
+        let (mut w, mut i) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+        let _ = (GetWindowRect(h, &mut w), GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i));
+        let (z, m) = (IsZoomed(h).as_bool(), i.rcMonitor);
+        if w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom && (!z || bare(h)) { 2 } else { z as u8 }
+    }
+}
 /// Ce acopera acum fiecare monitor, indiferent ce fereastra e activa: (monitorul, dreptunghiul lui, locul dock-ului).
 /// Touch = o fereastra obisnuita ajunge peste locul dock-ului.
 pub fn covers(v: &[(HMONITOR, RECT, RECT)]) -> Vec<Cover> {
@@ -193,8 +205,9 @@ pub fn covers(v: &[(HMONITOR, RECT, RECT)]) -> Vec<Cover> {
             let (mut x, on) = (RECT::default(), MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
             for (c, (id, m, dock)) in out.iter_mut().zip(v) {
                 if done(c) || !IntersectRect(&mut x, &w, m).as_bool() { continue }
-                if on == *id && IsZoomed(h).as_bool() { *c = Cover::Maximized }
-                else if w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom { *c = Cover::Fullscreen }
+                let all = w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom;
+                if on == *id && IsZoomed(h).as_bool() && !(all && bare(h)) { *c = Cover::Maximized }
+                else if all { *c = Cover::Fullscreen }
                 // marginea invizibila a unei ferestre maximizate alaturi nu conteaza
                 else if !(on != *id && IsZoomed(h).as_bool()) && IntersectRect(&mut x, &w, dock).as_bool() { *c = Cover::Touch }
             }

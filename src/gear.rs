@@ -2,6 +2,7 @@
 //! Nimic nu ruleaza in fundal: totul se citeste cand e nevoie de el.
 use crate::app::{post, Ui};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
@@ -75,38 +76,85 @@ pub fn type_in(h: HWND, id: isize) {
 }
 
 // ---------- luminozitatea ----------
+/// Ce stim despre un monitor: pana la cat numara el, ce i-ai cerut ultima oara si daca mai e de trimis.
+struct Lamp { m: isize, top: u32, want: f32, at: Option<Instant>, todo: bool, /** ultimul raspuns bun */ last: Option<f32>, /** cati asteapta acum un raspuns */ asks: u32 }
+static LAMPS: Mutex<(bool, Vec<Lamp>)> = Mutex::new((false, vec![]));
+fn lamp<T>(m: isize, f: impl FnOnce(&mut Lamp) -> T) -> T {
+    let l = &mut LAMPS.lock().unwrap().1;
+    let i = l.iter().position(|x| x.m == m).unwrap_or(l.len());
+    if i == l.len() { l.push(Lamp { m, top: 0, want: 0., at: None, todo: false, last: None, asks: 0 }) }
+    f(&mut l[i])
+}
 /// Cat de luminos e monitorul, de la 0 la 1. Cele de birou raspund prin cablul lor, cel al laptopului prin Windows.
 pub fn glow(m: isize) -> Option<f32> {
+    lamp(m, |l| l.asks += 1);
+    let now = look(m);
+    lamp(m, |l| { l.asks -= 1; if now.is_some() { l.last = now } l.now() })
+}
+/// Ce stim acum, fara sa intrebam. None: inca asteptam raspunsul; Some(None): monitorul tace.
+pub fn heard(m: isize) -> Option<Option<f32>> { lamp(m, |l| { let v = l.now(); (v.is_some() || l.asks == 0).then_some(v) }) }
+impl Lamp {
+    /// Cat abia i-am cerut altceva, monitorul poate raspunde inca cu ce era; iar daca acum tace, ramane ce stiam.
+    fn now(&self) -> Option<f32> { self.at.filter(|t| t.elapsed() < Duration::from_secs(3)).map(|_| self.want).or(self.last) }
+}
+fn look(m: isize) -> Option<f32> {
     #[cfg(feature = "probe")]
-    if let Ok(s) = std::env::var("ABUR_LUMINA") { return s.parse().ok() }
+    if let Ok(s) = std::env::var("ABUR_LUMINA") {
+        // cate una de monitor; „-” nu raspunde, „0.3@900” raspunde dupa 900 ms
+        let i = crate::sys::monitors().iter().position(|x| x.id.0 as isize == m).unwrap_or(0);
+        let (v, ms) = s.split(',').nth(i).or(s.split(',').last()).map(|v| v.split_once('@').unwrap_or((v, "0")))?;
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+        return v.parse().ok()
+    }
     unsafe {
-        let m = HMONITOR(m as _);
-        if inside(m) { return panel(None).ok() }
-        wire(m, |h| {
-            let (mut lo, mut now, mut hi) = (0, 0, 0);
-            (GetMonitorBrightness(h, &mut lo, &mut now, &mut hi) != 0 && hi > lo).then(|| (now.saturating_sub(lo)) as f32 / (hi - lo) as f32)
-        })
+        let h = HMONITOR(m as _);
+        if inside(h) { return panel(None).ok() }
+        let (now, top) = wire(h, |h| level(h))?;
+        lamp(m, |l| l.top = top);
+        Some((now as f32 / top as f32).min(1.))
     }
 }
-/// Ce mai e de trimis unui monitor; cat tragi de bara conteaza doar ultima valoare, ca raspunde greu.
-static NEXT: Mutex<(bool, Option<(isize, f32)>)> = Mutex::new((false, None));
+/// Numarul luminozitatii in limba monitoarelor, DDC/CI.
+const LIGHT: u8 = 0x10;
+/// Cat e acum si pana la cat merge. Unele tac cate o secunda intreaga, din cand in cand, oricum le-ai intreba.
+unsafe fn level(h: HANDLE) -> Option<(u32, u32)> {
+    let till = Instant::now() + Duration::from_millis(2200);
+    loop {
+        match once(h) { Ok(v) => return Some(v), Err(no) => if no || Instant::now() > till { return None } }
+        std::thread::sleep(Duration::from_millis(30))
+    }
+}
+/// O singura intrebare. Err(true): nu are rost sa mai incercam, n-are fir pentru asa ceva sau n-are luminozitate.
+unsafe fn once(h: HANDLE) -> std::result::Result<(u32, u32), bool> {
+    let (mut now, mut top) = (0, 0);
+    if GetVCPFeatureAndVCPFeatureReply(h, LIGHT, None, &mut now, Some(&mut top)) == 0 { return Err(matches!(GetLastError().0, 0xC0262580 | 0xC0262581 | 0xC0262584)) }
+    if top > 0 { Ok((now, top)) } else { Err(true) }
+}
+/// Cat tragi de bara conteaza doar ultima valoare, ca monitorul raspunde greu.
 pub fn glow_set(m: isize, v: f32) {
-    let mut n = NEXT.lock().unwrap();
-    n.1 = Some((m, v.clamp(0., 1.)));
-    if std::mem::replace(&mut n.0, true) { return }
-    drop(n);
+    lamp(m, |l| (l.want, l.at, l.todo) = (v.clamp(0., 1.), Some(Instant::now()), true));
+    if std::mem::replace(&mut LAMPS.lock().unwrap().0, true) { return }
     let _ = std::thread::Builder::new().stack_size(256 << 10).spawn(|| loop {
-        let (m, v) = { let mut n = NEXT.lock().unwrap(); match n.1.take() { Some(x) => x, None => { n.0 = false; return } } };
+        let (m, v, mut top) = {
+            let mut l = LAMPS.lock().unwrap();
+            match l.1.iter_mut().find(|x| x.todo) { Some(x) => { x.todo = false; (x.m, x.want, x.top) } None => { l.0 = false; return } }
+        };
         #[cfg(feature = "probe")]
-        if crate::demo() { crate::log(&format!("LUMINA {m:x} {v:.2}")); continue }
+        if crate::demo() || std::env::var_os("ABUR_LUMINA").is_some() { crate::log(&format!("LUMINA {m:x} {v:.2}")); continue }
         unsafe {
-            let m = HMONITOR(m as _);
-            if inside(m) { let _ = panel(Some((v * 100.).round() as u8)); continue }
-            wire(m, |h| {
-                let (mut lo, mut now, mut hi) = (0, 0, 0);
-                if GetMonitorBrightness(h, &mut lo, &mut now, &mut hi) == 0 { return None }
-                let to = lo + (v * (hi - lo) as f32).round() as u32;
-                if to != now { SetMonitorBrightness(h, to); }
+            let h = HMONITOR(m as _);
+            if inside(h) { let _ = panel(Some((v * 100.).round() as u8)); continue }
+            wire(h, |h| {
+                if top == 0 { top = level(h)?.1 }
+                let (till, mut off) = (Instant::now() + Duration::from_millis(2500), 0);
+                while off < 3 && Instant::now() < till {
+                    let to = (v * top as f32).round() as u32;
+                    SetVCPFeature(h, LIGHT, to);
+                    // comanda se poate pierde pe drum: cand nu mai vine alta, ne uitam daca a ajuns
+                    if lamp(m, |l| l.todo) { break }
+                    match once(h) { Ok(x) if x == (to, top) => break, Ok(x) => { top = x.1; off += 1 } Err(true) => break, Err(_) => std::thread::sleep(Duration::from_millis(30)) }
+                }
+                lamp(m, |l| { l.top = top; l.last = Some(v) });
                 Some(())
             });
         }

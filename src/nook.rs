@@ -32,7 +32,7 @@ impl App {
     }
     pub fn near_timer(&mut self) { self.near_wait = false; if std::mem::take(&mut self.near_more) { self.near_soon() } }
     /// Dockul are alta lungime: se intinde sau se strange lin.
-    fn widen(&mut self) { self.dock_fit(); self.homes(); self.dirty = true; self.go() }
+    pub fn widen(&mut self) { self.dock_fit(); self.homes(); self.dirty = true; self.go() }
     /// Ce se vede acum langa sageata; `None` e locul in care ar cadea cea trasa.
     pub fn slots(&self) -> Vec<Option<usize>> {
         let held = self.haul.as_ref().filter(|h| h.on);

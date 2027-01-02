@@ -3,7 +3,7 @@
 use crate::app::{hot_now, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, files, lean, menu, opts, opts::S, prog, ram, screen, screen::{How, K}, sound, sys, task, text, update};
+use crate::{apps, files, lean, menu, opts, opts::S, prog, ram, screen, screen::{How, K}, sound, stats, sys, task, text, update};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
@@ -34,6 +34,8 @@ const A_GO: u32 = WM_APP + 3;
 const A_FACE: u32 = WM_APP + 4;
 const A_LEAN: u32 = WM_APP + 5;
 const A_SEEN: u32 = WM_APP + 6;
+/// un monitor a raspuns mai tarziu cat de luminos e
+const A_LIT: u32 = WM_APP + 11;
 const A_LIST: u32 = WM_APP + 7;
 const A_PROG: u32 = WM_APP + 8;
 const A_OWN: u32 = WM_APP + 10;
@@ -85,6 +87,8 @@ enum Kind {
     /// pasul si cum se citeste valoarea
     Slide(S, i32, fn(i32) -> String),
     Pick(S, &'static [&'static str]),
+    /// mai multe deodata: ce arata widgetul cu cifre
+    Many(S),
     /// latura ecranului si locul de pe ea, cu desene
     Side, Align,
     Hue,
@@ -151,8 +155,10 @@ const PARTS: &[Part] = &[
     ] },
     Part { page: 2, head: "Start", lines: &[
         l("Windows key opens Abur's Start", "Off: it opens the Windows one.", Flip(S::Win)),
+        l("What it shows", "You can type to find any app in all of them.", Pick(S::Menu, &["All apps and pinned", "Only pinned", "Only all apps"])),
         l("Folder shortcuts", "Downloads, Documents, Pictures, Videos and This PC.", Flip(S::Dirs)),
-        l("Account picture", "The one from Windows, next to your name.", Flip(S::Face)),
+        l("Your account", "Your name, with its first letter or your Windows picture.", Pick(S::Face, &["Letter", "Picture", "Hidden"])),
+        l("Settings buttons", "Windows settings and Abur settings, next to the power button.", Flip(S::Gear)),
     ] },
     Part { page: 2, head: "Search", lines: &[
         l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),
@@ -169,7 +175,8 @@ const PARTS: &[Part] = &[
         l("Currency rates", "Downloaded from frankfurter.dev when you convert money.", Flip(S::Rates)),
     ] },
     Part { page: 3, head: "Widgets", lines: &[
-        l("Clock and weather", "", Flip(S::Clock)), l("PC stats", "", Flip(S::Stats)), l("Music", "", Flip(S::Music)),
+        l("Clock and weather", "", Flip(S::Clock)), l("PC stats", "", Flip(S::Stats)),
+        n("What PC stats shows", "Right-click the widget for the same list.", Many(S::See), || opts::on(S::Stats)), l("Music", "", Flip(S::Music)),
         l("Widget size", "", Slide(S::WSize, 5, pct)),
         l("Lock in place", "They can't be dragged by mistake.", Flip(S::Lock)),
         l("Put them back in the corner", "", Do(D::Places)),
@@ -283,23 +290,25 @@ const PARTS: &[Part] = &[
     ] },
 ];
 /// Cu ce alte cuvinte se mai gasesc randurile din Windows, in ordinea din `HOME`.
-const WORDS: [&str; 4] = ["screen monitor display size zoom hz rotate", "wallpaper desktop background theme light dark mode", "font thickness bold thin contrast gamma cleartype oled mactype smooth antialiasing", "rgb led ram memory corsair icue color colour lighting openrgb"];
+const WORDS: [&str; 4] = ["screen monitor display size zoom hz rotate brighter dim darker", "wallpaper desktop background theme light dark mode", "font thickness bold thin contrast gamma cleartype oled mactype smooth antialiasing", "rgb led ram memory corsair icue color colour lighting openrgb"];
 /// Curcubeul se opreste putin inainte sa ajunga iar la rosu, ca fiecare culoare sa aiba un singur loc.
 const RAINBOW: f32 = 0.94;
 /// Titlurile celor doua feluri de programe.
 const GROUPS: [&str; 2] = ["Apps and games", "Drivers and parts other apps use"];
 /// Tot ce scrie pe un rand, cu alegerile lui si cu titlul grupului.
 fn says(p: &Part, x: &Line) -> String {
-    format!("{} {} {} {}", x.name, x.note, p.head, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), _ => String::new() })
+    format!("{} {} {} {}", x.name, x.note, p.head, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), Many(_) => "cpu gpu ram processor graphics card memory disk drive widget".into(), _ => String::new() })
 }
 /// Fiecare cuvant din `q` e undeva in text.
 fn fits(s: &str, q: &str) -> bool { let s = s.to_lowercase(); q.split_whitespace().all(|w| s.contains(w)) }
 fn line(i: usize) -> &'static Line { let mut i = i; for p in PARTS { if i < p.lines.len() { return &p.lines[i] } i -= p.lines.len() } unreachable!() }
 fn live(x: &Line) -> bool { x.need.is_none_or(|f| f()) }
 /// Setarea unui rand, daca e una de-a noastra.
-fn set_of(k: Kind) -> Option<S> { match k { Flip(s) | Slide(s, ..) | Pick(s, _) => Some(s), Side => Some(S::Side), Align => Some(S::Align), Hue => Some(S::Accent), _ => None } }
+fn set_of(k: Kind) -> Option<S> { match k { Flip(s) | Slide(s, ..) | Pick(s, _) | Many(s) => Some(s), Side => Some(S::Side), Align => Some(S::Align), Hue => Some(S::Accent), _ => None } }
 /// Unde se tine valoarea care se vede: setarile noastre, apoi celelalte.
 fn slot(k: Kind) -> Option<usize> { match k { Own(o) | OwnPick(o, _) => Some(opts::COUNT + o as usize), k => set_of(k).map(|s| s as usize) } }
+/// \u{201e}Drive C\u{201d}, pe scurt.
+fn brief(s: &str) -> String { s.strip_prefix("Drive ").map_or(s.to_string(), |l| format!("{l}:")) }
 fn choices(k: Kind) -> usize { match k { Pick(_, v) => v.len(), OwnPick(..) => 2, Side => 4, Align => 3, Hue => opts::HUES.len() + 1, _ => 0 } }
 fn own(o: O) -> i32 { (match o { O::Auto => sys::autostart(), O::Same => files::pref(0), O::List => files::pref(1), O::Info => files::pref(2), O::Hidden => files::hidden(), o => lean::on(o as usize - O::Index as usize) }) as i32 }
 fn own_set(o: O, on: bool) {
@@ -310,6 +319,7 @@ fn own_set(o: O, on: bool) {
 // ---------- fereastra ----------
 /// De pe alt fir: anunta fereastra ca e ceva nou.
 fn ring(m: u32) { unsafe { let _ = PostMessageW(Some(HWND(WND.load(SeqCst) as _)), m, WPARAM(0), LPARAM(0)); } }
+pub fn shone() { ring(A_LIT) }
 #[derive(Clone, PartialEq)]
 enum News { Idle, Busy, Latest, Here(String), Fail }
 static NEWS: Mutex<News> = Mutex::new(News::Idle);
@@ -342,6 +352,8 @@ struct Setup {
     progs: Vec<prog::Prog>, counting: bool, recount: bool, /** le-am cerut si marimile */ weighed: bool, counted: Option<Instant>, busy: Vec<String>, said: Option<(String, &'static str)>, wish: Option<String>,
     /// imaginea schimbata de care nu stim daca se vede, si pana cand asteptam
     back: Option<(screen::Back, Instant)>,
+    /// ce poate arata widgetul cu cifre si pe care din ele esti cu tastele
+    sights: Vec<(i32, String)>, chip: usize,
     /// bara unui rand din Windows, de care tragi acum, si de cand se misca luminile
     tug: Option<usize>, born: Instant,
 }
@@ -404,7 +416,7 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
             g, h, gl, shade, page: page.unwrap_or(0) as u8, rows: vec![], tall: 0., ed: Field::default(), want: vec![], vals: vec![], loose: vec![], grab: None, roll: None,
             y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
             voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None, extra: vec![], asked: false, kept: String::new(), going: vec![], sure_of: None,
-            sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None, tug: None, born: Instant::now(),
+            sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None, sights: vec![], chip: 0, tug: None, born: Instant::now(),
             progs: vec![], counting: false, recount: false, weighed: false, counted: None, busy: vec![], said: None, wish: find.cloned(),
         };
         me.look();
@@ -489,6 +501,7 @@ impl Setup {
                 A_NEWS => { self.news = NEWS.lock().unwrap().clone(); self.draw(); ok }
                 A_LEAN => { if let Some((v, no)) = FOUND.lock().unwrap().take() { self.found(v, no) } self.look(); self.lay(); ok }
                 A_SEEN => { if let Some((v, d)) = SEEN.lock().unwrap().take() { self.seen(v, d) } ok }
+                A_LIT => { self.lit(); self.lay(); self.draw(); ok }
                 A_PROG => { let v = std::mem::take(&mut *TOLD.lock().unwrap()); for t in v { self.told(t) } ok }
                 // cautat din Start, cand fereastra era deja deschisa
                 WM_COPYDATA => {
@@ -573,6 +586,7 @@ impl Setup {
     fn look(&mut self) {
         let new: Vec<i32> = (0..opts::COUNT).map(|i| if self.loose.contains(&i) { self.want[i] } else { opts::n(opts::at(i)) }).chain(OWN.map(own)).collect();
         self.want = new;
+        self.sights = stats::sights();
         self.city = crate::app::city();
         self.hot = opts::dock().and_then(hot_now);
         self.clear = sys::transparency();
@@ -690,11 +704,17 @@ impl Setup {
         }
         if v.len() != self.sets.len() { self.foc = self.foc.filter(|f| *f < SETS) }
         self.sets = v;
+        self.lit();
         self.lay();
         if std::mem::take(&mut self.again) { self.watch() }
     }
+    /// Luminozitatea fiecarui ecran, asa cum o stim acum.
+    fn lit(&mut self) {
+        if self.tug.is_some() { return }
+        for s in self.sets.iter_mut().filter(|s| s.what == K::Glow) { if let Some(m) = screen::monitor(&s.dev) { (s.note, s.how) = screen::lit(m) } }
+    }
     /// Cat asteptam un raspuns despre imagine, celelalte alegeri despre ecran stau.
-    fn free(&self, s: &screen::Set) -> bool { s.on > 1 || !self.sent && (s.on == 1 || self.back.is_none()) }
+    fn free(&self, s: &screen::Set) -> bool { s.on > 1 || s.what == K::Glow || !self.sent && (s.on == 1 || self.back.is_none()) }
     fn press_set(&mut self, i: usize) {
         let Some(s) = self.sets.get(i).filter(|s| self.free(s)) else { return };
         match &s.how {
@@ -741,15 +761,17 @@ impl Setup {
         for s in &self.sets { if let K::Ram(r) = s.what { ram::with(&mut f, r, Self::held(s)) } }
         f
     }
-    /// Bara sau curcubeul, dupa mouse. Se scrie abia cand dai drumul.
+    /// Bara sau curcubeul, dupa mouse. Se scrie abia cand dai drumul, in afara de luminozitate, pe care o vezi pe loc.
     fn tug_to(&mut self, i: usize) {
         let b = self.track();
         let k = ((self.at.0 - b.0) / b.1).clamp(0., 1.);
+        let was = self.sets.get(i).map(Self::held);
         match self.sets.get_mut(i).map(|s| &mut s.how) {
             Some(How::Bar { range: (lo, hi), step, val, .. }) => *val = (*lo + ((*hi - *lo) as f32 * k / *step as f32).round() as i32 * *step).clamp(*lo, *hi),
             Some(How::Tint(c)) => *c = ram::hue(k * RAINBOW),
             _ => {}
         }
+        if let Some(s) = self.sets.get(i).filter(|s| s.what == K::Glow && Some(Self::held(s)) != was) { screen::glow(&s.dev, Self::held(s)) }
         self.draw();
     }
     /// Un pas din taste.
@@ -773,6 +795,7 @@ impl Setup {
                 std::thread::spawn(move || { text::set(t, &s.dev, v, &all); ring(A_OWN) });
             }
             K::Ram(r) => { ram::set(r, v, || ring(A_OWN)); self.renew() }
+            K::Glow => screen::glow(&s.dev, v),
             _ => {}
         }
         if std::mem::take(&mut self.again) { self.watch() }
@@ -865,6 +888,7 @@ impl Setup {
                 self.want[s as usize] = v;
                 if !self.loose.contains(&(s as usize)) { self.loose.push(s as usize) }
             }
+            Many(s) => { let (n, Some(a)) = (self.want[s as usize], self.sights.get(v as usize)) else { return }; let n = stats::flip(n, a.0, &self.sights); self.chip = v as usize; if n != self.want[s as usize] { self.want[s as usize] = n; opts::set(s, n) } }
             Own(o) | OwnPick(o, _) => { self.want[opts::COUNT + o as usize] = v; own_set(o, v != 0); self.want[opts::COUNT + o as usize] = own(o) }
             k => if let Some(s) = set_of(k) { self.want[s as usize] = v; opts::set(s, v); if matches!(s, S::Hot) { unsafe { SetTimer(Some(self.h), T_SURE, 200, None); } } if s == S::AppsBy { self.lay() } },
         }
@@ -883,6 +907,7 @@ impl Setup {
             Flip(s) => self.choose(i, (self.want[s as usize] == 0) as i32),
             Own(o) => self.choose(i, (self.want[opts::COUNT + o as usize] == 0) as i32),
             Do(d) => self.go_do(d),
+            Many(_) => self.choose(i, self.chip as i32),
             _ => {}
         }
     }
@@ -1016,6 +1041,7 @@ impl Setup {
         let (now, n) = (self.want[at], choices(k) as i32);
         match k {
             Slide(_, step, _) => self.choose(i, now + d * step),
+            Many(_) => { self.chip = (self.chip as i32 + d).clamp(0, self.sights.len() as i32 - 1) as usize; self.draw() }
             Flip(_) | Own(_) => if (now != 0) != (d > 0) { self.press(i) },
             _ if n > 0 => { let v = if round { (now + d).rem_euclid(n) } else { (now + d).clamp(0, n - 1) }; if v != now { self.choose(i, v) } }
             _ => {}
@@ -1035,10 +1061,12 @@ impl Setup {
     /// Bara de tras: de unde incepe si cat e de lunga.
     fn track(&self) -> (f32, f32) { let (x, w) = self.wide(); (x + w - 18. - 66. - 190., 190.) }
     fn width(&self, s: &str) -> f32 { (self.g.measure(s, 12.5, 600) + 26.).ceil().max(54.) }
+    fn chips(&self) -> f32 { self.sights.iter().map(|s| self.width(&brief(&s.1)) + 6.).sum::<f32>() - 6. }
     /// Raspunsurile incap in dreapta numelui sau stau pe randul de sub el?
     fn beside(&self, x: &Line) -> bool {
-        let v: &[&str] = match &x.kind { Pick(_, v) => v, OwnPick(_, v) => v, _ => return true };
-        v.iter().map(|s| self.width(s)).sum::<f32>() + self.g.measure(x.name, 13.5, 550).max(self.g.measure(x.note, 12., 400)) + 66. <= self.wide().1
+        let v: &[&str] = match &x.kind { Pick(_, v) => v, OwnPick(_, v) => v, Many(_) => &[], _ => return true };
+        let many = if let Many(_) = x.kind { self.chips() } else { 0. };
+        many + v.iter().map(|s| self.width(s)).sum::<f32>() + self.g.measure(x.name, 13.5, 550).max(self.g.measure(x.note, 12., 400)) + 66. <= self.wide().1
     }
     fn height(&self, x: &Line) -> f32 {
         match x.kind { Side | Align => 132., Hue => 92., _ => (if x.note.is_empty() && !matches!(x.kind, Do(_)) { 46. } else { 58. }) + if self.beside(x) { 0. } else { 44. } }
@@ -1140,7 +1168,8 @@ impl Setup {
         for i in 0..self.want.len() {
             let (to, loose) = (self.want[i] as f32, self.loose.contains(&i));
             let d = to - self.vals[i];
-            if d != 0. {
+            // ce arata widgetul e un sir de biti, nu o marime
+            if i == S::See as usize { self.vals[i] = to } else if d != 0. {
                 // pana intr-o jumatate de unitate nu se mai vede nimic
                 let near = if loose { 0.5 } else { 0.01 };
                 if d.abs() < near { self.vals[i] = to } else { self.vals[i] += d * k(if loose { 0.045 } else { 0.06 }); busy = true }
@@ -1350,7 +1379,7 @@ impl Setup {
                 How::Bar { range: (lo, hi), def, val, say, .. } => {
                     let ((bx, bw), k) = (self.track(), |v: i32| (v - lo) as f32 / (hi - lo) as f32);
                     let h = self.hit(c, l, r(bx - 10., a.y + 6., bw + 20., a.h - 12.), A::Tug(i as u16)) || self.tug == Some(i);
-                    self.rail(c, a.y + a.h / 2., k(*val), h, Some(k(*def)), acc());
+                    self.rail(c, a.y + a.h / 2., k(*val), h, def.map(k), acc());
                     c.text(&say(*val), r(bx + bw + 12., a.y, a.x + a.w - 18. - bx - bw - 12., a.h - 1.), 12.5, 600, WHITE, Al::R);
                 }
                 How::Tint(t) => {
@@ -1482,6 +1511,20 @@ impl Setup {
                     if h && !sel { c.fill(o, 14., wh(0.10)) }
                     let over = 1. - (val - j as f32).abs().min(1.);
                     c.text(s, r(o.x, o.y - 0.5, o.w, o.h), 12.5, 600, if over > 0.5 { rgb(0x101218, 1.) } else { WHITE }, Al::C);
+                }
+            }
+            Many(_) => {
+                let (mut o, top) = if self.beside(x) { (end - self.chips(), a.y + (a.h - 34.) / 2.) } else { (a.x + 16., a.y + a.h - 46.) };
+                for (j, (bit, s)) in self.sights.iter().enumerate() {
+                    let s = brief(s);
+                    let b = r(o, top, self.width(&s), 34.);
+                    // cine are foarte multe discuri le gaseste pe toate in meniul widgetului
+                    if b.x + b.w > end + 1. { break }
+                    let (h, sel) = (hit(b, A::Part(id, j as u8)), want & bit != 0);
+                    c.fill(b, 17., if sel { wh(if h { 1. } else { 0.92 }) } else { wh(if h { 0.19 } else { 0.09 }) });
+                    c.text(&s, r(b.x, b.y - 0.5, b.w, b.h), 12.5, 600, if sel { rgb(0x101218, 1.) } else { WHITE }, Al::C);
+                    if self.foc == Some(i) && self.chip == j { c.line(b.inset(-3.), 20., 1.5, acc()) }
+                    o += b.w + 6.;
                 }
             }
             Side | Align => {

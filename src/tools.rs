@@ -55,7 +55,7 @@ pub fn find(q: String) {
 /// Cate fisiere ajung, cu totul.
 const MOST: usize = 6;
 /// Discurile din calculator; cele din retea si CD-urile raspund prea greu.
-fn drives() -> Vec<PathBuf> {
+pub fn drives() -> Vec<PathBuf> {
     #[cfg(feature = "probe")]
     if let Some(p) = std::env::var_os("ABUR_DISCURI") { return std::env::split_paths(&p).collect() }
     let all = unsafe { GetLogicalDrives() };
