@@ -116,6 +116,7 @@ const APPS: &[(&str, &str, &str)] = &[
 pub struct App { pub full: String, pub id: String, pub name: &'static str, pub note: &'static str }
 /// Cele de pe calculatorul asta, in ordinea din tabel. Dureaza, deci se cheama de pe alt fir.
 pub fn apps() -> Vec<App> {
+    sys::com();
     let go = || -> Result<Vec<(usize, App)>> {
         let mut v = vec![];
         for p in PackageManager::new()?.FindPackagesByUserSecurityId(&HSTRING::new())? {
@@ -132,6 +133,7 @@ pub fn apps() -> Vec<App> {
 }
 /// O scoate doar din contul tau; se poate pune la loc din Microsoft Store.
 pub fn remove(full: &str) -> bool {
+    sys::com();
     (|| PackageManager::new()?.RemovePackageAsync(&HSTRING::from(full))?.join()?.ExtendedErrorCode()?.ok())().is_ok()
 }
 

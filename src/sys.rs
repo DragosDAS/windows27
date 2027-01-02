@@ -540,5 +540,7 @@ pub fn clipboard() -> Option<String> {
 /// Da inapoi sistemului paginile folosite doar la pornire.
 pub fn trim() { unsafe { let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX); } }
 /// Secunde de la 1970.
+/// Tine COM pornit cat traieste procesul. Fara asta, cand se inchide alt fir, Windows descarca biblioteca pe care tocmai o folosim.
+pub fn com() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| unsafe { let _ = windows::Win32::System::Com::CoIncrementMTAUsage(); }) }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 pub fn same(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
