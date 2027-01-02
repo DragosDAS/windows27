@@ -123,6 +123,7 @@ const PARTS: &[Part] = &[
         l("Click the active app to minimize it", "", Flip(S::Again)),
         l("Middle click", "", Pick(S::Middle, &["New window", "Close window", "Nothing"])),
         l("Hop when an app starts", "", Flip(S::Bounce)),
+        l("Notification badges", "The mark an app puts on its icon, like how many messages you haven't read.", Pick(S::Badge, &["Top", "Bottom", "None"])),
         l("Light up apps that call you", "", Flip(S::Call)),
         l("Drop files on icons", "Opens them with that app.", Flip(S::Drop)),
     ] },

@@ -27,7 +27,7 @@ sets! {
     // 0 se ascunde sub ferestre, 1 e mereu la vedere, 2 e mereu ascuns; asteptarile sunt in milisecunde
     Hide = 0, 0, 2; Wait = 90, 0, 1000; Over = 1, 0, 1; Mons = 0, 0, 1;
     BStart = 1, 0, 1; BFind = 1, 0, 1; BTray = 1, 0, 1; BSound = 1, 0, 1; BClock = 1, 0, 1;
-    Mark = 0, 0, 2; Running = 1, 0, 1; Again = 1, 0, 1; Middle = 0, 0, 2; Bounce = 1, 0, 1; Call = 1, 0, 1; Wheel = 1, 0, 1; Drop = 1, 0, 1;
+    Mark = 0, 0, 2; Running = 1, 0, 1; Again = 1, 0, 1; Middle = 0, 0, 2; Bounce = 1, 0, 1; Call = 1, 0, 1; Badge = 0, 0, 2; Wheel = 1, 0, 1; Drop = 1, 0, 1;
     // ferestrele de deasupra iconitei
     Hover = 1, 0, 1; HoverWait = 320, 0, 1500; HoverSize = 1, 0, 2; Names = 1, 0, 1;
     // ceas si vreme

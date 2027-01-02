@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals)]
-mod app; mod apps; mod boot; mod calc; mod clip; mod edit; mod files; mod gfx; mod keys; mod lean; mod media; mod menu; mod mouse; mod net; mod opts; mod prog; mod qr; mod screen; mod setup; mod shot; mod sound; mod stats; mod sys; mod task; mod tools; mod tray; mod update;
+mod app; mod apps; mod badge; mod boot; mod calc; mod clip; mod edit; mod files; mod gfx; mod keys; mod lean; mod media; mod menu; mod mouse; mod net; mod opts; mod prog; mod qr; mod screen; mod setup; mod shot; mod sound; mod stats; mod sys; mod task; mod tools; mod tray; mod update;
 use std::io::Write;
 use windows::core::*;
 use windows::Win32::Foundation::*;

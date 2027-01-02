@@ -2,7 +2,7 @@
 //! O aplicatie isi trimite pictograma ferestrei "Shell_TrayWnd". Punem una a noastra, invizibila, in fata
 //! celei din Explorer: tinem minte ce trece pe aici si dam totul mai departe, deci Windows ramane la zi.
 //! Are firul ei, ca o aplicatie sa nu astepte niciodata dupa desenele noastre.
-use crate::{app, gfx::Pix, sys};
+use crate::{app, badge, gfx::Pix, sys};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, Ordering::*};
 use std::sync::Mutex;
 use windows::core::*;
@@ -34,6 +34,7 @@ pub fn start() {
         RegisterClassW(&c);
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(me.into()), None) else { return };
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
+        badge::join(h, me.into());
         WND.store(h.0 as isize, SeqCst);
         front();
         // "bara a fost refacuta": aplicatiile isi trimit din nou pictogramele, acum la noi
@@ -49,6 +50,8 @@ pub fn front() {
     let h = WND.load(SeqCst);
     if h != 0 { unsafe { let _ = SetWindowPos(HWND(h as _), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
 }
+/// O aplicatie si-a luat pictograma: poate s-a inchis, iar daca statea ascunsa nu aflam altfel.
+const GONE: usize = 2;
 const PLACE: u32 = 0xBFF0;
 static BAR: AtomicPtr<APPBARDATA> = AtomicPtr::new(std::ptr::null_mut());
 /// Cere un loc la marginea ecranului. Prin fereastra noastra, Explorer raspunde "da" si nu face nimic: memoria comuna e
@@ -69,10 +72,12 @@ unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let b = if c.lpData.is_null() { &[][..] } else { std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize) };
             if c.dwData == 3 { if let Some(r) = place(b) { return r } }
             let real = forward(m, w, l);
+            if c.dwData == 1 && b.len() > 8 && u(b, 4) == 2 { SetTimer(Some(h), GONE, 1500, None); }
             return if c.dwData == 1 && take(b) { LRESULT(1) } else { real };
         }
+        WM_TIMER if w.0 == GONE => { let _ = KillTimer(Some(h), GONE); if badge::tidy() { app::post(app::Ui::Tags) } return LRESULT(0) }
         WM_TIMER => { front(); if EARLY.fetch_add(1, SeqCst) > 200 { let _ = KillTimer(Some(h), 1); } return LRESULT(0) }
-        WM_CLOSE => { let _ = DestroyWindow(h); return LRESULT(0) }
+        WM_CLOSE => { badge::leave(h); let _ = DestroyWindow(h); return LRESULT(0) }
         WM_DESTROY => { PostQuitMessage(0); return LRESULT(0) }
         PLACE => {
             let d = BAR.swap(std::ptr::null_mut(), SeqCst);

@@ -223,6 +223,12 @@ impl App {
                     None => {}
                 }
             }
+            if let (Some(t), true) = (&m.tag, m.ts > 0.02) {
+                // pe coltul iconitei, ca in bara Windows; se misca odata cu ea
+                let (q, n) = (p * m.ts, 18.);
+                let y = if opts::n(S::Badge) == 1 { ic.y + ic.h - n + 4. } else { ic.y - 5. };
+                c.sprite(t, r(ic.x + ic.w - n + 6., y, n, n), q, al * m.ts.min(1.));
+            }
             let w = m.bar * m.s;
             if w > 0.5 { c.fill(at(x + m.x + (size - w) / 2., 43., w, 3.), 1.5, if m.call > 0.5 { CALL } else if on { acc() } else { SOFT }) }
         };

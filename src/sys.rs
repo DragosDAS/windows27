@@ -213,6 +213,8 @@ pub struct Win { pub h: HWND, pub exe: String, pub aumid: String }
 pub fn windows() -> Vec<Win> {
     top().into_iter().filter(|h| is_app(*h)).map(|h| { let (exe, aumid) = ident(h); Win { h, exe, aumid } }).collect()
 }
+/// A cui e o fereastra, chiar si ascunsa.
+pub fn who(h: HWND) -> Win { let (exe, aumid) = ident(h); Win { h, exe, aumid } }
 /// Ferestrele aplicatiilor, de sus in jos.
 pub fn order() -> Vec<HWND> { top().into_iter().filter(|h| is_app(*h)).collect() }
 /// Marimea ferestrei cand e deschisa, chiar daca acum e minimizata.

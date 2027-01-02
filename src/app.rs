@@ -1,11 +1,12 @@
 //! Starea aplicatiei si toate ecranele. Nimic nu se deseneaza fara un motiv.
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, clip, media, net, opts, opts::S, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
+use crate::{apps, badge, clip, media, net, opts, opts::S, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::*};
 use std::sync::{mpsc::Sender, Mutex};
 use windows::core::*;
@@ -68,7 +69,7 @@ pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
     Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
     Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), Files(u32, Vec<PathBuf>), Dl(f32, String), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
-    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
+    /** s-a schimbat un semn din bara */ Tags, /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -261,7 +262,7 @@ struct Item { name: String, key: String, wins: Vec<HWND>, pinned: bool }
 struct Drag { i: usize, x0: f32, grab: f32, x: f32, on: bool }
 /// Miscarea unei iconite: loc, aparitie, apasare, saltul la pornire, liniuta de jos, lumina de sub mouse.
 #[derive(Clone, Default)]
-struct Mv { x: f32, s: f32, p: f32, pv: f32, hop: f32, hv: f32, bar: f32, lit: f32, /** cat se vede ca te cheama */ call: f32 }
+struct Mv { x: f32, s: f32, p: f32, pv: f32, hop: f32, hv: f32, bar: f32, lit: f32, /** cat se vede ca te cheama */ call: f32, /** semnul de pe colt, cat e de mare si cat de repede creste */ tag: Option<Rc<Pix>>, ts: f32, tv: f32 }
 /// Se apropie lin de tinta; spune daca mai are drum.
 fn ease(v: &mut f32, to: f32, k: f32, eps: f32) -> bool { if (*v - to).abs() < eps { *v = to; false } else { *v += (to - *v) * k; true } }
 /// Arc amortizat, cu pasi mici ca sa fie la fel la orice frecventa a ecranului.
@@ -284,6 +285,8 @@ struct App {
     menu: start::Menu, sw: switch::Switch, hov: hover::Hover, clips: clips::Clips, load: Option<ferry::Load>, host: K, listed: u64,
     /// ferestrele care te cheama si pe care nu le-ai deschis inca
     calls: HashSet<isize>,
+    /// semnele puse de aplicatii (mesaje necitite), dupa cheia iconitei; cel mai nou la coada
+    tags: Vec<(String, Rc<Pix>)>,
     fly: Option<K>, away: u8, ico: Vec<tray::Shown>, last: (usize, u64), end: Option<sound::End>, mic: Option<sound::End>, devs: Vec<sound::Dev>, radio: sound::Radios, lvl: (f32, bool, bool),
     apps: Vec<apps::App>, items: Vec<Item>, mv: Vec<Mv>, gone: Vec<(Item, Mv)>, tw: f32, moving: bool, dirty: bool, then: std::time::Instant, press: Option<usize>, drag: Option<Drag>, icons: HashMap<String, Option<Pix>>, asked: HashSet<String>,
     now: Option<media::Now>, art: Option<Pix>, lyr: net::Lyrics, lyr_for: String, tx: Sender<media::Cmd>,
@@ -345,7 +348,7 @@ pub fn run() -> Result<()> {
         crate::mem("ferestre");
         let mut a = App {
             g, cfg, ctl, bays: vec![], cur: 0, pop: 0, top: 0, dw: 400., loc: HWINEVENTHOOK::default(), tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, hover_w, cal, wx, clips_w, month: 0, out: [false; 3], pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, sheet: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
-            menu: Default::default(), sw: Default::default(), hov: Default::default(), clips: Default::default(), load: None, host: K::Search, listed: 0, calls: HashSet::new(),
+            menu: Default::default(), sw: Default::default(), hov: Default::default(), clips: Default::default(), load: None, host: K::Search, listed: 0, calls: HashSet::new(), tags: vec![],
             fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
             apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 400., moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
             now: None, art: None, lyr: vec![], lyr_for: String::new(), tx: media::start(),
@@ -558,7 +561,7 @@ impl App {
                 for (i, b) in self.bays.iter().enumerate() { put(format!("dock{i} on={} peek={} acoperit={:?}", b.on, b.peek, b.cov), &b.dock) }
                 for (n, g) in [("panou", &self.panel), ("cautare", &self.search), ("start", &self.start), ("icoane", &self.icons_w), ("sunet", &self.sound_w), ("volum", &self.vol_w), ("alttab", &self.switch_w), ("ferestre", &self.hover_w), ("eticheta", &self.tip), ("ceas", &self.clock), ("stare", &self.stats), ("muzica", &self.music), ("calendar", &self.cal), ("vreme", &self.wx), ("copiate", &self.clips_w)] { put(n.into(), g) }
                 if let Some(g) = &self.news_w { put("nou".into(), g) }
-                for (i, x) in self.items.iter().enumerate() { s += &format!("ITEM {i} {} ferestre={} cheama={}\n", x.name, x.wins.len(), x.wins.iter().any(|h| self.calls.contains(&(h.0 as isize)))) }
+                for (i, x) in self.items.iter().enumerate() { s += &format!("ITEM {i} {} ferestre={} cheama={} semn={:?}\n", x.name, x.wins.len(), x.wins.iter().any(|h| self.calls.contains(&(h.0 as isize))), self.mv[i].tag.as_ref().map(|t| (t.w, self.mv[i].ts))) }
                 for (i, x) in self.res.iter().enumerate() { s += &match x { Res::Set => format!("REZ {i} setari\n"), Res::Calc(a, b) => format!("REZ {i} calcul {a} | {b}\n"), Res::App(a) => format!("REZ {i} app {}\n", self.apps[*a].name), Res::File(p) => format!("REZ {i} fisier {} iconita={:?}\n", p.display(), self.icons.get(&*p.to_string_lossy()).map(|x| x.is_some())), Res::Web => format!("REZ {i} web\n") } }
                 s += &format!("ICONITE {} cerute={} fete={} ore={:?}\n", self.icons.len(), self.asked.len(), self.faces.len(), self.sky.as_ref().map(|k| (k.hours.len(), k.days.len(), k.off)));
                 crate::log(&(s + &glass + "GATA"));
@@ -848,11 +851,14 @@ impl App {
                     self.cfg.pins = Some(pins.iter().filter_map(|n| self.apps.iter().find(|a| sys::same(&a.name, n) || (n == "File Explorer" && a.id == "Microsoft.Windows.Explorer")).map(|a| Pin { name: a.name.clone(), id: a.id.clone() })).collect());
                     self.cfg.save();
                 }
+                // abia acum se stie a cui e fiecare fereastra
+                self.tags_up();
                 self.refresh();
                 if self.menu.on { self.start_again() }
                 if self.field().shown.get() && !self.q.s.is_empty() { self.results() }
             }
             Ui::Icons(v) => { for (k, p) in v { self.icons.insert(k, p); } crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } if self.hov.on { self.draw(K::Hover) } if self.clips.on { self.draw(K::Clips) } }
+            Ui::Tags => self.tags_up(),
             Ui::Clips => self.clips_fill(),
             Ui::Shot(id, p) => self.clips_face(id, p),
             Ui::Face(f, n, p) => self.face_came(f, n, p),
@@ -1071,6 +1077,8 @@ impl App {
         self.stat_arm();
     }
     fn minute(&mut self) {
+        // un program oprit cu forta nu mai apuca sa-si ia semnul
+        if !self.tags.is_empty() && badge::tidy() { self.tags_up() }
         let t = unsafe { GetLocalTime() };
         timer(self.ctl, T::Minute, (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30);
         let free = self.bays.iter().any(|b| b.cov != Cover::Fullscreen);
@@ -1216,11 +1224,31 @@ impl App {
     }
 
     // ---------- dock ----------
+    /// Numele si cheia iconitei sub care sta o fereastra.
+    fn named(&self, w: &sys::Win) -> Option<(String, String)> {
+        if w.aumid == crate::setup::AUMID { return Some(("Abur settings".into(), w.exe.clone())) }
+        match apps::of(&self.apps, w) { Some(a) => Some((a.name.clone(), a.id.clone())), None if w.exe.is_empty() => None, None => Some((apps::exe_name(&w.exe), w.exe.clone())) }
+    }
+    /// Semnele aplicatiilor, chiar si ale celor cu fereastra ascunsa: iconita fixata le arata la fel.
+    fn tags_up(&mut self) {
+        let old = std::mem::take(&mut self.tags);
+        if opts::n(S::Badge) != 2 {
+            for t in badge::all() {
+                let Some((_, key)) = self.named(&sys::who(HWND(t.h as _))) else { continue };
+                // acelasi semn trimis din nou nu mai tresare
+                let pix = old.iter().find(|o| o.0 == key && o.1.data == t.pix.data).map_or_else(|| Rc::new(t.pix), |o| o.1.clone());
+                self.tags.push((key, pix));
+            }
+        }
+        self.dirty = true;
+        self.go();
+    }
     fn refresh(&mut self) {
+        if badge::tidy() { self.tags_up() }
         if self.drag.is_some() { return timer(self.ctl, T::Check, 400) }
         let mut v: Vec<Item> = self.cfg.pins.iter().flatten().map(|p| Item { name: p.name.clone(), key: p.id.clone(), wins: vec![], pinned: true }).collect();
         for w in sys::windows() {
-            let (name, key) = if w.aumid == crate::setup::AUMID { ("Abur settings".into(), w.exe.clone()) } else { match apps::of(&self.apps, &w) { Some(a) => (a.name.clone(), a.id.clone()), None if w.exe.is_empty() => continue, None => (apps::exe_name(&w.exe), w.exe.clone()) } };
+            let Some((name, key)) = self.named(&w) else { continue };
             match v.iter_mut().find(|i| sys::same(&i.key, &key)) { Some(i) => i.wins.push(w.h), None if !opts::on(S::Running) => {} None => v.push(Item { name, key, wins: vec![w.h], pinned: false }) }
         }
         // ordinea aleasa de tine; ce e nou vine la coada, in ordinea in care a aparut
@@ -1326,12 +1354,22 @@ impl App {
             let p = if self.press == Some(i) && held.is_none() { 0.84 } else { 1. };
             let call = it.wins.iter().any(|w| self.calls.contains(&(w.0 as isize))) as i32 as f32;
             let bar = if call > 0. && mark == 0 { 16. } else { bar };
+            let tag = self.tags.iter().rev().find(|t| sys::same(&t.0, &it.key)).map(|t| t.1.clone());
             let m = &mut self.mv[i];
             if Some(i) != held { busy |= ease(&mut m.x, i as f32 * cell(), k(0.055), 0.3) }
             if ready { busy |= ease(&mut m.s, 1., k(0.075), 0.01) }
             busy |= ease(&mut m.bar, bar, k(0.055), 0.2);
             busy |= ease(&mut m.lit, lit, k(0.045), 0.02);
             busy |= ease(&mut m.call, call, k(0.12), 0.01);
+            // unul nou creste din nimic, unul schimbat tresare, unul citit se strange
+            match tag {
+                Some(t) => {
+                    if !m.tag.as_ref().is_some_and(|o| Rc::ptr_eq(o, &t)) { m.ts = if m.tag.is_some() { m.ts.min(0.6) } else { 0. }; m.tv = 0.; m.tag = Some(t) }
+                    if snap { m.ts = 1.; m.tv = 0. } else { busy |= spring(&mut m.ts, &mut m.tv, 1., 420., 24., dt, 0.004) }
+                }
+                None if m.tag.is_some() => { m.tv = 0.; busy |= ease(&mut m.ts, 0., k(0.05), 0.03); if m.ts == 0. { m.tag = None } }
+                None => {}
+            }
             if snap { m.p = p; m.pv = 0.; m.hop = 0.; m.hv = 0. } else {
                 busy |= spring(&mut m.p, &mut m.pv, p, 620., 27., dt, 0.003);
                 busy |= spring(&mut m.hop, &mut m.hv, 0., 300., 17., dt, 0.1);
