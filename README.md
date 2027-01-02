@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 2.5 MB program.**
+**A better UI & UX for Windows 11, in a 2.6 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -43,6 +43,8 @@ widgets and file window, written in Rust and made to use as little of your PC as
 **Any edge, any size.** The dock can sit at the bottom, at the top, on the left or on the right, and Start, the calendar and the other panels open next to it.
 
 **Or the whole edge.** Turn on **Full-size dock** in the settings and it runs from one end of the screen to the other, like the Windows taskbar, and maximized windows stop at it.
+
+<img src="docs/wide.jpg" alt="The full-size dock, from one end of the screen to the other" width="100%">
 
 **Drop files on it.** Drag a file to the edge of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
 a moment and the app's window comes to the front, so you can drop it exactly where you want.
@@ -98,6 +100,14 @@ The Recycle Bin opens in the same window: from its icon on the desktop, the side
 with where each file came from. **Restore** puts it back, even if the folder is gone, and asks when the name is taken. You can also
 drag a file straight to another folder, delete it forever, or empty the whole bin. Abur borrows the desktop icon only while it runs; when you quit,
 it opens the Windows one again.
+
+### The desktop menu and what you copied
+
+<img src="docs/desk.jpg" alt="The glass menu of the desktop, and the clipboard history with a text, a link, a picture and two files" width="100%">
+
+**Right-click the desktop** and the menu is the same glass as everywhere else. What your other programs add to it is there too, and a right-click on an icon works the same way.
+
+**<kbd>Win</kbd>+<kbd>V</kbd> shows what you copied**, next to where you type: the last 50 texts, links, pictures and files. Type to search them, press <kbd>Enter</kbd> to paste, and pin the ones you need every day.
 
 ### Screenshots
 
@@ -174,12 +184,14 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 
 <img src="docs/apps.png" alt="The Installed apps page, with made-up programs sorted by size" width="70%">
 
+<img src="docs/debloat.jpg" alt="The Windows Debloat page, with switches for background work, privacy and ads" width="70%">
+
 ## How light is it?
 
 | | |
 |---|---|
-| Program size | 2.5 MB, one file |
-| Memory: dock, panel, widgets, Start, Alt+Tab | about 25 MB |
+| Program size | 2.6 MB, one file |
+| Memory: dock, panel, widgets, Start, Alt+Tab | about 27 MB |
 | Memory: the settings window | about 15 MB, only while it is open |
 | Memory: one file window | about 28 MB, only while it is open |
 | Memory: the same window playing a video in the preview | about 125 MB, given back when you close the preview |
@@ -264,6 +276,7 @@ Every stage is a commit, so you can [follow it from the start](https://github.co
 7. **Servers, cloud folders and choosing files for other programs**, also from MrTuNNe, much lower CPU use, and updates with one click.
 8. **Live window previews in the dock**, files dragged onto it, previews with Space, the weather ahead, and a smarter search.
 9. **A settings window**, with the dock on any edge of the screen.
+10. **Screenshots, clipboard history, a desktop menu and a full-size dock**, with pages for the screen, sound, installed apps and Windows Debloat, all from MrTuNNe; plus a calculator and unread badges in the dock.
 
 ## Good to know
 
@@ -274,4 +287,4 @@ This is a young personal project, built for one PC and shared as it grows.
 - Folders opened by other programs still start Windows Explorer behind the scenes, so they take about half a second longer. You can turn this off in the settings.
 - The comments in the code are in Romanian.
 
-<sub>The pictures use made-up music, files, PC parts and numbers. The pictures of widgets, panels, monitors, the Recycle Bin and the Task Manager are Abur's own drawing placed over a sample background.</sub>
+<sub>The pictures use made-up music, files, PC parts and numbers. The pictures of widgets, panels, menus, monitors, settings, the clipboard history, the Recycle Bin and the Task Manager are Abur's own drawing placed over a sample background.</sub>
