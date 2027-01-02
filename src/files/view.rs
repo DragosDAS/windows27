@@ -232,7 +232,7 @@ impl Files {
     fn v_cell(&self, c: &Ctx, i: usize, b: R) {
         let (e, sel, hot, k) = (&self.ents[i], self.sel[i], self.hot == Some(i), self.strength(&self.ents[i]));
         let p = r(b.x, b.y, b.w, b.h - LABEL);
-        if self.thumbs.get(&e.path).is_some_and(|t| t.on && t.pic.is_some()) { self.v_pic(c, e, p); if hot && !sel { c.fill(p, 14., w(0.08)); c.line(p.inset(0.5), 13.5, 1., w(0.12)) } } else {
+        if self.thumbs.get(&e.path).is_some_and(|t| t.on && t.pic.is_some()) { c.fill(p, 14., w(0.05)); self.v_pic(c, e, p); if hot && !sel { c.fill(p, 14., w(0.08)); c.line(p.inset(0.5), 13.5, 1., w(0.12)) } } else {
             c.fill(p, 14., w(if hot { 0.095 } else { 0.05 }));
             if let Some(q) = self.icon_of(e, 62.) { c.sprite(q, r((p.x + (p.w - 62.) / 2.).round(), (p.y + (p.h - 62.) / 2.).round(), 62., 62.), 1., k) }
             c.line(p.inset(0.5), 13.5, 1., w(if hot { 0.2 } else { 0.1 }));
@@ -251,8 +251,10 @@ impl Files {
     /// Miniatura cu tot ce sta pe ea: semnul de redare si durata.
     pub fn v_pic(&self, c: &Ctx, e: &Ent, p: R) {
         let Some((t, q)) = self.thumbs.get(&e.path).and_then(|t| t.pic.as_ref().map(|q| (t, q))) else { return };
-        c.cover(q, p, 14., self.strength(e));
-        c.line(p.inset(0.5), 13.5, 1., w(0.1));
+        let o = p.hold(q.w as f32, q.h as f32);
+        let d = if o.w < p.w - 1. || o.h < p.h - 1. { 8. } else { 14. };
+        c.cover(q, o, d, self.strength(e));
+        c.line(o.inset(0.5), d - 0.5, 1., w(0.1));
         if !load::is_video(&load::ext(&e.name)) { return }
         let g = r(p.x + 8., p.y + p.h - 27., 18., 18.);
         c.icon('\u{F5B0}', r(g.x + 0.5, g.y + 1., g.w, g.h), 13., rgb(0x000000, 0.45)); c.icon('\u{F5B0}', g, 13., WHITE);
@@ -502,7 +504,9 @@ impl Files {
                 let pic = i.and_then(|i| i.pic.as_ref()).or_else(|| self.thumbs.get(&e.path).and_then(|t| t.pic.as_ref()));
                 match pic {
                     Some(q) => {
-                        c.cover(q, b, 14., 1.); c.line(b.inset(0.5), 13.5, 1., w(0.1));
+                        let o = b.hold(q.w as f32, q.h as f32);
+                        let d = if o.w < b.w - 1. || o.h < b.h - 1. { 8. } else { 14. };
+                        c.cover(q, o, d, 1.); c.line(o.inset(0.5), d - 0.5, 1., w(0.1));
                         if load::is_video(&load::ext(&e.name)) && !self.bin() {
                             let o = r(b.x + b.w / 2. - 25., b.y + 61., 50., 50.);
                             let h = c.hit(o, Act::F(F::Open));

@@ -33,6 +33,15 @@ pub const fn r(x: f32, y: f32, w: f32, h: f32) -> R { R { x, y, w, h } }
 impl R {
     pub fn has(&self, p: (f32, f32)) -> bool { p.0 >= self.x && p.0 < self.x + self.w && p.1 >= self.y && p.1 < self.y + self.h }
     pub fn inset(&self, d: f32) -> R { r(self.x + d, self.y + d, self.w - 2. * d, self.h - 2. * d) }
+    /// Locul unei imagini de `w`x`h` aici: toata, pe mijloc. Cand ar pierde doar o dunga la margine umple tot locul, iar una
+    /// mica nu e marita.
+    pub fn hold(&self, w: f32, h: f32) -> R {
+        let (a, b) = (self.w / w, self.h / h);
+        let k = a.min(b);
+        if k <= 1. && a.max(b) <= k * 1.1 { return *self }
+        let (w, h) = (w * k.min(1.), h * k.min(1.));
+        r(self.x + (self.w - w) / 2., self.y + (self.h - h) / 2., w, h)
+    }
     /// Partea comuna.
     fn meet(&self, b: R) -> R { let (x, y) = (self.x.max(b.x), self.y.max(b.y)); r(x, y, ((self.x + self.w).min(b.x + b.w) - x).max(0.), ((self.y + self.h).min(b.y + b.h) - y).max(0.)) }
     fn bits(&self) -> [f32; 4] { [self.x, self.y, self.w, self.h] }
@@ -1074,6 +1083,14 @@ impl Drop for Pics {
 mod tests {
     use super::*;
     fn map(v: &[(R, u64)]) -> Map { let mut m = Map::new(640., 480.); for (a, k) in v { m.add(*a, *k) } m }
+    #[test] fn pictures_are_held_whole() {
+        let a = r(10., 20., 240., 140.);
+        // aproape de forma locului: il umple
+        assert_eq!(a.hold(1920., 1080.).bits(), a.bits());
+        assert_eq!(a.hold(1000., 1000.).bits(), [60., 20., 140., 140.]);
+        // una mica ramane mica
+        assert_eq!(a.hold(40., 40.).bits(), [110., 70., 40., 40.]);
+    }
     #[test] fn redraws_only_what_changed() {
         let (a, b, c) = (r(40., 20., 50., 10.), r(500., 400., 60., 20.), r(0., 0., 640., 480.));
         let old = map(&[(c, 1), (a, 2), (b, 3)]);

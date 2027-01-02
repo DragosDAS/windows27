@@ -333,15 +333,19 @@ pub fn cloud(p: &Path) -> bool {
     c.push((l, y));
     y
 }
-fn thumb(p: &Path, px: u32, z: (u32, u32)) -> Option<Pix> {
+/// `all`: poza intreaga cat incape in `z`; altfel umple tot locul.
+fn thumb(p: &Path, px: u32, z: (u32, u32), all: bool) -> Option<Pix> {
     let f = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | if away(p) || cloud(p) { SIIGBF_INCACHEONLY } else { SIIGBF(0) };
-    unsafe { image(p, px, px, f).map(|i| cut(i, z)) }
+    unsafe { image(p, px, px, f).map(|i| {
+        let a = crate::gfx::r(0., 0., z.0 as f32, z.1 as f32).hold(i.w as f32, i.h as f32);
+        cut(i, if all { (a.w.round().max(1.) as u32, a.h.round().max(1.) as u32) } else { z })
+    }) }
 }
 /// Iconita mare, sau poza pe care o da fisierul despre el.
 pub fn big(p: &Path, px: u32, icon: bool) -> Option<Pix> { unsafe { image(p, px, px, if icon { SIIGBF_ICONONLY } else { SIIGBF_THUMBNAILONLY }) } }
 /// Miniatura, sau iconita daca fisierul n-are asa ceva.
 pub fn face(p: &Path, px: u32) -> (Option<Pix>, bool) {
-    if let Some(i) = (!p.is_dir()).then(|| thumb(p, px, (px, px))).flatten() { return (Some(i), true) }
+    if let Some(i) = (!p.is_dir()).then(|| thumb(p, px, (px, px), false)).flatten() { return (Some(i), true) }
     (unsafe { image(p, 96, 96, SIIGBF_ICONONLY) }, false)
 }
 fn toil(j: Job) {
@@ -349,7 +353,7 @@ fn toil(j: Job) {
         match j {
             Job::Icon(k, p, px) => { let i = if bin::is(&p) { bin::icon(px) } else { image(&p, px, px, SIIGBF_ICONONLY) }; post(Msg::Icon(k, px, i)) }
             Job::Thumb(p, t, px, z) => {
-                let pic = thumb(&p, px, z);
+                let pic = thumb(&p, px, z, true);
                 let len = if is_video(&ext(&p.to_string_lossy())) && !cloud(&p) && !away(&p) { item(&p).and_then(|i| i.GetUInt64(&PKEY_Media_Duration).ok()).unwrap_or(0) } else { 0 };
                 post(Msg::Thumb(p, t, pic, len / 10_000_000))
             }
@@ -361,7 +365,7 @@ fn toil(j: Job) {
 unsafe fn item(p: &Path) -> Option<IShellItem2> { let u = sys::wide(&p.to_string_lossy()); SHCreateItemFromParsingName(PCWSTR(u.as_ptr()), None).ok() }
 pub fn mmss(s: u64) -> String { if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 unsafe fn info(p: &Path, px: u32, z: (u32, u32)) -> Info {
-    let mut o = Info { rows: vec![], pic: if p.is_dir() { None } else { thumb(p, px, z) } };
+    let mut o = Info { rows: vec![], pic: if p.is_dir() { None } else { thumb(p, px, z, true) } };
     let e = ext(&p.to_string_lossy());
     if cloud(p) || away(p) || p.is_dir() { return o }
     let Some(i) = item(p) else { return o };
