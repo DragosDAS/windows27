@@ -24,7 +24,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
 | **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
-| **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. |
+| **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. The screen (resolution, scale, refresh rate) and the desktop background are there too. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
 
 ### The dock

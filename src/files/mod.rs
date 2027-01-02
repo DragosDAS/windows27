@@ -97,6 +97,8 @@ impl Default for Cfg { fn default() -> Self { Cfg { pos: None, max: false, panel
 /// Pentru fereastra de setari: 0 aceeasi vedere peste tot, 1 lista in loc de iconite, 2 panoul cu detalii.
 pub fn pref(i: u8) -> bool { let c = Cfg::load(); match i { 0 => c.same, 1 => c.list(), _ => c.panel } }
 pub fn pref_set(i: u8, on: bool) { let mut c = Cfg::load(); match i { 0 => c.same = on, 1 => c.list = Some(on), _ => c.panel = on } c.save() }
+/// Poza mica a unui fisier, taiata la marimea ceruta.
+pub fn face(p: &Path, z: (u32, u32)) -> Option<crate::gfx::Pix> { load::thumb(p, z.0.max(z.1) * 2, z, false) }
 pub fn hidden() -> bool { load::hidden_shown().0 }
 pub use load::hidden_set;
 impl Cfg {

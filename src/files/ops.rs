@@ -340,7 +340,7 @@ unsafe fn relay(c: &IContextMenu, m: u32, w: usize, l: isize) {
     else if let Ok(c) = c.cast::<IContextMenu2>() { let _ = c.HandleMenuMsg(m, WPARAM(w), LPARAM(l)); }
 }
 /// Ce facem noi insine, mai sus in meniu. Cu Shift apasat raman si ale Windows-ului.
-const DROP: [&str; 18] = ["open", "cut", "copy", "paste", "delete", "rename", "properties", "pintohome", "unpinfromhome", "pintostartscreen", "copyaspath", "refresh", "undo", "redo", "opennewwindow", "opennewtab", "explore", "windows.modernshare"];
+const DROP: [&str; 20] = ["open", "cut", "copy", "paste", "delete", "rename", "properties", "pintohome", "unpinfromhome", "pintostartscreen", "copyaspath", "refresh", "undo", "redo", "opennewwindow", "opennewtab", "explore", "windows.modernshare", "display", "personalize"];
 unsafe fn name(c: &IContextMenu, n: usize, what: u32) -> String {
     let mut b = [0u16; 260];
     c.GetCommandString(n, what, None, PSTR(b.as_mut_ptr() as _), 259).map(|_| PCWSTR(b.as_ptr()).to_string().unwrap_or_default()).unwrap_or_default()

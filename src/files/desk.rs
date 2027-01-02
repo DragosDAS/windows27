@@ -176,12 +176,14 @@ unsafe fn show(d: &Lazy, g: &Gfx, own: HWND, at: POINT, i: Option<i32>, v: Vec<P
     let draw: menu::G = &|f| f(g);
     let Some(i) = i.filter(|_| !v.is_empty()) else {
         let sub = |k: isize, s: &str, c| Row { sub: Some((k, 0)), ..row(0, s, c, "") };
-        let m = vec![sub(VIEW, "View", '\u{E8A9}'), sub(SORT, "Sort by", '\u{E8CB}'), row(0, "Refresh", '\u{E72C}', ""), gap(), row(1, "New folder", '\u{E8F4}', ""), Row { off: !ops::can_paste(), ..row(2, "Paste", '\u{E77F}', "") }];
+        let m = vec![sub(VIEW, "View", '\u{E8A9}'), sub(SORT, "Sort by", '\u{E8CB}'), row(0, "Refresh", '\u{E72C}', ""), gap(), row(1, "New folder", '\u{E8F4}', ""), Row { off: !ops::can_paste(), ..row(2, "Paste", '\u{E77F}', "") },
+            gap(), row(3, "Display settings", '\u{E7F4}', ""), row(4, "Personalize", '\u{E771}', "")];
         let was = listed(&dir);
         match ops::menu_with(draw, own, at, &[], Path::new(ops::DESK), m, false, &|k| d.as_ref().map_or(vec![], |d| d.sub(k))) {
             Some(0) => if let Some(d) = &**d { let _ = d.s.Refresh(); },
             Some(1) => match ops::new_dir(&dir) { Ok(p) => if let Some(d) = &**d { d.name_new(&p, at) }, Err(e) => crate::log(&format!("desktop: {e}")) },
             Some(2) => { ops::verb(own, &[], Path::new(ops::DESK), "paste"); return true }
+            Some(n @ 3..=4) => crate::setup::open(if n == 3 { "display" } else { "personalize" }),
             Some(n) => if let Some(d) = &**d { d.arrange(n) },
             None if ops::RAN.load(SeqCst) => {
                 // ceva facut din „New”: numele se scrie pe loc

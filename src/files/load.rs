@@ -334,7 +334,7 @@ pub fn cloud(p: &Path) -> bool {
     y
 }
 /// `all`: poza intreaga cat incape in `z`; altfel umple tot locul.
-fn thumb(p: &Path, px: u32, z: (u32, u32), all: bool) -> Option<Pix> {
+pub fn thumb(p: &Path, px: u32, z: (u32, u32), all: bool) -> Option<Pix> {
     let f = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | if away(p) || cloud(p) { SIIGBF_INCACHEONLY } else { SIIGBF(0) };
     unsafe { image(p, px, px, f).map(|i| {
         let a = crate::gfx::r(0., 0., z.0 as f32, z.1 as f32).hold(i.w as f32, i.h as f32);

@@ -31,12 +31,12 @@ const ALL: [How; 9] = [
 ];
 pub const COUNT: usize = ALL.len();
 
-fn read(k: &str, n: &str) -> Option<u32> {
+pub fn read(k: &str, n: &str) -> Option<u32> {
     let (k, n, mut v, mut z) = (sys::wide(k), sys::wide(n), 0u32, 4u32);
     unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut z)) }.is_ok().then_some(v)
 }
 /// Fara valoare, Windows se poarta ca la inceput.
-fn write(k: &str, n: &str, v: Option<u32>) {
+pub fn write(k: &str, n: &str, v: Option<u32>) {
     let (k, n) = (sys::wide(k), sys::wide(n));
     unsafe { let _ = match v { Some(v) => RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), REG_DWORD.0, Some(&v as *const _ as _), 4), None => RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr())) }; }
 }
