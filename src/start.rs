@@ -59,7 +59,7 @@ impl App {
         self.start.hover = None;
         self.draw(K::Start);
         let b = &self.bays[self.pop];
-        let at = if b.has { b.perch(self.tw, b.along(b.zone(self.tw)), w, h, (8. * s) as i32) } else { ((m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2) };
+        let at = if b.has { b.perch(self.tw, b.middle(self.tw), w, h, (8. * s) as i32) } else { ((m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2) };
         let root = if b.has { b.side.root() } else { (0.5, 0.5) };
         self.start.place(at.0, at.1, HWND_TOPMOST);
         let _ = self.start.pop(&self.g, true, 220, root);

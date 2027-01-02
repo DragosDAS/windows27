@@ -59,6 +59,56 @@ pub fn choose(dev: &str) -> Result<()> {
     }
 }
 
+// ---------- volumul fiecarei aplicatii ----------
+enum Knob { End(End), One(ISimpleAudioVolume) }
+/// Un program care are sunet, cu toate legaturile lui, pe orice iesire. `exe` gol: sunetele Windows; `ALL`: tot sunetul.
+pub struct Voice { pub exe: String, pub name: String, pub vol: f32, pub mute: bool, knobs: Vec<Knob> }
+pub const ALL: &str = "*";
+impl Voice {
+    pub fn set(&mut self, v: f32) {
+        let v = v.clamp(0., 1.);
+        for k in &self.knobs { match k { Knob::End(e) => e.set(v), Knob::One(x) => unsafe { let _ = x.SetMasterVolume(v, std::ptr::null()); } } }
+        self.vol = v;
+        if v > 0. && self.mute { self.set_mute(false) }
+    }
+    pub fn set_mute(&mut self, on: bool) {
+        for k in &self.knobs { match k { Knob::End(e) => e.set_mute(on), Knob::One(x) => unsafe { let _ = x.SetMute(on, std::ptr::null()); } } }
+        self.mute = on;
+    }
+}
+/// Intai tot sunetul, apoi programele dupa nume, la urma sunetele Windows. `name`: cum se cheama un program.
+pub fn voices(mut name: impl FnMut(&str) -> String) -> Vec<Voice> {
+    let mut v: Vec<(Voice, bool)> = vec![];
+    let mut go = || -> Result<()> {
+        unsafe {
+            let c = all()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            for i in 0..c.GetCount()? {
+                // o iesire care nu raspunde nu le ascunde pe celelalte
+                let Ok(s) = c.Item(i).and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)).and_then(|m| m.GetSessionEnumerator()) else { continue };
+                for j in 0..s.GetCount().unwrap_or(0) {
+                    let Ok(x) = s.GetSession(j).and_then(|x| x.cast::<IAudioSessionControl2>()) else { continue };
+                    let st = x.GetState().unwrap_or(AudioSessionStateExpired);
+                    if st == AudioSessionStateExpired { continue }
+                    let exe = if x.IsSystemSoundsSession() == windows::Win32::Foundation::S_OK { String::new() } else { match crate::sys::exe_of(x.GetProcessId().unwrap_or(0)) { e if e.is_empty() => continue, e => e } };
+                    let Ok(k) = x.cast::<ISimpleAudioVolume>() else { continue };
+                    let (vol, mute, on) = (k.GetMasterVolume().unwrap_or(1.), k.GetMute().is_ok_and(|b| b.as_bool()), st == AudioSessionStateActive);
+                    match v.iter_mut().find(|o| crate::sys::same(&o.0.exe, &exe)) {
+                        // se vede volumul celei care chiar canta acum
+                        Some((o, was)) => { o.knobs.push(Knob::One(k)); if on && !*was { (o.vol, o.mute, *was) = (vol, mute, true) } }
+                        None => { let name = if exe.is_empty() { "Windows sounds".into() } else { name(&exe) }; v.push((Voice { exe, name, vol, mute, knobs: vec![Knob::One(k)] }, on)) }
+                    }
+                }
+            }
+            Ok(())
+        }
+    };
+    let _ = go();
+    let mut v: Vec<Voice> = v.into_iter().map(|x| x.0).collect();
+    v.sort_by_key(|x| (x.exe.is_empty(), x.name.to_lowercase(), x.exe.to_lowercase()));
+    if let Some(e) = out() { v.insert(0, Voice { exe: ALL.into(), name: "Everything".into(), vol: e.vol(), mute: e.mute(), knobs: vec![Knob::End(e)] }) }
+    v
+}
+
 // Radiourile raspund greu: se cheama numai de pe alt fir.
 fn radios() -> Result<Vec<Radio>> { let _ = Radio::RequestAccessAsync()?.join()?; Ok(Radio::GetRadiosAsync()?.join()?.into_iter().collect()) }
 pub fn radio() -> Radios {

@@ -34,6 +34,8 @@ widgets and file window, written in Rust and made to use as little of your PC as
 
 **Any edge, any size.** The dock can sit at the bottom, at the top, on the left or on the right, and Start, the calendar and the other panels open next to it.
 
+**Or the whole edge.** Turn on **Full-size dock** in the settings and it runs from one end of the screen to the other, like the Windows taskbar, and maximized windows stop at it.
+
 **Drop files on it.** Drag a file to the edge of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
 a moment and the app's window comes to the front, so you can drop it exactly where you want.
 
@@ -129,7 +131,8 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 - **Desktop**: which widgets you see, how big they are, and a lock so they don't move by mistake.
 - **Clock and weather**: 24 or 12 hours, the first day of the week, your city, Celsius or Fahrenheit.
 - **Hidden panel**: on or off, how long you wait for it and the tab it opens on.
-- **Keyboard and sound**: Alt+Tab, every shortcut Abur takes over, and how much each step changes the volume. Turn one off and the Windows one is back.
+- **Keyboard**: Alt+Tab and every shortcut Abur takes over. Turn one off and the Windows one is back.
+- **Sound**: the volume of each app that plays something, who shows the volume keys, and how much each step changes.
 - **Files**: what opens in Abur instead of File Explorer, and how the file window looks.
 - **Look**: accent color, blur, darkness of the glass, and faster or no animations.
 - **General**: updates, **Start with Windows**, and a reset for everything. Each page has its own reset too.

@@ -3,12 +3,13 @@
 //! celei din Explorer: tinem minte ce trece pe aici si dam totul mai departe, deci Windows ramane la zi.
 //! Are firul ei, ca o aplicatie sa nu astepte niciodata dupa desenele noastre.
 use crate::{app, gfx::Pix, sys};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, Ordering::*};
 use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_SETPOS, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Default, PartialEq)]
@@ -48,6 +49,17 @@ pub fn front() {
     let h = WND.load(SeqCst);
     if h != 0 { unsafe { let _ = SetWindowPos(HWND(h as _), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
 }
+const PLACE: u32 = 0xBFF0;
+static BAR: AtomicPtr<APPBARDATA> = AtomicPtr::new(std::ptr::null_mut());
+/// Cere un loc la marginea ecranului. Prin fereastra noastra, Explorer raspunde "da" si nu face nimic: memoria comuna e
+/// a procesului nostru, nu a lui. Asa ca firul ei se da o clipa in spatele barei lui.
+pub fn claim(d: &mut APPBARDATA) {
+    let h = WND.load(SeqCst);
+    if h == 0 { unsafe { SHAppBarMessage(ABM_SETPOS, d); } return }
+    BAR.store(d, SeqCst);
+    unsafe { SendMessageW(HWND(h as _), PLACE, None, None); }
+    BAR.store(std::ptr::null_mut(), SeqCst);
+}
 pub fn close() { let h = WND.swap(0, SeqCst); if h != 0 { unsafe { let _ = SendMessageW(HWND(h as _), WM_CLOSE, None, None); } } }
 
 unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -62,6 +74,15 @@ unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_TIMER => { front(); if EARLY.fetch_add(1, SeqCst) > 200 { let _ = KillTimer(Some(h), 1); } return LRESULT(0) }
         WM_CLOSE => { let _ = DestroyWindow(h); return LRESULT(0) }
         WM_DESTROY => { PostQuitMessage(0); return LRESULT(0) }
+        PLACE => {
+            let d = BAR.swap(std::ptr::null_mut(), SeqCst);
+            if !d.is_null() {
+                let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                SHAppBarMessage(ABM_SETPOS, d);
+                front();
+            }
+            return LRESULT(0);
+        }
         WM_COMMAND => return forward(m, w, l),
         _ if m >= WM_USER && m < 0xC000 => return forward(m, w, l),
         _ => {}

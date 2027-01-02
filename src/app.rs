@@ -101,7 +101,7 @@ enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Ico
 const KS: [K; 21] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal, K::News, K::Hover, K::Wx];
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out, News, Show, HoverGone, Load, Move, Sharp }
+enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out, News, Show, HoverGone, Load, Move, Sharp, Room }
 
 struct Ev { k: K, h: HWND, m: u32, w: usize, l: isize }
 thread_local! { static Q: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) } }
@@ -427,8 +427,8 @@ impl App {
         for i in 1..5 { unsafe { let _ = UnregisterHotKey(Some(self.ctl), i); } }
         let swap = self.swap;
         // daca Explorer e blocat nu inghetam odata cu el: iesim, iar paznicul pune bara la loc cand isi revine
-        let (h, (tx, rx)) = (self.ctl.0 as isize, std::sync::mpsc::channel());
-        std::thread::spawn(move || { sys::appbar(HWND(h as _), A_BAR, false); if !swap { sys::restore() } let _ = tx.send(()); });
+        let (h, kept, (tx, rx)) = (self.ctl.0 as isize, self.bays.iter().filter_map(|b| b.kept()).collect::<Vec<_>>(), std::sync::mpsc::channel());
+        std::thread::spawn(move || { for b in kept { sys::claim(HWND(b as _), 0, true, None) } sys::appbar(HWND(h as _), A_BAR, false); if !swap { sys::restore() } let _ = tx.send(()); });
         // intre timp raspundem la ce ne intreaba el, altfel ne-am astepta unul pe altul
         for _ in 0..100 { if rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok() { break } unsafe { let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE); } }
     }
@@ -574,7 +574,7 @@ impl App {
                 6 => self.call(HWND(e.l as _), e.w as u32 & 0x8000 != 0),
                 _ => {}
             },
-            (K::Ctl, m) if m == self.m_tb => { sys::taskbar_keep(); self.rescreen(); let h = ASK.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
+            (K::Ctl, m) if m == self.m_tb => { sys::taskbar_keep(); for b in &mut self.bays { b.lost() } timer(self.ctl, T::Room, 250); self.rescreen(); let h = ASK.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
             (K::Ctl, m) if m == opts::msg() => self.told(e.w, e.l),
             (K::Trig, WM_MOUSEMOVE) => if !self.open || self.bays[self.top].trig != e.h { timer(self.ctl, T::Dwell, opts::n(S::PanelWait) as u32) },
             // mouse-ul pus de probe chiar e peste fereastra, oricat ar spune Windows ca nu
@@ -723,6 +723,7 @@ impl App {
             x if x == T::Stats as usize => self.stat_tick(),
             x if x == T::Move as usize => self.moved(),
             x if x == T::Sharp as usize => self.sharpen(),
+            x if x == T::Room as usize => self.room(),
             x if x == T::Dwell as usize => if opts::on(S::Panel) && !sys::button_down() && self.bays.iter().any(|b| b.cov != Cover::Fullscreen && under(b.trig)) { self.panel_open() },
             x if x == T::Blink as usize => if self.field().shown.get() {
                 self.lit = !self.lit;
@@ -885,7 +886,7 @@ impl App {
                 if let Some(on) = r { *on = !*on; let v = *on; std::thread::spawn(move || { sound::radio_set(wifi, v); post(Ui::Radio(sound::radio())) }); }
                 self.draw(K::Sound);
             }
-            Act::Mixer => { self.fly_close(); sys::open("ms-settings:apps-volume") }
+            Act::Mixer => { self.fly_close(); crate::setup::open("sound") }
             Act::Sets => { self.fly_close(); sys::open("ms-settings:"); self.start_close(false) }
             Act::Play => { let _ = self.tx.send(Toggle); }
             Act::Prev => { let _ = self.tx.send(Prev); }
@@ -1013,7 +1014,7 @@ impl App {
         for i in 0..self.bays.len() {
             let (c, peek) = (self.bays[i].cov, self.bays[i].peek);
             let has = self.bays[i].has && self.away_to.is_none();
-            let up = has && (peek || match opts::n(S::Hide) { 0 => c == Cover::None, 1 => c != Cover::Fullscreen, _ => false });
+            let up = has && (peek || match hide() { 0 => c == Cover::None, 1 => c != Cover::Fullscreen, _ => false });
             self.dock_show(i, up);
             self.strip(self.bays[i].foot, has && !up, true);
             // sub panoul deschis ramane unde e, ca sa nu ii acopere marginea
@@ -1235,6 +1236,14 @@ impl App {
             b.settle(&self.g, self.side, self.dw, self.tw, !self.moving);
             b.strips(low);
         }
+        timer(self.ctl, T::Room, 250);
+    }
+    /// Dockul intreg care nu se ascunde isi cere locul. Abia dupa ce s-a linistit: fiecare schimbare misca toate
+    /// ferestrele maximizate.
+    fn room(&mut self) {
+        stop(self.ctl, T::Room);
+        let (tw, on) = (self.tw, full() && hide() == 1);
+        for b in &mut self.bays { let a = (on && b.has).then(|| b.zone(tw)); b.keep(a) }
     }
     fn homes(&self) {
         let mut h = HOME.lock().unwrap();

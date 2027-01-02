@@ -22,6 +22,8 @@ macro_rules! sets {
 sets! {
     // dock: marimea in procente, latura (jos, sus, stanga, dreapta), locul pe latura, distante in puncte
     Size = 100, 70, 160; Side = 0, 0, 3; Align = 1, 0, 2; Gap = 6, 0, 40; Space = 12, 4, 32; Round = 17, 0, 26;
+    // dock cat toata latura, ca bara Windows; `Tuck`: cel intreg se ascunde pana il chemi
+    Full = 0, 0, 1; Tuck = 0, 0, 1;
     // 0 se ascunde sub ferestre, 1 e mereu la vedere, 2 e mereu ascuns; asteptarile sunt in milisecunde
     Hide = 0, 0, 2; Wait = 90, 0, 1000; Over = 1, 0, 1; Mons = 0, 0, 1;
     BStart = 1, 0, 1; BFind = 1, 0, 1; BTray = 1, 0, 1; BSound = 1, 0, 1; BClock = 1, 0, 1;
