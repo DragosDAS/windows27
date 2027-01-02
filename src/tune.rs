@@ -82,6 +82,7 @@ impl App {
         if any(&[Lyrics]) { self.lyr.clear(); self.lyr_for.clear() }
         if any(&[Rest, Lyrics, Music]) { self.media_tick() }
         if any(&[Hot, VolKeys]) { self.hot_keys() }
+        if any(&[WinV]) { if opts::on(WinV) { clip::start() } else { self.clips_close(true); clip::stop() } }
         if any(&[Bin]) { sys::bin_ours(opts::on(Bin)) }
         if any(&[Check]) { self.news_minute() }
     }

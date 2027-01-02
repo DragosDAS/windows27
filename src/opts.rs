@@ -39,7 +39,7 @@ sets! {
     // panoul ascuns
     Panel = 1, 0, 1; PanelWait = 160, 0, 1000; PanelEdge = 0, 0, 1; PanelTab = 0, 0, 3;
     // taste si sunet
-    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
+    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; WinV = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
     // fisiere
     Folders = 1, 0, 1; Picker = 1, 0, 1; Bin = 1, 0, 1; Tabs = 1, 0, 1;
     // aspect: cat de inchisa e sticla, in procente din cea obisnuita

@@ -15,6 +15,7 @@ impl App {
         let n = self.sw.cards.len();
         match k {
             Key::Tasks => { if self.menu.on { self.start_close(false) } crate::task::open() }
+            Key::Clips => self.clips_key(),
             // in ordinea din dock; dupa ultima iconita nu e nimic de facut
             Key::Nth => if at % 100 < self.items.len() {
                 if self.menu.on { self.start_close(false) }

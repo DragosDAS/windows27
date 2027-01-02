@@ -4,7 +4,7 @@ mod ask;
 mod bin;
 pub mod desk;
 mod load;
-mod pic;
+pub mod pic;
 mod peek;
 pub mod ops;
 mod places;

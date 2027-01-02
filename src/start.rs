@@ -38,6 +38,7 @@ impl App {
         #[cfg(feature = "probe")]
         let t = std::time::Instant::now();
         if self.search.shown.get() { self.search_close() }
+        self.clips_close(false);
         self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false);
         self.host = K::Start;
         self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;

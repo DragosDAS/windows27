@@ -1,7 +1,7 @@
 //! Starea aplicatiei si toate ecranele. Nimic nu se deseneaza fara un motiv.
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, media, net, opts, opts::S, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
+use crate::{apps, clip, media, net, opts, opts::S, sound, stats::Stats, sys, sys::Cover, tools, tray, update};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[path = "start.rs"]
 mod start;
+#[path = "clips.rs"]
+mod clips;
 #[path = "switch.rs"]
 mod switch;
 #[path = "lift.rs"]
@@ -49,6 +51,8 @@ pub enum Act {
     Pin(usize), Row(usize), Dir(u8), Power(u8), Me, Roll, Win(usize), Shut(usize),
     /// fereastra aleasa sau inchisa din imaginile de deasupra dockului
     Pick(usize), End(usize),
+    /// istoricul clipboardului: lipeste, fixeaza, sterge, goleste
+    Clip(usize), Keep(usize), Drop(usize), Wipe,
     /// fereastra de fisiere
     F(crate::files::F),
     /// fereastra de setari, si ce apesi in ea
@@ -60,6 +64,7 @@ pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
     Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
     Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), Files(u32, Vec<PathBuf>), Dl(f32, String), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
+    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix),
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -99,8 +104,8 @@ fn rest() -> u64 { opts::n(S::Rest) as u64 * 60_000 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(isize)]
-enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky, Cal, News, Hover, Wx }
-const KS: [K; 21] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal, K::News, K::Hover, K::Wx];
+enum K { Ctl = 1, Trig, Foot, Dock, Tip, Panel, Search, Clock, Stats, Music, Icons, Sound, Vol, Start, Switch, Pics, Sky, Cal, News, Hover, Wx, Clips }
+const KS: [K; 22] = [K::Ctl, K::Trig, K::Foot, K::Dock, K::Tip, K::Panel, K::Search, K::Clock, K::Stats, K::Music, K::Icons, K::Sound, K::Vol, K::Start, K::Switch, K::Pics, K::Sky, K::Cal, K::News, K::Hover, K::Wx, K::Clips];
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum T { Minute = 1, Stats, Dwell, Leave, Hide, Media, Check, Trim, Trig, Arm, Foot, Peek, DockHide, Fly, Osd, Blink, Switch, Hold, Gone, Lift, Screen, Out, News, Show, HoverGone, Load, Move, Sharp, Room }
@@ -170,10 +175,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_ERASEBKGND => return LRESULT(1),
         // BeginPaint, nu ValidateRect: altfel Windows cere desenul la nesfarsit pentru marginile invizibile
         WM_PAINT => { let mut p = PAINTSTRUCT::default(); BeginPaint(h, &mut p); let _ = EndPaint(h, &p); return LRESULT(0) }
-        WM_MOUSEACTIVATE if !matches!(k, K::Search | K::Start) => return LRESULT(MA_NOACTIVATE as isize),
-        WM_SETCURSOR if matches!(k, K::Search | K::Start) && over_field(h) => { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()); return LRESULT(1) }
+        WM_MOUSEACTIVATE if !matches!(k, K::Search | K::Start | K::Clips) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR if matches!(k, K::Search | K::Start | K::Clips) && over_field(h) => { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()); return LRESULT(1) }
         WM_SETCURSOR => { SetCursor(LoadCursorW(None, IDC_ARROW).ok()); return LRESULT(1) }
-        WM_CLOSE if k != K::Ctl => { if matches!(k, K::Search | K::Start) { push(k, h, m, 0, 0) } return LRESULT(0) }
+        WM_CLOSE if k != K::Ctl => { if matches!(k, K::Search | K::Start | K::Clips) { push(k, h, m, 0, 0) } return LRESULT(0) }
         WM_SETTINGCHANGE => { if k == K::Ctl { push(k, h, m, w.0, 0) } return LRESULT(0) }
         WM_ENDSESSION => if w.0 != 0 { sys::restore() },
         WM_MOUSEMOVE => {
@@ -271,8 +276,8 @@ const DESK: [K; 3] = [K::Clock, K::Stats, K::Music];
 /// deasupra dockului; `top`: cel cu panoul de sus.
 struct App {
     g: Gfx, cfg: Cfg, ctl: HWND, bays: Vec<Bay>, cur: usize, pop: usize, top: usize, dw: f32, loc: HWINEVENTHOOK,
-    tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, hover_w: Glass, cal: Glass, wx: Glass, month: i32, out: [bool; 3], pics: HWND, sheet: HWND, air: HWND, lift: Option<lift::Lift>,
-    menu: start::Menu, sw: switch::Switch, hov: hover::Hover, load: Option<ferry::Load>, host: K, listed: u64,
+    tip: Glass, panel: Glass, search: Glass, clock: Glass, stats: Glass, music: Glass, icons_w: Glass, sound_w: Glass, vol_w: Glass, start: Glass, switch_w: Glass, hover_w: Glass, cal: Glass, wx: Glass, clips_w: Glass, month: i32, out: [bool; 3], pics: HWND, sheet: HWND, air: HWND, lift: Option<lift::Lift>,
+    menu: start::Menu, sw: switch::Switch, hov: hover::Hover, clips: clips::Clips, load: Option<ferry::Load>, host: K, listed: u64,
     /// ferestrele care te cheama si pe care nu le-ai deschis inca
     calls: HashSet<isize>,
     fly: Option<K>, away: u8, ico: Vec<tray::Shown>, last: (usize, u64), end: Option<sound::End>, mic: Option<sound::End>, devs: Vec<sound::Dev>, radio: sound::Radios, lvl: (f32, bool, bool),
@@ -325,6 +330,7 @@ pub fn run() -> Result<()> {
         let cal = mk(K::Cal, na | WS_EX_TOPMOST, 280., 278., 20.)?;
         let wx = mk(K::Wx, na | WS_EX_TOPMOST, 8., 8., 22.)?;
         let start = mk(K::Start, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, 8., 8., 22.)?;
+        let clips_w = mk(K::Clips, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST, 8., 8., 20.)?;
         let mut switch_w = mk(K::Switch, na | WS_EX_TOPMOST, 8., 8., 24.)?;
         switch_w.veil = 0.62;
         let mut hover_w = mk(K::Hover, na | WS_EX_TOPMOST, 8., 8., 18.)?;
@@ -334,8 +340,8 @@ pub fn run() -> Result<()> {
         ferry::open(hover_w.hwnd, K::Hover);
         crate::mem("ferestre");
         let mut a = App {
-            g, cfg, ctl, bays: vec![], cur: 0, pop: 0, top: 0, dw: 400., loc: HWINEVENTHOOK::default(), tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, hover_w, cal, wx, month: 0, out: [false; 3], pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, sheet: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
-            menu: Default::default(), sw: Default::default(), hov: Default::default(), load: None, host: K::Search, listed: 0, calls: HashSet::new(),
+            g, cfg, ctl, bays: vec![], cur: 0, pop: 0, top: 0, dw: 400., loc: HWINEVENTHOOK::default(), tip, panel, search, clock, stats, music, icons_w, sound_w, vol_w, start, switch_w, hover_w, cal, wx, clips_w, month: 0, out: [false; 3], pics: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, sheet: window(K::Pics, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, air: window(K::Sky, na | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED)?, lift: None,
+            menu: Default::default(), sw: Default::default(), hov: Default::default(), clips: Default::default(), load: None, host: K::Search, listed: 0, calls: HashSet::new(),
             fly: None, away: 0, ico: vec![], last: (0, 0), end: None, mic: None, devs: vec![], radio: Default::default(), lvl: (0., false, false),
             apps: vec![], items: vec![], mv: vec![], gone: vec![], tw: 400., moving: false, dirty: false, then: std::time::Instant::now(), press: None, drag: None, icons: HashMap::new(), asked: HashSet::new(),
             now: None, art: None, lyr: vec![], lyr_for: String::new(), tx: media::start(),
@@ -353,7 +359,7 @@ pub fn run() -> Result<()> {
         let mut m = MSG::default();
         while !a.quit {
             // cat se misca ceva desenam in ritmul ecranului; in rest dormim pana vine un mesaj
-            if a.moving || a.menu.live || a.hov.live || !a.glide.is_empty() {
+            if a.moving || a.menu.live || a.hov.live || a.clips.live || !a.glide.is_empty() {
                 if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { a.frame(); let _ = DwmFlush(); continue }
             } else if !GetMessageW(&mut m, None, 0, 0).as_bool() { break }
             if m.message == WM_QUIT { break }
@@ -421,6 +427,7 @@ impl App {
         crate::mem("gata");
         tray::start();
         crate::keys::start();
+        if opts::on(S::WinV) { clip::start() }
         timer(self.ctl, T::Trim, 5_000);
     }
     fn end(&mut self) {
@@ -472,7 +479,7 @@ impl App {
         let now = sys::monitors();
         if now.is_empty() || now.len() == self.bays.len() && now.iter().zip(&self.bays).all(|(a, b)| *a == b.mon) { return self.recheck() }
         if self.drag.is_some() { self.drag_end() }
-        self.switch_end(); self.start_close(false); self.search_close(); self.panel_close(); self.fly_close(); self.hover_close(); self.tip.show(false); self.vol_w.show(false);
+        self.switch_end(); self.start_close(false); self.search_close(); self.clips_close(false); self.panel_close(); self.fly_close(); self.hover_close(); self.tip.show(false); self.vol_w.show(false);
         self.layout();
         self.want_icons(self.items.iter().map(|i| i.key.clone()).collect(), 32);
         self.homes();
@@ -492,7 +499,7 @@ impl App {
         self.widgets();
     }
     fn glass(&mut self, k: K) -> Option<&mut Glass> {
-        Some(match k { K::Dock => &mut self.bays[self.cur].dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Hover => &mut self.hover_w, K::Cal => &mut self.cal, K::Wx => &mut self.wx, K::News => return self.news_w.as_mut(), _ => return None })
+        Some(match k { K::Dock => &mut self.bays[self.cur].dock, K::Tip => &mut self.tip, K::Panel => &mut self.panel, K::Search => &mut self.search, K::Clock => &mut self.clock, K::Stats => &mut self.stats, K::Music => &mut self.music, K::Icons => &mut self.icons_w, K::Sound => &mut self.sound_w, K::Vol => &mut self.vol_w, K::Start => &mut self.start, K::Switch => &mut self.switch_w, K::Hover => &mut self.hover_w, K::Cal => &mut self.cal, K::Wx => &mut self.wx, K::Clips => &mut self.clips_w, K::News => return self.news_w.as_mut(), _ => return None })
     }
     fn on_widget(&self, k: K) -> bool { opts::on(of(k)) }
 
@@ -545,7 +552,7 @@ impl App {
                     if unsafe { IsWindowVisible(g.hwnd).as_bool() } { glass += &format!("STICLA {:x} {} {} {} {} {}\n", g.hwnd.0 as usize, w.left + (g.lead * g.s) as i32, w.top + (g.pad * g.s) as i32, (g.w * g.s) as i32, (g.h * g.s) as i32, n.split(' ').next().unwrap()) }
                 };
                 for (i, b) in self.bays.iter().enumerate() { put(format!("dock{i} on={} peek={} acoperit={:?}", b.on, b.peek, b.cov), &b.dock) }
-                for (n, g) in [("panou", &self.panel), ("cautare", &self.search), ("start", &self.start), ("icoane", &self.icons_w), ("sunet", &self.sound_w), ("volum", &self.vol_w), ("alttab", &self.switch_w), ("ferestre", &self.hover_w), ("eticheta", &self.tip), ("ceas", &self.clock), ("stare", &self.stats), ("muzica", &self.music), ("calendar", &self.cal), ("vreme", &self.wx)] { put(n.into(), g) }
+                for (n, g) in [("panou", &self.panel), ("cautare", &self.search), ("start", &self.start), ("icoane", &self.icons_w), ("sunet", &self.sound_w), ("volum", &self.vol_w), ("alttab", &self.switch_w), ("ferestre", &self.hover_w), ("eticheta", &self.tip), ("ceas", &self.clock), ("stare", &self.stats), ("muzica", &self.music), ("calendar", &self.cal), ("vreme", &self.wx), ("copiate", &self.clips_w)] { put(n.into(), g) }
                 if let Some(g) = &self.news_w { put("nou".into(), g) }
                 for (i, x) in self.items.iter().enumerate() { s += &format!("ITEM {i} {} ferestre={} cheama={}\n", x.name, x.wins.len(), x.wins.iter().any(|h| self.calls.contains(&(h.0 as isize)))) }
                 for (i, x) in self.res.iter().enumerate() { s += &match x { Res::Set => format!("REZ {i} setari\n"), Res::Calc(a, b) => format!("REZ {i} calcul {a} | {b}\n"), Res::App(a) => format!("REZ {i} app {}\n", self.apps[*a].name), Res::File(p) => format!("REZ {i} fisier {} iconita={:?}\n", p.display(), self.icons.get(&*p.to_string_lossy()).map(|x| x.is_some())), Res::Web => format!("REZ {i} web\n") } }
@@ -605,9 +612,9 @@ impl App {
             (K::Dock, WM_MOUSEMOVE) if self.drag.is_some() => self.drag_move(self.on_line(self.dock().pt(e.l)), e.w & 1 != 0),
             // tragem de volum
             (K::Sound, WM_MOUSEMOVE) if self.down == Some((K::Sound, Act::Vol)) && e.w & 1 != 0 => self.volume(vol_at(self.sound_w.pt(e.l).0)),
-            (K::Search | K::Start, WM_MOUSEMOVE) if self.pull => if e.w & 1 != 0 { let i = self.under(e.l); self.q.set(i, true); self.edited(false) } else { self.let_go() },
-            (K::Search | K::Start, WM_LBUTTONUP) if self.pull => self.let_go(),
-            (K::Search | K::Start, WM_LBUTTONDOWN) if self.field().pt(e.l).1 < 60. => {
+            (K::Search | K::Start | K::Clips, WM_MOUSEMOVE) if self.pull => if e.w & 1 != 0 { let i = self.under(e.l); self.q.set(i, true); self.edited(false) } else { self.let_go() },
+            (K::Search | K::Start | K::Clips, WM_LBUTTONUP) if self.pull => self.let_go(),
+            (K::Search | K::Start | K::Clips, WM_LBUTTONDOWN) if self.field().pt(e.l).1 < 60. => {
                 let (i, x, now) = (self.under(e.l), self.field().pt(e.l).0, tick());
                 let again = now - self.clicks.0 <= unsafe { GetDoubleClickTime() } as u64 && (x - self.clicks.1).abs() < 5.;
                 self.clicks = (now, x, if again { self.clicks.2 % 3 + 1 } else { 1 });
@@ -618,7 +625,10 @@ impl App {
                 }
                 self.edited(false);
             }
-            (K::Search | K::Start, WM_RBUTTONUP) if self.field().pt(e.l).1 < 60. => self.field_menu(),
+            (K::Search | K::Start | K::Clips, WM_RBUTTONUP) if self.field().pt(e.l).1 < 60. => self.field_menu(),
+            (K::Clips, WM_RBUTTONUP) => self.clips_menu(),
+            (K::Clips, WM_MOUSEWHEEL) => self.clips_wheel((e.w >> 16) as i16),
+            (K::Clips, WM_CLOSE) => self.clips_close(true),
             (K::Search, WM_RBUTTONUP) => if let Some(Act::Res(i)) = self.search.hover { self.res_menu(i) },
             (K::Search, WM_CLOSE) => self.search_close(),
             (K::Start, WM_CLOSE) => self.start_close(true),
@@ -697,14 +707,16 @@ impl App {
             (K::Clock | K::Stats | K::Music, WM_RBUTTONUP) => self.widget_menu(e.k),
             (K::Search, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.search_close() },
             (K::Start, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.start_close(false) },
-            (K::Search | K::Start, WM_CHAR) => self.typed(e.w as u16, e.l & 2 != 0),
-            (K::Search | K::Start, WM_KEYDOWN) => {
+            (K::Clips, WM_ACTIVATE) => if e.w & 0xffff == 0 { self.clips_close(false) },
+            (K::Search | K::Start | K::Clips, WM_CHAR) => self.typed(e.w as u16, e.l & 2 != 0),
+            (K::Search | K::Start | K::Clips, WM_KEYDOWN) => {
+              if e.k == K::Clips && self.clips_press(VIRTUAL_KEY(e.w as u16), e.l & 2 != 0) { return }
               if e.k == K::Start && self.start_key(VIRTUAL_KEY(e.w as u16)) { return }
               let (ctrl, keep) = (e.l & 1 != 0, e.l & 2 != 0);
               let word = |a, b| if ctrl { b } else { a };
               let n = self.res.len();
               match VIRTUAL_KEY(e.w as u16) {
-                VK_ESCAPE if e.k == K::Start && !self.q.s.is_empty() => { self.q.all(); let c = self.q.del(To::Left); self.edited(c) }
+                VK_ESCAPE if e.k != K::Search && !self.q.s.is_empty() => { self.q.all(); let c = self.q.del(To::Left); self.edited(c) }
                 VK_ESCAPE => self.leave(true),
                 VK_TAB if keep && n > 0 => { self.sel = (self.sel + n - 1) % n; self.draw(e.k) }
                 VK_DOWN | VK_TAB => if n > 0 { self.sel = (self.sel + 1) % n; self.draw(e.k) },
@@ -835,7 +847,9 @@ impl App {
                 if self.menu.on { self.start_again() }
                 if self.field().shown.get() && !self.q.s.is_empty() { self.results() }
             }
-            Ui::Icons(v) => { for (k, p) in v { self.icons.insert(k, p); } crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } if self.hov.on { self.draw(K::Hover) } }
+            Ui::Icons(v) => { for (k, p) in v { self.icons.insert(k, p); } crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } if self.hov.on { self.draw(K::Hover) } if self.clips.on { self.draw(K::Clips) } }
+            Ui::Clips => self.clips_fill(),
+            Ui::Shot(id, p) => self.clips_face(id, p),
             Ui::Files(g, f) => if g == tools::GEN.load(SeqCst) && self.field().shown.get() { self.files = f; self.results() },
             Ui::Tray => if self.fly == Some(K::Icons) { self.icons_fill() },
             Ui::Found(r) => self.news_found(r),
@@ -855,6 +869,7 @@ impl App {
         match a {
             Act::Start => if self.menu.on { self.start_close(true) } else { self.start_open() },
             Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
+            Act::Clip(_) | Act::Keep(_) | Act::Drop(_) | Act::Wipe => self.clips_act(a),
             Act::Win(i) => self.switch_pick(i),
             Act::F(_) | Act::T(_) | Act::S(_) => {}
             Act::News(n) => self.news_act(n),
@@ -949,7 +964,7 @@ impl App {
     fn blur(&mut self) {
         let on = sys::transparency();
         for b in &mut self.bays { b.dock.set_blur(on) }
-        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal | K::News | K::Hover | K::Wx) { self.draw(k) } }
+        for k in KS { if let Some(g) = self.glass(k) { g.set_blur(on) } if !matches!(k, K::Tip | K::Search | K::Icons | K::Sound | K::Vol | K::Start | K::Switch | K::Cal | K::News | K::Hover | K::Wx | K::Clips) { self.draw(k) } }
     }
     /// Ascultam miscarile doar pentru fereastra activa.
     fn follow(&mut self, h: HWND) {
@@ -1276,6 +1291,7 @@ impl App {
         self.then = std::time::Instant::now();
         if self.menu.live { self.start_step(run(dt)) }
         if self.hov.live { self.hover_step(run(dt)) }
+        if self.clips.live { self.clips_step(run(dt)) }
         if !self.glide.is_empty() { self.glided() }
         if !self.moving { return }
         let w = self.dw;
@@ -1593,11 +1609,11 @@ impl App {
     }
 
     // ---------- cautare ----------
-    /// Panoul in care se scrie acum: cautarea sau meniul Start.
-    fn field(&self) -> &Glass { if self.host == K::Start { &self.start } else { &self.search } }
-    fn leave(&mut self, back: bool) { if self.host == K::Start { self.start_close(back) } else { self.search_close() } }
+    /// Panoul in care se scrie acum: cautarea, meniul Start sau istoricul clipboardului.
+    fn field(&self) -> &Glass { match self.host { K::Start => &self.start, K::Clips => &self.clips_w, _ => &self.search } }
+    fn leave(&mut self, back: bool) { match self.host { K::Start => self.start_close(back), K::Clips => self.clips_close(back), _ => self.search_close() } }
     fn search_open(&mut self, city: bool) {
-        self.start_close(false); self.fly_close();
+        self.start_close(false); self.clips_close(false); self.fly_close();
         self.pop = self.here();
         self.host = K::Search;
         self.city = city; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
@@ -1635,7 +1651,7 @@ impl App {
         self.edited(new);
     }
     fn blink(&self) { let t = unsafe { GetCaretBlinkTime() }; if t != u32::MAX && t > 0 { timer(self.ctl, T::Blink, t) } }
-    fn field_w(&self) -> f32 { if self.host == K::Start { start::MW - FX - 24. } else if self.city_msg.is_empty() { SW_ - FX - 24. } else { 230. } }
+    fn field_w(&self) -> f32 { if self.host == K::Start { start::MW - FX - 24. } else if self.host == K::Clips { clips::LW - FX - 24. } else if self.city_msg.is_empty() { SW_ - FX - 24. } else { 230. } }
     /// Pozitia din text de sub mouse.
     fn under(&self, l: isize) -> usize { self.q.snap(self.g.index(&self.q.s, self.field().pt(l).0 - FX + self.off, 19., 500)) }
     fn let_go(&mut self) { self.pull = false; unsafe { let _ = ReleaseCapture(); } }
@@ -1650,6 +1666,7 @@ impl App {
         if x < self.off { self.off = x - 60. }
         self.off = self.off.min(all - w + 2.).max(0.);
         if !new { self.draw(self.host); return }
+        if self.host == K::Clips { return self.clips_fill() }
         if !self.city && opts::on(S::InFiles) && self.q.s.trim().chars().count() >= 2 { tools::find(self.q.s.trim().to_string()) } else { tools::GEN.fetch_add(1, SeqCst); }
         self.results();
     }
@@ -1685,6 +1702,7 @@ impl App {
         }
     }
     fn results(&mut self) {
+        if self.host == K::Clips { return }
         let q = self.q.s.trim().to_lowercase();
         self.res.clear();
         if !self.city && !q.is_empty() {
@@ -1742,7 +1760,7 @@ impl App {
         let me = &*self;
         gl.draw(&me.g, |c| match k {
             K::Panel => me.v_panel(c), K::Search => me.v_search(c),
-            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), K::Wx => me.v_wx(c), K::News => me.v_news(c), K::Hover => me.v_hover(c), _ => {}
+            K::Clock => me.v_clock(c), K::Stats => me.v_stats(c), K::Music => me.v_music(c), K::Icons => me.v_icons(c), K::Sound => me.v_sound(c), K::Vol => me.v_vol(c), K::Start => me.v_start(c), K::Switch => me.v_switch(c), K::Cal => me.v_cal(c), K::Wx => me.v_wx(c), K::News => me.v_news(c), K::Clips => me.v_clips(c), K::Hover => me.v_hover(c), _ => {}
         });
     }
     fn dock_draw(&mut self, i: usize) {

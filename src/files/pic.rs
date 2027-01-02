@@ -29,21 +29,28 @@ pub fn there() -> bool {
 pub fn grab(h: HWND) -> Option<Shot> {
     unsafe {
         OpenClipboard(Some(h)).ok()?;
+        let s = held(usize::MAX);
+        let _ = CloseClipboard();
+        s
+    }
+}
+/// Poza dintr-un clipboard deja deschis, daca nu trece de `most` octeti.
+pub fn held(most: usize) -> Option<Shot> {
+    unsafe {
         let take = |f: u32| -> Option<Vec<u8>> {
             let g = HGLOBAL(GetClipboardData(f).ok()?.0);
+            if GlobalSize(g) > most { return None }
             let p = GlobalLock(g) as *const u8;
             if p.is_null() { return None }
             let v = std::slice::from_raw_parts(p, GlobalSize(g)).to_vec();
             let _ = GlobalUnlock(g);
             Some(v)
         };
-        let s = take(png()).filter(|v| v.starts_with(b"\x89PNG")).map(|mut v| {
+        take(png()).filter(|v| v.starts_with(b"\x89PNG")).map(|mut v| {
             // memoria din clipboard e rotunjita in sus; fisierul se termina la IEND
             if let Some(i) = v.windows(4).rposition(|w| w == b"IEND") { v.truncate(i + 8) }
             Shot::Png(v)
-        }).or_else(|| take(CF_DIB.0 as u32).and_then(|d| bmp(&d)).map(Shot::Bmp));
-        let _ = CloseClipboard();
-        s
+        }).or_else(|| take(CF_DIB.0 as u32).and_then(|d| bmp(&d)).map(Shot::Bmp))
     }
 }
 /// Poza din clipboard e un BMP fara inceput; i-l punem la loc.
@@ -80,6 +87,8 @@ unsafe fn to_png(v: &[u8]) -> Result<Vec<u8>> {
     out.Read(v.as_mut_ptr() as _, n as u32, None).ok()?;
     Ok(v)
 }
+/// Ca PNG, oricum ar fi venit.
+pub fn packed(s: Shot) -> Option<Vec<u8>> { match s { Shot::Png(v) => Some(v), Shot::Bmp(v) => unsafe { to_png(&v) }.ok() } }
 fn write(to: &Path, s: Shot) -> std::io::Result<PathBuf> {
     let v = match s { Shot::Png(v) => v, Shot::Bmp(v) => unsafe { to_png(&v) }.map_err(std::io::Error::other)? };
     let t = unsafe { GetLocalTime() };

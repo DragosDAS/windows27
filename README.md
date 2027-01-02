@@ -23,6 +23,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats and tools for creators. |
 | **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
 | **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
+| **Clipboard history** | <kbd>Win</kbd>+<kbd>V</kbd> shows the last 50 texts, pictures and files you copied, right where you type. Search them, pin the ones you need often, and press <kbd>Enter</kbd> to paste. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
 | **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. The screen (resolution, scale, refresh rate) and the desktop background are there too. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
@@ -187,6 +188,7 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 | <kbd>Win</kbd> | Start menu |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Switch windows, <kbd>Del</kbd> closes the selected one |
 | <kbd>Win</kbd>+<kbd>E</kbd> | File window |
+| <kbd>Win</kbd>+<kbd>V</kbd> | Clipboard history: <kbd>Enter</kbd> pastes, <kbd>Shift</kbd>+<kbd>Enter</kbd> pastes only the text, <kbd>Del</kbd> forgets it |
 | <kbd>Win</kbd>+<kbd>1</kbd> … <kbd>9</kbd> | The app in that place in the dock, with <kbd>Shift</kbd> a new window of it |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> | Task Manager |
 
@@ -204,7 +206,9 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 
 ## Your data stays with you
 
-No account, no tracking, no ads. Settings are saved in three small files next to the program. Abur goes online only for:
+No account, no tracking, no ads. Settings are saved in three small files next to the program.
+What you copy stays in memory and is gone when you quit; only what you pin is saved, encrypted for your Windows account. What password managers
+mark as private is never kept. Abur goes online only for:
 
 - **lyrics**, by sending the song's title, artist and length to [lrclib.net](https://lrclib.net);
 - **new versions**, by asking GitHub twice a day which one is the latest. It downloads only after you click **Update**, checks the file before using it, and you can turn the asking off in the settings;

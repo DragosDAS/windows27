@@ -24,6 +24,11 @@ features = [
   "Win32_UI_WindowsAndMessaging", "Win32_System_SystemServices", "Win32_System_Time", "Win32_System_Environment", "Win32_UI_Input", "Win32_Storage_EnhancedStorage", "Wdk_Graphics_Direct3D",
 ]
 
+# numai la teste: proba clipboardului se face intr-o statie de ferestre separata
+[dev-dependencies.windows]
+version = "0.62.2"
+features = ["Win32_System_StationsAndDesktops"]
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
