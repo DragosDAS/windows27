@@ -38,7 +38,7 @@ pub struct Disk { pub root: PathBuf, pub name: String, pub free: u64, pub all: u
 pub struct Info { pub rows: Vec<(&'static str, String)>, pub pic: Option<Pix> }
 pub enum Msg {
     List(u32, std::result::Result<Vec<Ent>, String>), Found(u32, Vec<Ent>, bool), Icon(String, u32, Option<Pix>), Thumb(PathBuf, u64, Option<Pix>, u64),
-    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf), Online(u32, HashSet<PathBuf>),
+    Count(PathBuf, u32), Info(PathBuf, Info), Disks(Vec<Disk>, Vec<(PathBuf, String)>), Done(work::Out), Changed(u32), /** s-a schimbat Cosul; are ceva in el? */ Bin(bool), Go(PathBuf), /** pentru previzualizare: la care cerere raspunde */ Peek(u32, super::peek::Show), Online(u32, HashSet<PathBuf>), /** cat ocupa un folder: care cerere, folderul, ora lui, octeti, gata */ Sum(u32, PathBuf, u64, u64, bool),
     Job(std::sync::Arc<work::Live>), Ask(ask::Quiz, std::sync::mpsc::Sender<ask::Reply>),
 }
 pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)), Info(PathBuf, u32, (u32, u32)), Count(PathBuf) }
@@ -46,6 +46,7 @@ pub enum Job { Icon(String, PathBuf, u32), Thumb(PathBuf, u64, u32, (u32, u32)),
 /// Lista veche nu mai intereseaza pe nimeni dupa ce ai schimbat folderul.
 pub static GEN: AtomicU32 = AtomicU32::new(0);
 pub static SEEK: AtomicU32 = AtomicU32::new(0);
+static TALLY: AtomicU32 = AtomicU32::new(0);
 static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static BELL: Condvar = Condvar::new();
 
@@ -53,6 +54,13 @@ pub fn bg(f: impl FnOnce() + Send + 'static) { let _ = std::thread::Builder::new
 /// Fir cu COM pornit, cum cer functiile din shell.
 pub fn shell(f: impl FnOnce() + Send + 'static) {
     bg(move || unsafe { let _ = windows::Win32::System::Ole::OleInitialize(None); f(); windows::Win32::System::Ole::OleUninitialize(); })
+}
+/// Cate lucruri se vad intr-un folder.
+pub fn inside(p: &Path) -> std::io::Result<usize> { let see = hidden_shown(); Ok(std::fs::read_dir(p)?.flatten().filter(|e| e.metadata().is_ok_and(|m| seen(m.file_attributes(), see))).count()) }
+/// Fir cu COM liber, pentru ce raspunde de pe firele lui: redarea, paginile de PDF.
+pub fn free(f: impl FnOnce() + Send + 'static) {
+    use windows::Win32::System::Com::*;
+    bg(move || unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); f(); CoUninitialize(); })
 }
 pub fn start() {
     for _ in 0..3 {
@@ -71,6 +79,15 @@ pub fn hidden_shown() -> (bool, bool) {
     use windows::Win32::System::Registry::*;
     let get = |n: PCWSTR| unsafe { let (mut v, mut z) = (0u32, 4u32); let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"), n, RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut z)); v };
     (get(w!("Hidden")) == 1, get(w!("ShowSuperHidden")) == 1)
+}
+/// Fisierele ascunse se vad sau nu, peste tot in Windows. Explorer afla si el.
+pub fn hidden_set(on: bool) {
+    use windows::Win32::System::Registry::*;
+    let v: u32 = if on { 1 } else { 2 };
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"), w!("Hidden"), REG_DWORD.0, Some(&v as *const _ as _), 4);
+        windows::Win32::UI::Shell::SHChangeNotify(windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED, windows::Win32::UI::Shell::SHCNF_IDLIST, None, None);
+    }
 }
 pub fn local(t: u64) -> u64 {
     use windows::Win32::System::Time::*;
@@ -177,6 +194,30 @@ pub fn seek(roots: Vec<PathBuf>, q: &str) -> u32 {
     my
 }
 
+// ---------- cat ocupa un folder ----------
+pub fn tally_off() { TALLY.fetch_add(1, SeqCst); }
+/// Aduna tot ce e in foldere, incet, pe un singur fir, si se opreste cand ai ales altceva. Pe Google Drive nu: ar intreba de fiecare.
+pub fn tally(v: Vec<(PathBuf, u64)>) -> u32 {
+    let my = TALLY.fetch_add(1, SeqCst) + 1;
+    bg(move || {
+        unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
+        for (p, t) in v {
+            let (mut sum, mut go, mut last) = (0u64, vec![p.clone()], std::time::Instant::now());
+            while let Some(d) = go.pop() {
+                for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                    if TALLY.load(Relaxed) != my { return }
+                    let Ok(m) = e.metadata() else { continue };
+                    // o scurtatura catre alt folder nu ocupa nimic aici
+                    if m.is_dir() { if !m.is_symlink() { go.push(e.path()) } } else { sum += m.len() }
+                }
+                if last.elapsed().as_millis() > 200 { post(Msg::Sum(my, p.clone(), t, sum, false)); last = std::time::Instant::now() }
+            }
+            post(Msg::Sum(my, p, t, sum, true))
+        }
+    });
+    my
+}
+
 // ---------- ce se schimba in folder ----------
 pub struct Watch(HANDLE);
 unsafe impl Send for Watch {}
@@ -279,7 +320,7 @@ pub fn cut(p: Pix, (w, h): (u32, u32)) -> Pix {
 /// Fisierul e doar in cloud: o miniatura l-ar descarca intreg.
 fn away(p: &Path) -> bool { std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & AWAY != 0) }
 /// Discul Google Drive descarca orice fisier citit, fara sa spuna ca e doar in cloud.
-fn cloud(p: &Path) -> bool {
+pub fn cloud(p: &Path) -> bool {
     static C: Mutex<Option<Vec<(u8, bool)>>> = Mutex::new(None);
     let Some(l) = p.to_string_lossy().bytes().next() else { return false };
     let mut c = C.lock().unwrap();
@@ -296,6 +337,8 @@ fn thumb(p: &Path, px: u32, z: (u32, u32)) -> Option<Pix> {
     let f = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | if away(p) || cloud(p) { SIIGBF_INCACHEONLY } else { SIIGBF(0) };
     unsafe { image(p, px, px, f).map(|i| cut(i, z)) }
 }
+/// Iconita mare, sau poza pe care o da fisierul despre el.
+pub fn big(p: &Path, px: u32, icon: bool) -> Option<Pix> { unsafe { image(p, px, px, if icon { SIIGBF_ICONONLY } else { SIIGBF_THUMBNAILONLY }) } }
 /// Miniatura, sau iconita daca fisierul n-are asa ceva.
 pub fn face(p: &Path, px: u32) -> (Option<Pix>, bool) {
     if let Some(i) = (!p.is_dir()).then(|| thumb(p, px, (px, px))).flatten() { return (Some(i), true) }
@@ -310,7 +353,7 @@ fn toil(j: Job) {
                 let len = if is_video(&ext(&p.to_string_lossy())) && !cloud(&p) && !away(&p) { item(&p).and_then(|i| i.GetUInt64(&PKEY_Media_Duration).ok()).unwrap_or(0) } else { 0 };
                 post(Msg::Thumb(p, t, pic, len / 10_000_000))
             }
-            Job::Count(p) => { let see = hidden_shown(); let n = std::fs::read_dir(&p).map(|d| d.flatten().filter(|e| e.metadata().is_ok_and(|m| seen(m.file_attributes(), see))).count()); if let Ok(n) = n { post(Msg::Count(p, n as u32)) } }
+            Job::Count(p) => { let n = inside(&p); if let Ok(n) = n { post(Msg::Count(p, n as u32)) } }
             Job::Info(p, px, z) => { let i = info(&p, px, z); post(Msg::Info(p, i)) }
         }
     }

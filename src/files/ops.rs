@@ -223,7 +223,7 @@ impl Host {
 /// Randurile noastre, apoi cele ale programelor pentru fisierele alese (sau pentru fundalul folderului `dir`).
 /// Ce e al nostru se intoarce; restul se executa aici.
 pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: Vec<Row>, all: bool) -> Option<usize> {
-    if v.is_empty() && dir.as_os_str().is_empty() || crate::demo() { return menu::run(g, menu::Ask { own, at, up: false, late: None, sub: &|_| {} }, ours) }
+    if v.is_empty() && dir.as_os_str().is_empty() || crate::demo() { return menu::run(g, menu::Ask { own, at, way: menu::Way::Free, late: None, sub: &|_| {} }, ours) }
     let gen = menu::next();
     let (tx, rx) = channel();
     let host_ = Host { tid: Arc::new(AtomicU32::new(0)), tx };
@@ -231,7 +231,7 @@ pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: V
     super::load::shell(move || unsafe { host(o, v2, d, all, gen, t, rx) });
     let kind = if v.is_empty() { 3 } else if v[0].is_dir() { 2 } else { 1 };
     let ours = ours.into_iter().map(|r| Row { id: r.id + OURS, ..r }).collect();
-    let n = menu::run(g, menu::Ask { own, at, up: false, late: Some((gen, kind)), sub: &|s| host_.say(Want::Sub(s)) }, ours);
+    let n = menu::run(g, menu::Ask { own, at, way: menu::Way::Free, late: Some((gen, kind)), sub: &|s| host_.say(Want::Sub(s)) }, ours);
     match n {
         Some(n) if n >= OURS => { host_.say(Want::End); Some(n - OURS) }
         Some(n) => { host_.say(Want::Run(n, at)); None }

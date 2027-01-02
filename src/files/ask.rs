@@ -76,7 +76,7 @@ const TASK_H: f32 = 78.;
 const SOON: Duration = Duration::from_millis(400);
 
 /// Taie mijlocul unui nume lung; capatul spune ce fel de fisier e.
-fn short(g: &Gfx, s: &str, size: f32, weight: u32, max: f32) -> String {
+pub fn short(g: &Gfx, s: &str, size: f32, weight: u32, max: f32) -> String {
     if g.measure(s, size, weight) <= max { return s.into() }
     let c: Vec<char> = s.chars().collect();
     let cut = |n: usize| { let t = (n * 2 / 5).min(14); format!("{}…{}", c[..n - t].iter().collect::<String>().trim_end(), c[c.len() - t..].iter().collect::<String>().trim_start()) };
@@ -112,7 +112,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESUL
     match with(|f| f.small(h, m, wp, l)) { Some(Some(r)) => r, _ => DefWindowProcW(h, m, wp, l) }
 }
 /// O fereastra mica de sticla legata de cea de fisiere. Nu e „deasupra tuturor”: sta doar peste a ei.
-fn pane(g: &Gfx, own: HWND, (x, y): (i32, i32), (w, h): (f32, f32), s: f32, rad: f32, quiet: bool) -> Result<(Glass, Shade)> {
+pub fn pane(g: &Gfx, own: HWND, (x, y): (i32, i32), (w, h): (f32, f32), s: f32, rad: f32, quiet: bool) -> Result<(Glass, Shade)> {
     unsafe {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let me: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -154,7 +154,7 @@ impl Dlg {
         let q = &*q;
         let (wd, h) = (gl.w, gl.h);
         let (btns, n) = { let b = q.buttons(*all); let n = b.len(); (b, n) };
-        let ring = |c: &Ctx, a: R, i: usize, rad: f32| if *keys && *focus == i { c.line(a.inset(-3.), rad + 3., 1.5, rgb(0xa9d4ff, 0.9)) };
+        let ring = |c: &Ctx, a: R, i: usize, rad: f32| if *keys && *focus == i { c.line(a.inset(-3.), rad + 3., 1.5, Col { a: 0.9, ..lit() }) };
         gl.draw(g, |c| {
             c.ghost(r(0., 0., wd, h), *k, || match q {
                 Quiz::Clash { new, old, at, i, n: of, twins, bin } => {
@@ -173,7 +173,7 @@ impl Dlg {
                         c.text(if j > 0 { "Already here" } else if bin::inside(&f.path) { "From the Bin" } else { "New" }, r(x, a.y + 13., tw, 18.), 12., 600, FAINT, Al::L);
                         let late = f.time > o.time + 20_000_000 && o.time > 0;
                         let tag = match (*twins && late, *twins && f.size > o.size) { (true, true) => "newer, larger", (true, _) => "newer", (_, true) => "larger", _ => "" };
-                        if !tag.is_empty() { c.text(tag, r(x, a.y + 13., tw, 18.), 12., 600, ACC, Al::R) }
+                        if !tag.is_empty() { c.text(tag, r(x, a.y + 13., tw, 18.), 12., 600, acc(), Al::R) }
                         c.text(&if f.dir { "Folder".into() } else { bytes(f.size) }, r(x, a.y + 33., tw, 22.), 15., 600, INK, Al::L);
                         c.text(&when(f.time), r(x, a.y + 57., tw, 18.), 12., 400, FAINT, Al::L);
                     }
@@ -181,7 +181,7 @@ impl Dlg {
                         let a = r(24., 192., 20., 20.);
                         let t = if *of - *i - 1 == 1 { "Do the same for the other one".to_string() } else { format!("Do the same for the other {}", *of - *i - 1) };
                         let hot = c.hit(r(18., 186., 40. + g.measure(&t, 13., 400), 32.), Act::Row(TICK));
-                        if *all { c.fill(a, 6., ACC); c.icon('\u{E73E}', a, 12., rgb(0x0d1a2b, 1.)) } else { c.fill(a, 6., w(if hot { 0.16 } else { 0.08 })); c.line(a.inset(0.5), 5.5, 1., w(0.3)) }
+                        if *all { c.fill(a, 6., acc()); c.icon('\u{E73E}', a, 12., rgb(0x0d1a2b, 1.)) } else { c.fill(a, 6., w(if hot { 0.16 } else { 0.08 })); c.line(a.inset(0.5), 5.5, 1., w(0.3)) }
                         ring(c, a, n + 1, 6.);
                         c.text(&t, r(54., 191., wd - 78., 22.), 13., 400, w(0.9), Al::L);
                     }
@@ -197,7 +197,7 @@ impl Dlg {
                     let t = match face { Some(f) if f.dir => "Restore this folder?".to_string(), Some(_) => "Restore this file?".into(), None => format!("Restore {n} items?") };
                     let to = match (to, face) { (Some(d), Some(_)) => format!("It goes back to {d}."), (Some(d), None) => format!("They go back to {d}."), _ => "They go back where they were.".into() };
                     let (a, b) = match face { Some(f) => (short(g, &f.name, 13.5, 400, wd - 122.), to), None => (to, String::new()) };
-                    plea(c, face.as_ref(), '\u{E7A7}', ACC, wd - 122., [&t, &a, &b]);
+                    plea(c, face.as_ref(), '\u{E7A7}', acc(), wd - 122., [&t, &a, &b]);
                 }
                 Quiz::Fail { verb, list, n: of, .. } => {
                     c.text(&if *of == 1 { format!("This wasn't {verb}") } else { format!("{of} items weren't {verb}") }, r(24., 22., wd - 48., 26.), 17., 600, INK, Al::L);
@@ -221,7 +221,7 @@ impl Dlg {
                 let a = r(x, y, bw, 38.);
                 let hot = c.hit(a, Act::Row(i)) && wait.is_none();
                 match b.look {
-                    MAIN => { c.fill(a, 12., if hot { rgb(0xa9d4ff, dim) } else { rgb(0x8fc7ff, dim) }); c.text(b.text, r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C) }
+                    MAIN => { c.fill(a, 12., if hot { Col { a: dim, ..lit() } } else { Col { a: dim, ..acc() } }); c.text(b.text, r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x0d1a2b, 1.), Al::C) }
                     RED => { c.fill(a, 12., if hot { rgb(0xffb5ab, dim) } else { rgb(0xff9a8e, dim) }); c.text(b.text, r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, rgb(0x2b0d09, 1.), Al::C) }
                     _ => { c.fill(a, 12., w(if hot { 0.17 } else { 0.1 })); c.line(a.inset(0.5), 11.5, 1., w(0.08)); c.text(b.text, r(a.x, a.y - 0.5, a.w, a.h), 13.5, 600, w(0.95 * dim), Al::C) }
                 }
@@ -366,6 +366,7 @@ impl Files {
 
     // ---------- mesajele ferestrelor mici ----------
     fn small(&mut self, h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        if self.peek.as_ref().is_some_and(|k| k.gl.hwnd == h) { return self.peek_msg(h, m, wp, l) }
         let ok = Some(LRESULT(0));
         let dlg = self.dlg.as_ref().is_some_and(|d| d.gl.hwnd == h);
         if !dlg && self.card.as_ref().is_none_or(|c| c.gl.hwnd != h) { return None }
@@ -520,7 +521,7 @@ impl Files {
                 c.ibtn(r(wd - 20. - 58., y + 6., 27., 27.), if hold { '\u{E768}' } else { '\u{E769}' }, 11.5, Act::Row(i * 2), false);
                 c.ibtn(r(wd - 20. - 24., y + 6., 27., 27.), '\u{E711}', 11., Act::Row(i * 2 + 1), false);
             }
-            c.bar(r(20., y + 40., wd - 40., 6.), t.seen, if hold || stop { w(0.5) } else { ACC });
+            c.bar(r(20., y + 40., wd - 40., 6.), t.seen, if hold || stop { w(0.5) } else { acc() });
             c.text(&t.text.0, r(20., y + 51., wd - 40., 18.), 12., 400, FAINT, Al::L);
             c.text(&t.text.1, r(20., y + 51., wd - 40., 18.), 12., 400, FAINT, Al::R);
         });
@@ -529,6 +530,7 @@ impl Files {
     /// `true`: se poate inchide de tot.
     pub fn leave_now(&mut self) -> bool {
         if self.quit { return self.busy == 0 }
+        self.peek_close();
         self.remember();
         unsafe { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); }
         if self.busy == 0 { return true }

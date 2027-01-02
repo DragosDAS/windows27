@@ -1,8 +1,8 @@
 //! Tasta Windows si Alt+Tab, prinse inainte sa ajunga la Windows.
 //! Are firul ei si nu face nimic altceva: o tasta nu asteapta niciodata dupa desenele noastre. Daca restul
 //! aplicatiei nu mai raspunde, tastele trec mai departe si merg ca inainte.
-use crate::app;
-use std::sync::atomic::{AtomicU8, Ordering::*};
+use crate::{app, opts, opts::S};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering::*};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
@@ -11,13 +11,17 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(usize)]
-pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files }
-pub const ALL: [Key; 11] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files];
+pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files, Tasks, /** a cata iconita din dock, de la 0; cu 100 in plus, o fereastra noua */ Nth }
+pub const ALL: [Key; 13] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files, Key::Tasks, Key::Nth];
 
 /// Comutatorul de ferestre: 0 inchis, 1 deschis cat tii Alt, 2 ramane deschis (Ctrl+Alt+Tab).
 static SWITCH: AtomicU8 = AtomicU8::new(0);
 /// Tasta Windows: 0 sus, 1 apasata singura, 2 apasata impreuna cu alta.
 static WIN: AtomicU8 = AtomicU8::new(0);
+/// Cifra sau Esc tinuta apasata: cat o tii, vine de mai multe ori, dar conteaza o data.
+static HELD: AtomicU16 = AtomicU16::new(0);
+/// Cand a venit ultima data. Daca ecranul s-a blocat intre timp, ridicarea tastei n-a mai ajuns la noi.
+static LAST: AtomicU32 = AtomicU32::new(0);
 /// Semnul pe tastele trimise de noi, ca sa nu le prindem tot noi.
 const MARK: usize = 0x4162_7572;
 /// O tasta care nu exista. Apasata intre timp, Windows nu mai crede ca Alt sau tasta Windows a fost apasata singura.
@@ -55,9 +59,19 @@ unsafe fn take(k: &KBDLLHOOKSTRUCT, press: bool) -> bool {
     const TAP: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
     let v = VIRTUAL_KEY(k.vkCode as u16);
     let ctl = app::ctl();
-    let say = |k: Key| { let _ = PostMessageW(Some(ctl), app::A_KEY, WPARAM(k as usize), LPARAM(0)); true };
+    let tell = |k: Key, n: isize| { let _ = PostMessageW(Some(ctl), app::A_KEY, WPARAM(k as usize), LPARAM(n)); true };
+    let say = |k: Key| tell(k, 0);
     let shift = || down(VK_SHIFT);
     let modifier = matches!(v, VK_LMENU | VK_RMENU | VK_MENU | VK_LCONTROL | VK_RCONTROL | VK_CONTROL | VK_LSHIFT | VK_RSHIFT | VK_SHIFT);
+
+    let hold = || { HELD.store(v.0, SeqCst); LAST.store(k.time, SeqCst) };
+    let mut held = HELD.load(SeqCst) == v.0;
+    if held && k.time.wrapping_sub(LAST.load(SeqCst)) > 1500 { HELD.store(0, SeqCst); held = false }
+    if held {
+        LAST.store(k.time, SeqCst);
+        if !press { HELD.store(0, SeqCst) }
+        return true;
+    }
 
     // ---- comutatorul e deschis: toate tastele sunt ale lui
     let open = SWITCH.load(SeqCst);
@@ -81,25 +95,33 @@ unsafe fn take(k: &KBDLLHOOKSTRUCT, press: bool) -> bool {
             if !down(v) { WIN.store(if down(VK_CONTROL) || down(VK_MENU) || shift() { 2 } else { 1 }, SeqCst) }
             return false;
         }
-        if WIN.swap(0, SeqCst) != 1 || IsHungAppWindow(ctl).as_bool() { return false }
+        if WIN.swap(0, SeqCst) != 1 || !opts::on(S::Win) || IsHungAppWindow(ctl).as_bool() { return false }
         send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP), (v.0, k.scanCode as u16, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)]);
         return say(Key::Start);
     }
     if !press { return false }
     if WIN.load(SeqCst) == 1 { WIN.store(2, SeqCst) }
     // Win+E: fereastra noastra de fisiere
-    if v == VK_E && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !shift() && !IsHungAppWindow(ctl).as_bool() {
+    if v == VK_E && opts::on(S::WinE) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !shift() && !IsHungAppWindow(ctl).as_bool() {
         send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
         return say(Key::Files);
     }
+    // Win+1…9: a cata iconita din dock; cu Shift, o fereastra noua a ei
+    if (VK_1.0..=VK_9.0).contains(&v.0) && opts::on(S::WinNum) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !IsHungAppWindow(ctl).as_bool() {
+        hold();
+        send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
+        return tell(Key::Nth, (v.0 - VK_1.0) as isize + if shift() { 100 } else { 0 });
+    }
     // cand e apasat si Ctrl, semnul pentru Alt lipseste
     let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down(VK_MENU);
-    if v == VK_TAB && alt && !down(VK_LWIN) && !down(VK_RWIN) && !IsHungAppWindow(ctl).as_bool() {
+    if v == VK_TAB && alt && opts::on(S::AltTab) && !down(VK_LWIN) && !down(VK_RWIN) && !IsHungAppWindow(ctl).as_bool() {
         SWITCH.store(if down(VK_CONTROL) { 2 } else { 1 }, SeqCst);
         send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
         return say(if shift() { Key::Prev } else { Key::Next });
     }
     // Ctrl+Esc deschide si el meniul Start
-    if v == VK_ESCAPE && !alt && down(VK_CONTROL) && !shift() && !IsHungAppWindow(ctl).as_bool() { return say(Key::Start) }
+    if v == VK_ESCAPE && !alt && opts::on(S::Win) && down(VK_CONTROL) && !shift() && !IsHungAppWindow(ctl).as_bool() { return say(Key::Start) }
+    // Ctrl+Shift+Esc: fereastra noastra de sarcini
+    if v == VK_ESCAPE && !alt && opts::on(S::TaskKey) && down(VK_CONTROL) && shift() && !IsHungAppWindow(ctl).as_bool() { hold(); return say(Key::Tasks) }
     false
 }

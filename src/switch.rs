@@ -4,16 +4,22 @@ use crate::keys::{self, Key};
 
 pub struct Card { h: HWND, name: String, key: String, r: R, v: R, seen: bool }
 #[derive(Default)]
-pub struct Switch { pub on: bool, cards: Vec<Card>, sel: usize, at: POINT, pics: Option<Pics>, ring: Option<Ring>, pub mru: Vec<HWND> }
+pub struct Switch { pub on: bool, cards: Vec<Card>, sel: usize, at: POINT, pics: Option<Pics>, pub ring: Option<Ring>, pub mru: Vec<HWND> }
 
 const PAD: f32 = 14.;
 const HEAD: f32 = 36.;
 const FADE: i64 = 110;
 
 impl App {
-    pub fn key(&mut self, k: Key) {
+    pub fn key(&mut self, k: Key, at: usize) {
         let n = self.sw.cards.len();
         match k {
+            Key::Tasks => { if self.menu.on { self.start_close(false) } crate::task::open() }
+            // in ordinea din dock; dupa ultima iconita nu e nimic de facut
+            Key::Nth => if at % 100 < self.items.len() {
+                if self.menu.on { self.start_close(false) }
+                if at < 100 { self.click(at) } else { self.launch(at - 100) }
+            },
             Key::Start => { self.switch_end(); if self.menu.on { self.start_close(true) } else { self.start_open() } }
             Key::Files => { if self.menu.on { self.start_close(false) } sys::open("shell:AppsFolder\\Microsoft.Windows.Explorer") }
             Key::Next | Key::Prev if !self.sw.on => self.switch_begin(k == Key::Next),
@@ -43,10 +49,12 @@ impl App {
         let all = sys::order();
         self.sw.mru.retain(|h| all.contains(h));
         for h in &all { if !self.sw.mru.contains(h) { self.sw.mru.push(*h) } }
-        self.sw.mru.iter().map(|h| (*h, sys::title_of(*h), self.items.iter().find(|i| i.wins.contains(h)).map(|i| i.key.clone()).unwrap_or_default())).collect()
+        // cele minimizate pot lipsi
+        let min = opts::on(S::TabMin);
+        self.sw.mru.iter().filter(|h| min || !unsafe { IsIconic(**h).as_bool() }).map(|h| (*h, sys::title_of(*h), self.items.iter().find(|i| i.wins.contains(h)).map(|i| i.key.clone()).unwrap_or_default())).collect()
     }
     fn switch_begin(&mut self, fwd: bool) {
-        self.fly_close(); self.panel_close(); self.tip.show(false);
+        self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false);
         if self.menu.on { self.start_close(false) }
         self.sw.on = true;
         self.pop = self.here();
@@ -72,7 +80,8 @@ impl App {
         let (mw, mh) = ((m.right - m.left) as f32 / s * 0.88 - 2. * PAD, (m.bottom - m.top) as f32 / s * 0.84 - 2. * PAD);
         let (gap, asp): (f32, Vec<f32>) = (8., list.iter().map(|x| { let (w, h) = sys::full_size(x.0); w as f32 / h as f32 }).collect());
         let (mut rows, mut ph) = (vec![], 0.);
-        for h in [176., 156., 136., 116., 96., 76., 60.] {
+        let big = [0.75, 1., 1.3][opts::n(S::TabSize) as usize];
+        for h in [176f32, 156., 136., 116., 96., 76., 60.].map(|h| (h * big).round()) {
             ph = h;
             rows = vec![vec![]];
             let mut x = 0.;
@@ -82,7 +91,7 @@ impl App {
                 rows.last_mut().unwrap().push((i, x, w));
                 x += w + gap;
             }
-            if rows.len() as f32 * (HEAD + h + 8. + gap) - gap <= mh && (rows.len() <= 2 || h <= 136.) { break }
+            if rows.len() as f32 * (HEAD + h + 8. + gap) - gap <= mh && (rows.len() <= 2 || h <= 136. * big) { break }
         }
         let wide = |r: &Vec<(usize, f32, f32)>| r.last().map_or(0., |l| l.1 + l.2);
         let w = rows.iter().map(wide).fold(0., f32::max);
@@ -120,7 +129,7 @@ impl App {
         }
         let px = |a: R| R { x: (a.x * s).round(), y: (a.y * s).round(), w: (a.w * s).round(), h: (a.h * s).round() };
         self.sw.pics = None;
-        match Pics::new(self.pics, if first { FADE } else { 0 }) {
+        match Pics::new(self.pics, 0, if first { FADE } else { 0 }) {
             Ok(mut p) => { for c in &mut self.sw.cards { c.seen = !(sys::class_of(c.h) == "AburFisiere" && unsafe { IsIconic(c.h).as_bool() }) && p.add(c.h, px(c.v), 7. * s) } p.done(); self.sw.pics = Some(p) }
             Err(e) => crate::log(&format!("alt+tab: {e}")),
         }

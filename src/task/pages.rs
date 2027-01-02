@@ -59,7 +59,7 @@ impl Tasks {
     /// Numele si, in dreapta, cifra mare cu graficul ei. Toate intorc unde se termina.
     fn p_head(&self, c: &Ctx, a: R, name: &str, sub: &str, late: &str, v: &str, h: &[f32]) -> f32 {
         let g = r(a.x + a.w - 190., a.y + 4., 190., 42.);
-        c.graph(h, KEEP, g, 1., ACC);
+        c.graph(h, KEEP, g, 1., acc());
         let vw = self.g.measure(v, 24., 650) + 4.;
         c.text(v, r(g.x - vw - 14., a.y + 4., vw, 42.), 24., 650, WHITE, Al::R);
         let n = a.w - 190. - vw - 40.;
@@ -120,14 +120,14 @@ impl Tasks {
             let speed = q.on.iter().filter_map(|t| l.mhz.get(*t)).fold(0f32, |a, b| a.max(*b));
             c.text(&hz(speed), r(a.x + 12. + nw + 8., a.y + 7.5, a.w - nw - vw - 40., 20.), 12., 500, self.soft(FAINT), Al::L);
             let two = on.len() > 1;
-            c.graph(&h, KEEP, r(a.x + 12., a.y + 30., a.w - 24., if two { 34. } else { 52. } + more), 1., if q.eco { VIO } else { ACC });
+            c.graph(&h, KEEP, r(a.x + 12., a.y + 30., a.w - 24., if two { 34. } else { 52. } + more), 1., if q.eco { VIO } else { acc() });
             // firele, cate o bara
             if two {
                 let t = (a.w - 24. - 12. * (on.len() - 1) as f32) / on.len() as f32;
                 for (j, o) in on.iter().enumerate() {
                     let b = r(a.x + 12. + j as f32 * (t + 12.), a.y + 69. + more, t, 16.);
                     c.text(&pct(o.v), r(b.x + b.w - 36., b.y, 36., 16.), 11.5, 500, SOFT, Al::R);
-                    c.bar(r(b.x, b.y + 6., b.w - 40., 4.), o.v, if q.eco { VIO } else { ACC });
+                    c.bar(r(b.x, b.y + 6., b.w - 40., 4.), o.v, if q.eco { VIO } else { acc() });
                 }
             }
         }
@@ -159,7 +159,7 @@ impl Tasks {
         }
         y += step;
         let (at, step) = Self::p_grid(n, 4, x, y, 74. + more);
-        for (i, (s, v, h)) in e.iter().enumerate() { self.p_mini(c, at(i), s, &pct(*v), h, ACC) }
+        for (i, (s, v, h)) in e.iter().enumerate() { self.p_mini(c, at(i), s, &pct(*v), h, acc()) }
         y += e.len().div_ceil(4) as f32 * step;
         let nv = |f: &dyn Fn(&super::parts::Nv) -> String| v.map(f).unwrap_or_default();
         let mhz = |now: u32, top: u32| if now == 0 { String::new() } else if top > now { format!("{now} MHz, up to {top}") } else { format!("{now} MHz") };
@@ -192,9 +192,9 @@ impl Tasks {
         let b = r(x + 14., y + 14., n - 28., 14.);
         c.fill(b, 7., w(0.12));
         c.fill(r(b.x, b.y, (b.w * (used + kept) / all.max(1.)).max(14.), b.h), 7., Col { a: 0.5, ..VIO });
-        c.fill(r(b.x, b.y, (b.w * used / all.max(1.)).max(14.), b.h), 7., ACC);
+        c.fill(r(b.x, b.y, (b.w * used / all.max(1.)).max(14.), b.h), 7., acc());
         let mut tx = b.x;
-        for (s, v, col) in [("In use", used, ACC), ("Kept for speed, free when needed", kept, Col { a: 0.6, ..VIO }), ("Free", free - kept, w(0.25))] {
+        for (s, v, col) in [("In use", used, acc()), ("Kept for speed, free when needed", kept, Col { a: 0.6, ..VIO }), ("Free", free - kept, w(0.25))] {
             let t = format!("{s}  {}", gb(v));
             c.fill(r(tx, y + 43., 8., 8.), 4., col);
             let tw = self.g.measure(&t, 12.5, 550) + 2.;
@@ -211,8 +211,8 @@ impl Tasks {
                 self.card(c, a);
                 let p = r(a.x + 12., a.y + 13., (a.w - 24.).min(230.), 27.);
                 let on = s.size > 0;
-                c.fill(p, 4., if on { rgb(0x8fc7ff, 0.2) } else { w(0.04) });
-                if on { c.line(p.inset(0.5), 3.5, 1., rgb(0x8fc7ff, 0.35)) } else { c.line(p.inset(0.5), 3.5, 1., w(0.14)) }
+                c.fill(p, 4., if on { Col { a: 0.2, ..acc() } } else { w(0.04) });
+                if on { c.line(p.inset(0.5), 3.5, 1., Col { a: 0.35, ..acc() }) } else { c.line(p.inset(0.5), 3.5, 1., w(0.14)) }
                 if on {
                     let t = (p.w - 12. - 7. * 4.) / 8.;
                     for j in 0..8 { c.fill(r(p.x + 6. + j as f32 * (t + 4.), p.y + 5., t, 11.), 1.5, rgb(0x0e1a2a, 0.75)) }
@@ -264,18 +264,18 @@ impl Tasks {
                 c.text(&format!("{}:  {}", v.letter, if v.name.is_empty() { "Local Disk" } else { &v.name }), r(t.x, t.y, t.w - sw - 8., 18.), 12.5, 600, WHITE, Al::L);
                 c.text(&s, r(t.x + t.w - sw, t.y, sw, 18.), 12., 500, FAINT, Al::R);
                 let k = 1. - v.free as f32 / v.all.max(1) as f32;
-                c.bar(r(t.x, t.y + 21., t.w, 4.), k, if k > 0.9 { rgb(0xff8f8f, 1.) } else { ACC });
+                c.bar(r(t.x, t.y + 21., t.w, 4.), k, if k > 0.9 { rgb(0xff8f8f, 1.) } else { acc() });
             }
             let g = |i: f32| r(a.x + lw + 20. + i * (gw + 16.), a.y + 33., gw, h - 46.);
             let (p, q) = (g(0.), g(1.));
             c.text("Active time", r(p.x, a.y + 9., p.w, 20.), 12., 500, FAINT, Al::L);
-            c.graph(&o.busy.h, KEEP, p, 1., ACC);
+            c.graph(&o.busy.h, KEEP, p, 1., acc());
             // amandoua la aceeasi scara: cel mai mult cat a mers in ultimul minut
             let top = o.hread.iter().chain(&o.hwrite).fold(1048576f32, |a, b| a.max(*b));
-            c.text("Read", r(q.x, a.y + 9., 30., 20.), 12., 500, ACC, Al::L);
+            c.text("Read", r(q.x, a.y + 9., 30., 20.), 12., 500, acc(), Al::L);
             c.text("Write", r(q.x + 36., a.y + 9., 40., 20.), 12., 500, VIO, Al::L);
             c.text(&rate(top), r(q.x + 76., a.y + 9., q.w - 76., 20.), 12., 500, FAINT, Al::R);
-            c.graph(&o.hread, KEEP, q, top, ACC);
+            c.graph(&o.hread, KEEP, q, top, acc());
             c.trace(&o.hwrite, KEEP, q, top, VIO);
             let t = ((h - 84.) / 2.).max(0.);
             for (i, (s, v)) in [("Active", pct(o.busy.v)), ("Read", rate(o.read)), ("Write", rate(o.write)), ("Response", if o.wait > 0. { format!("{:.1} ms", o.wait) } else { "–".into() })].into_iter().enumerate() {
@@ -304,7 +304,7 @@ impl Tasks {
             c.text(&d.what, r(a.x + 48., a.y + 30., n - 64., 19.), 12.5, 500, FAINT, Al::L);
             if !d.up { continue }
             let t = (n - 28. - 16.) / 2.;
-            for (i, (s, v, h, all, col)) in [("Receiving", d.down, &d.hdown, d.total.0, ACC), ("Sending", d.sent, &d.hsent, d.total.1, VIO)].into_iter().enumerate() {
+            for (i, (s, v, h, all, col)) in [("Receiving", d.down, &d.hdown, d.total.0, acc()), ("Sending", d.sent, &d.hsent, d.total.1, VIO)].into_iter().enumerate() {
                 let b = r(a.x + 14. + i as f32 * (t + 16.), a.y + 58., t, 20.);
                 let top = h.iter().fold(131072f32, |a, b| a.max(*b));
                 c.text(s, b, 12.5, 600, SOFT, Al::L);

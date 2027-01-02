@@ -1,0 +1,893 @@
+//! Fereastra de setari. E un proces separat, deci inchisa nu costa nimic. Fiecare schimbare se vede pe loc in dock
+//! si in ferestrele deschise; lista lor sta intr-un singur tabel, `PARTS`, din care iese si ce se vede, si cautarea.
+use crate::app::{hot_now, Act};
+use crate::edit::{Field, To};
+use crate::gfx::*;
+use crate::{files, opts, opts::S, sys, update};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::sync::Mutex;
+use std::time::Instant;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// `Line` randul intreg, `Part` o bucata din el (al catelea raspuns).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum A { Page(u8), Line(u16), Part(u16, u8), Reset, Find, Wipe, Roll, Min, Max, Close }
+
+const CLASS: PCWSTR = w!("AburSetari");
+pub const AUMID: &str = "Abur.Setari";
+const A_NEWS: u32 = WM_APP + 1;
+const A_FIT: u32 = WM_APP + 2;
+const A_GO: u32 = WM_APP + 3;
+#[cfg(feature = "probe")]
+const A_TEST: u32 = WM_APP + 9;
+const RAD: f32 = 26.;
+const T_TIDY: usize = 1;
+const T_SURE: usize = 2;
+const SIDE: f32 = 224.;
+const FAINT: Col = rgb(0xffffff, 0.66);
+
+// ---------- ce se poate schimba ----------
+/// Ce nu sta in fisierul nostru: pornirea cu Windows si alegerile ferestrei de fisiere.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(usize)]
+enum O { Auto, Same, List, Info, Hidden }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum D { City, Places, Update, Windows, Page, All, Quit }
+#[derive(Clone, Copy)]
+enum Kind {
+    Flip(S),
+    /// pasul si cum se citeste valoarea
+    Slide(S, i32, fn(i32) -> String),
+    Pick(S, &'static [&'static str]),
+    /// latura ecranului si locul de pe ea, cu desene
+    Side, Align,
+    Hue,
+    Own(O), OwnPick(O, [&'static str; 2]),
+    Do(D),
+}
+use Kind::*;
+struct Line { name: &'static str, note: &'static str, kind: Kind, /** fara ce nu are rost */ need: Option<fn() -> bool> }
+const fn l(name: &'static str, note: &'static str, kind: Kind) -> Line { Line { name, note, kind, need: None } }
+const fn n(name: &'static str, note: &'static str, kind: Kind, need: fn() -> bool) -> Line { Line { name, note, kind, need: Some(need) } }
+struct Part { page: u8, head: &'static str, lines: &'static [Line] }
+
+const PAGES: [(char, &str, &str); 10] = [
+    ('\u{E90E}', "Dock", "dock"), ('\u{E71D}', "Icons and previews", "icons"), ('\u{E721}', "Start and search", "start"), ('\u{E7F4}', "Desktop", "widgets"), ('\u{E823}', "Clock and weather", "clock"),
+    ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard and sound", "keys"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{E713}', "General", "general"),
+];
+fn px(v: i32) -> String { format!("{v} px") }
+fn pct(v: i32) -> String { format!("{v}%") }
+fn ms(v: i32) -> String { if v == 0 { "None".into() } else { format!("{v} ms") } }
+const PARTS: &[Part] = &[
+    Part { page: 0, head: "Place", lines: &[
+        l("Screen edge", "", Side),
+        l("Place on that edge", "", Align),
+        l("Show it on", "", Pick(S::Mons, &["All monitors", "Main monitor"])),
+    ] },
+    Part { page: 0, head: "Size", lines: &[
+        l("Dock size", "Icons, buttons and text grow together.", Slide(S::Size, 5, pct)),
+        l("Space between icons", "", Slide(S::Space, 1, px)),
+        l("Distance from the edge", "", Slide(S::Gap, 1, px)),
+        l("Rounded corners", "", Slide(S::Round, 1, px)),
+    ] },
+    Part { page: 0, head: "Showing and hiding", lines: &[
+        l("Hide the dock", "Never keeps it on top of your windows.", Pick(S::Hide, &["Under windows", "Never", "Always"])),
+        l("Wait before it comes back", "How long the pointer rests on the edge.", Slide(S::Wait, 10, ms)),
+        l("Reach it in full-screen apps", "Touch the edge during a film. Games are left alone.", Flip(S::Over)),
+    ] },
+    Part { page: 1, head: "Apps", lines: &[
+        l("Show apps that aren't pinned", "Off: only the apps you keep in the dock.", Flip(S::Running)),
+        l("Show app names", "", Flip(S::Names)),
+        l("Mark under open apps", "", Pick(S::Mark, &["Bar", "Dot", "None"])),
+        l("Click the active app to minimize it", "", Flip(S::Again)),
+        l("Middle click", "", Pick(S::Middle, &["New window", "Close window", "Nothing"])),
+        l("Hop when an app starts", "", Flip(S::Bounce)),
+        l("Light up apps that call you", "", Flip(S::Call)),
+        l("Drop files on icons", "Opens them with that app.", Flip(S::Drop)),
+    ] },
+    Part { page: 1, head: "Window previews", lines: &[
+        l("Show previews", "Rest on an icon to see its windows, live.", Flip(S::Hover)),
+        n("Wait before they show", "", Slide(S::HoverWait, 20, ms), || opts::on(S::Hover)),
+        n("Preview size", "", Pick(S::HoverSize, &["Small", "Medium", "Large"]), || opts::on(S::Hover)),
+    ] },
+    Part { page: 1, head: "Buttons", lines: &[
+        l("Start", "", Flip(S::BStart)), l("Search", "", Flip(S::BFind)), l("System tray", "", Flip(S::BTray)), l("Volume and connections", "", Flip(S::BSound)), l("Clock", "", Flip(S::BClock)),
+        n("Date under the clock", "", Pick(S::Date, &["2 Jan", "Jan 2", "Sat 2", "02.01", "None"]), || opts::on(S::BClock)),
+        l("Scroll over the dock for volume", "", Flip(S::Wheel)),
+    ] },
+    Part { page: 2, head: "Start", lines: &[
+        l("Windows key opens Abur's Start", "Off: it opens the Windows one.", Flip(S::Win)),
+        l("Folder shortcuts", "Downloads, Documents, Pictures, Videos and This PC.", Flip(S::Dirs)),
+    ] },
+    Part { page: 2, head: "Search", lines: &[
+        l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),
+        l("Find files", "", Flip(S::InFiles)),
+        l("Calculator", "", Flip(S::InCalc)),
+        l("Web search", "", Flip(S::InWeb)),
+        n("Search with", "", Pick(S::Engine, &["Google", "Bing", "DuckDuckGo"]), || opts::on(S::InWeb)),
+    ] },
+    Part { page: 3, head: "Widgets", lines: &[
+        l("Clock and weather", "", Flip(S::Clock)), l("PC stats", "", Flip(S::Stats)), l("Music", "", Flip(S::Music)),
+        l("Widget size", "", Slide(S::WSize, 5, pct)),
+        l("Lock in place", "They can't be dragged by mistake.", Flip(S::Lock)),
+        l("Put them back in the corner", "", Do(D::Places)),
+    ] },
+    Part { page: 3, head: "Details", lines: &[
+        n("Update PC stats every", "", Slide(S::Every, 1, |v| format!("{v} s")), || opts::on(S::Stats)),
+        n("Put music away after", "When nothing has played for a while.", Slide(S::Rest, 5, |v| if v == 0 { "Never".into() } else { format!("{v} min") }), || opts::on(S::Music)),
+        l("Synced lyrics", "On the music widget and in the hidden panel.", Flip(S::Lyrics)),
+    ] },
+    Part { page: 4, head: "Time", lines: &[
+        l("Clock", "", Pick(S::H12, &["24-hour", "12-hour"])),
+        l("Week starts on", "", Pick(S::Week, &["Monday", "Sunday"])),
+    ] },
+    Part { page: 4, head: "Weather", lines: &[
+        l("Show weather", "On the clock widget.", Flip(S::Sky)),
+        n("City", "", Do(D::City), || opts::on(S::Sky)),
+        n("Temperature", "", Pick(S::Fahr, &["Celsius", "Fahrenheit"]), || opts::on(S::Sky)),
+    ] },
+    Part { page: 5, head: "Music, PC and Create", lines: &[
+        l("Use the hidden panel", "Rest the pointer on the middle of the screen edge.", Flip(S::Panel)),
+        n("Comes from", "With a top or bottom dock, it takes the other edge.", Pick(S::PanelEdge, &["Top", "Bottom"]), || opts::on(S::Panel) && opts::n(S::Side) >= 2),
+        n("Wait before it opens", "", Slide(S::PanelWait, 20, ms), || opts::on(S::Panel)),
+        n("Opens on", "", Pick(S::PanelTab, &["Last used", "Music", "PC", "Create"]), || opts::on(S::Panel)),
+    ] },
+    Part { page: 6, head: "Switching windows", lines: &[
+        l("Use Abur's Alt + Tab", "Off: the Windows one.", Flip(S::AltTab)),
+        n("Picture size", "", Pick(S::TabSize, &["Small", "Medium", "Large"]), || opts::on(S::AltTab)),
+        n("Include minimized windows", "", Flip(S::TabMin), || opts::on(S::AltTab)),
+    ] },
+    Part { page: 6, head: "Shortcuts", lines: &[
+        l("Win + E opens Abur's files", "", Flip(S::WinE)),
+        l("Win + 1 to 9 opens apps from the dock", "", Flip(S::WinNum)),
+        l("Ctrl + Shift + Esc opens Abur's Task Manager", "", Flip(S::TaskKey)),
+    ] },
+    Part { page: 6, head: "Volume", lines: &[
+        l("Volume keys use Abur's indicator", "Off: the Windows one.", Flip(S::VolKeys)),
+        l("Change per step", "", Slide(S::VolStep, 1, pct)),
+    ] },
+    Part { page: 7, head: "In place of File Explorer", lines: &[
+        l("Folders", "Folders opened by other apps open in Abur too.", Flip(S::Folders)),
+        l("Choosing and saving files", "When an app asks for a file.", Flip(S::Picker)),
+        l("Recycle Bin", "", Flip(S::Bin)),
+    ] },
+    Part { page: 7, head: "File window", lines: &[
+        l("Bring back the last tabs", "", Flip(S::Tabs)),
+        l("Same view in every folder", "", Own(O::Same)),
+        n("View", "", OwnPick(O::List, ["Icons", "List"]), || files::pref(0)),
+        l("Details on the right", "In wide windows.", Own(O::Info)),
+        l("Hidden files", "Changes it in Windows too.", Own(O::Hidden)),
+    ] },
+    Part { page: 8, head: "Color", lines: &[l("Accent", "", Hue)] },
+    Part { page: 8, head: "Glass", lines: &[
+        l("Blur what's behind", "", Flip(S::Blur)),
+        l("Darkness", "", Slide(S::Dark, 5, pct)),
+    ] },
+    Part { page: 8, head: "Motion", lines: &[l("Animations", "", Pick(S::Pace, &["Normal", "Fast", "Off"]))] },
+    Part { page: 9, head: "Updates", lines: &[
+        l("Version", "", Do(D::Update)),
+        l("Look for updates", "Twice a day. Nothing installs without you.", Flip(S::Check)),
+    ] },
+    Part { page: 9, head: "Windows", lines: &[
+        l("Start with Windows", "", Own(O::Auto)),
+        l("Windows settings", "", Do(D::Windows)),
+    ] },
+    Part { page: 9, head: "Abur", lines: &[
+        l("Project page", "Source code and what's new.", Do(D::Page)),
+        l("Reset every setting", "Pinned apps and folders stay.", Do(D::All)),
+        l("Quit Abur", "The Windows taskbar comes back.", Do(D::Quit)),
+    ] },
+];
+fn line(i: usize) -> &'static Line { let mut i = i; for p in PARTS { if i < p.lines.len() { return &p.lines[i] } i -= p.lines.len() } unreachable!() }
+fn live(x: &Line) -> bool { x.need.is_none_or(|f| f()) }
+/// Setarea unui rand, daca e una de-a noastra.
+fn set_of(k: Kind) -> Option<S> { match k { Flip(s) | Slide(s, ..) | Pick(s, _) => Some(s), Side => Some(S::Side), Align => Some(S::Align), Hue => Some(S::Accent), _ => None } }
+/// Unde se tine valoarea care se vede: setarile noastre, apoi celelalte.
+fn slot(k: Kind) -> Option<usize> { match k { Own(o) | OwnPick(o, _) => Some(opts::COUNT + o as usize), k => set_of(k).map(|s| s as usize) } }
+fn choices(k: Kind) -> usize { match k { Pick(_, v) => v.len(), OwnPick(..) => 2, Side => 4, Align => 3, Hue => opts::HUES.len() + 1, _ => 0 } }
+fn own(o: O) -> i32 { (match o { O::Auto => sys::autostart(), O::Same => files::pref(0), O::List => files::pref(1), O::Info => files::pref(2), O::Hidden => files::hidden() }) as i32 }
+fn own_set(o: O, on: bool) {
+    match o { O::Auto => sys::autostart_set(on), O::Same => files::pref_set(0, on), O::List => files::pref_set(1, on), O::Info => files::pref_set(2, on), O::Hidden => files::hidden_set(on) }
+    if o != O::Auto { opts::tell(0, 0) }
+}
+
+// ---------- fereastra ----------
+#[derive(Clone, PartialEq)]
+enum News { Idle, Busy, Latest, Here(String), Fail }
+static NEWS: Mutex<News> = Mutex::new(News::Idle);
+static WND: AtomicIsize = AtomicIsize::new(0);
+/// Ce e pe pagina: un titlu sau un rand, de unde incepe si cat e de inalt.
+#[derive(Clone, Copy)]
+enum What { Page(u8), Head(&'static str), Line(usize, /** primul si ultimul din grupul lui */ bool, bool), Reset }
+struct Setup {
+    g: Gfx, h: HWND, gl: Glass, shade: Shade,
+    page: u8, rows: Vec<(What, f32, f32)>, tall: f32, ed: Field,
+    /// unde se duce fiecare valoare si cat se vede acum din ea
+    want: Vec<i32>, vals: Vec<f32>, /// trase sau in drum spre alta valoare, inca nescrise in fisier
+    loose: Vec<usize>, grab: Option<usize>, roll: Option<f32>,
+    y: f32, to: f32, live: bool, then: Instant, turn: f32, at: (f32, f32), inside: bool, stale: bool, foc: Option<usize>, sure: bool,
+    news: News, city: String, hot: Option<&'static str>, clear: bool,
+}
+thread_local! { static APP: RefCell<Option<Box<Setup>>> = const { RefCell::new(None) }; }
+fn with<T>(f: impl FnOnce(&mut Setup) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(|a| f(a)))) }
+
+/// Deschide setarile, la pagina `page` daca are nume.
+pub fn open(page: &str) {
+    unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
+    let _ = sys::me(&["--setari".into(), page.into()]).spawn();
+}
+pub fn main(a: &[String]) -> bool {
+    if a.get(1).is_none_or(|x| x != "--setari") { return false }
+    std::panic::set_hook(Box::new(|i| crate::log(&format!("setari, panica: {i}"))));
+    let page = a.get(2).and_then(|n| PAGES.iter().position(|p| p.2 == n));
+    if let Err(e) = run(page) { crate::log(&format!("setari: {e}")) }
+    true
+}
+fn run(page: Option<usize>) -> Result<()> {
+    unsafe {
+        // una singura ajunge: o aducem in fata pe cea deschisa, la pagina ceruta
+        if let Ok(h) = FindWindowW(CLASS, None) {
+            if let Some(p) = page { let _ = PostMessageW(Some(h), A_GO, WPARAM(p), LPARAM(0)); }
+            if IsIconic(h).as_bool() { let _ = ShowWindowAsync(h, SW_RESTORE); }
+            sys::front(h);
+            return Ok(());
+        }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        opts::load();
+        let id = sys::wide(AUMID);
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr()));
+        let me: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: me, lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: me, lpszClassName: w!("AburUmbra"), ..Default::default() });
+        let (m, s) = sys::primary();
+        let (w, h) = (((900. * s) as i32).min((m.right - m.left) * 9 / 10), ((706. * s) as i32).min((m.bottom - m.top) * 82 / 100));
+        let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Abur settings"), WS_OVERLAPPEDWINDOW, (m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2, w, h, None, None, Some(me), None)?;
+        WND.store(h.0 as isize, SeqCst);
+        if let Ok(st) = PropertiesSystem::SHGetPropertyStoreForWindow::<PropertiesSystem::IPropertyStore>(h) { let _ = st.SetValue(&windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID, &AUMID.into()); let _ = st.Commit(); }
+        let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let (round, none) = (DWMWCP_DONOTROUND, 0xFFFF_FFFEu32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+        let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &none as *const _ as _, 4);
+        let sh = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("AburUmbra"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(me), None)?;
+        let g = Gfx::new()?;
+        let shade = Shade::new(&g, sh, s, RAD, 1.)?;
+        let mut gl = Glass::new(&g, h, 900., 706., s, RAD)?;
+        gl.veil = 0.58;
+        gl.set_blur(sys::transparency());
+        let mut me = Setup {
+            g, h, gl, shade, page: page.unwrap_or(0) as u8, rows: vec![], tall: 0., ed: Field::default(), want: vec![], vals: vec![], loose: vec![], grab: None, roll: None,
+            y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
+        };
+        me.look();
+        me.vals = me.want.iter().map(|v| *v as f32).collect();
+        APP.set(Some(Box::new(me)));
+        with(|t| t.fit());
+        let _ = ShowWindow(h, SW_SHOW);
+        sys::front(h);
+        with(|t| t.fit());
+        let mut m = MSG::default();
+        loop {
+            if with(|t| t.live) == Some(true) {
+                if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { with(|t| t.frame()); let _ = DwmFlush(); continue }
+            } else if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                with(|t| t.flush());
+                if !GetMessageW(&mut m, None, 0, 0).as_bool() { break }
+            }
+            if m.message == WM_QUIT { break }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        APP.with(|a| { if let Ok(mut a) = a.try_borrow_mut() { a.take(); } });
+        Ok(())
+    }
+}
+unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        // toata fereastra e continut; rama o desenam noi
+        WM_NCCALCSIZE if w.0 != 0 => {
+            if IsZoomed(h).as_bool() {
+                let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromRect(&p.rgrc[0], MONITOR_DEFAULTTONEAREST), &mut i);
+                p.rgrc[0] = i.rcWork;
+            }
+            return LRESULT(0);
+        }
+        WM_GETMINMAXINFO => {
+            let s = GetDpiForWindow(h).max(96) as f32 / 96.;
+            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (760. * s) as i32, y: (480. * s) as i32 };
+            return LRESULT(0);
+        }
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_NCPAINT => return LRESULT(0),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => { let mut p = PAINTSTRUCT::default(); BeginPaint(h, &mut p); let _ = EndPaint(h, &p); return LRESULT(0) }
+        WM_NCHITTEST => return LRESULT(with(|t| t.zone(l.0)).unwrap_or(HTCLIENT) as isize),
+        WM_DESTROY => { PostQuitMessage(0); return LRESULT(0) }
+        _ => {}
+    }
+    match with(|t| { let r = t.on(m, w, l); if m == WM_SIZE { t.flush() } r }) {
+        Some(Some(r)) => return r,
+        None if m == WM_SIZE || m == WM_WINDOWPOSCHANGED => { let _ = PostMessageW(Some(h), A_FIT, WPARAM(0), LPARAM(0)); }
+        _ => {}
+    }
+    DefWindowProcW(h, m, w, l)
+}
+fn xy(l: isize) -> POINT { POINT { x: (l as i16) as i32, y: ((l >> 16) as i16) as i32 } }
+fn held(v: VIRTUAL_KEY) -> bool { unsafe { GetKeyState(v.0 as i32) < 0 } }
+
+impl Setup {
+    fn on(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        let ok = Some(LRESULT(0));
+        let p = (xy(l.0).x as f32 / self.gl.s, xy(l.0).y as f32 / self.gl.s);
+        unsafe {
+            match m {
+                _ if m == opts::msg() => { opts::load(); self.look(); ok }
+                A_NEWS => { self.news = NEWS.lock().unwrap().clone(); self.draw(); ok }
+                A_FIT => { self.fit(); ok }
+                A_GO => { self.go(w.0 as u8); ok }
+                #[cfg(feature = "probe")]
+                A_TEST => { self.test(w.0, l.0); ok }
+                WM_SIZE => { if w.0 as u32 == SIZE_MINIMIZED { self.shade.show(&self.g, false); self.g.tidy() } else { self.fit() } ok }
+                WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h) } None }
+                WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.gl.s = (w.0 & 0xFFFF) as f32 / 96.; (self.gl.w, self.gl.h) = (0., 0.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.fit(); ok }
+                WM_SETTINGCHANGE => { self.look(); None }
+                WM_ACTIVATE => { if w.0 & 0xFFFF != 0 { self.look() } None }
+                WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else { self.sure = false; self.draw() } ok }
+                // ce n-a apucat sa fie scris nu se pierde
+                WM_CLOSE | WM_ENDSESSION => { self.settle(); if m == WM_CLOSE { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); } None }
+                WM_MOUSEMOVE => {
+                    if !std::mem::replace(&mut self.inside, true) { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
+                    self.at = p;
+                    if let Some(i) = self.grab { self.pull(i) } else if let Some(k) = self.roll { let (a, b) = self.thumb(); self.to = ((p.1 - k - self.list().y) / (self.list().h - b.h).max(1.) * a).clamp(0., a); self.y = self.to; self.draw() } else { self.hover() }
+                    ok
+                }
+                WM_MOUSELEAVE => { self.inside = false; self.at = (-1., -1.); self.hover(); ok }
+                WM_NCMOUSEMOVE => {
+                    self.at = if w.0 as u32 == HTMAXBUTTON { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); self.to_client(xy(l.0)) } else { (-1., -1.) };
+                    self.hover(); None
+                }
+                WM_NCMOUSELEAVE => { self.at = (-1., -1.); self.hover(); None }
+                WM_NCLBUTTONDOWN if w.0 as u32 == HTMAXBUTTON => ok,
+                WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => { self.act(A::Max); ok }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    self.at = p; self.foc = None;
+                    if let Some((_, Act::S(a))) = self.gl.at(p) { if a == A::Find && m == WM_LBUTTONDBLCLK { self.ed.all(); self.draw() } else { self.act(a) } }
+                    self.draw(); ok
+                }
+                WM_LBUTTONUP | WM_CAPTURECHANGED => { if self.grab.take().is_some() | self.roll.take().is_some() { let _ = ReleaseCapture(); self.wake(); self.hover(); self.draw() } ok }
+                WM_MOUSEWHEEL => { self.to = (self.to - (w.0 >> 16) as i16 as f32 / 120. * 90.).clamp(0., self.most()); self.wake(); ok }
+                WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)).then_some(LRESULT(0)),
+                WM_CHAR => { if !held(VK_CONTROL) && !(w.0 == 32 && self.ed.s.is_empty()) && self.ed.typed(w.0 as u16) { self.sought() } ok }
+                _ => None,
+            }
+        }
+    }
+    fn to_client(&self, mut p: POINT) -> (f32, f32) { unsafe { let _ = ScreenToClient(self.h, &mut p); } (p.x as f32 / self.gl.s, p.y as f32 / self.gl.s) }
+    /// Ce e sub mouse pentru Windows: margine de tras, bara de titlu sau continut.
+    fn zone(&self, l: isize) -> u32 {
+        let p = self.to_client(xy(l));
+        let (w, h) = (self.gl.w, self.gl.h);
+        if unsafe { !IsZoomed(self.h).as_bool() } {
+            let side = |v: f32, n: f32, d: f32| if v < d { 0 } else if v >= n - d { 2 } else { 1 };
+            let (x, y) = (side(p.0, w, 6.), side(p.1, h, 6.));
+            if x != 1 || y != 1 { return [[HTTOPLEFT, HTTOP, HTTOPRIGHT], [HTLEFT, HTCLIENT, HTRIGHT], [HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT]][if x == 1 { y } else { side(p.1, h, 16.) }][if y == 1 { x } else { side(p.0, w, 16.) }] }
+        }
+        match self.gl.at(p) { Some((_, Act::S(A::Max))) => HTMAXBUTTON, None if p.1 < 58. => HTCAPTION, _ => HTCLIENT }
+    }
+    fn fit(&mut self) {
+        unsafe {
+            let mut c = RECT::default();
+            let _ = GetClientRect(self.h, &mut c);
+            if c.right < 50 || c.bottom < 50 || IsIconic(self.h).as_bool() { return }
+            let (z, s) = (IsZoomed(self.h).as_bool(), self.gl.s);
+            self.gl.round(if z { 0. } else { RAD });
+            let _ = self.gl.size(c.right as f32 / s, c.bottom as f32 / s);
+            self.lay();
+            if IsWindowVisible(self.h).as_bool() { self.shade.fit(self.h); self.shade.show(&self.g, !z) }
+        }
+    }
+
+    // ---------- valorile ----------
+    /// Citeste tot ce se poate schimba si din alta parte. Ce tragi acum ramane la tine.
+    fn look(&mut self) {
+        let new: Vec<i32> = (0..opts::COUNT).map(|i| if self.loose.contains(&i) { self.want[i] } else { opts::n(opts::at(i)) }).chain([O::Auto, O::Same, O::List, O::Info, O::Hidden].map(own)).collect();
+        self.want = new;
+        self.city = crate::app::city();
+        self.hot = opts::dock().and_then(hot_now);
+        self.clear = sys::transparency();
+        self.gl.set_blur(self.clear);
+        self.wake(); self.draw();
+    }
+    /// Scrie valorile ramase in drum.
+    fn settle(&mut self) {
+        let v: Vec<(S, i32)> = std::mem::take(&mut self.loose).into_iter().map(|i| (opts::at(i), self.want[i])).collect();
+        if !v.is_empty() { opts::put(&v, false) }
+    }
+    /// Alege valoarea `v` pe randul `i`.
+    fn choose(&mut self, i: usize, v: i32) {
+        let k = line(i).kind;
+        match k {
+            Slide(s, step, _) => {
+                let (lo, hi) = opts::range(s);
+                let v = (lo + ((v - lo) as f32 / step as f32).round() as i32 * step).clamp(lo, hi);
+                if self.want[s as usize] == v { return }
+                // dockul merge lin spre ea; se scrie abia cand ajunge si ai dat drumul
+                self.want[s as usize] = v;
+                if !self.loose.contains(&(s as usize)) { self.loose.push(s as usize) }
+            }
+            Own(o) | OwnPick(o, _) => { self.want[opts::COUNT + o as usize] = v; own_set(o, v != 0); self.want[opts::COUNT + o as usize] = own(o) }
+            k => if let Some(s) = set_of(k) { self.want[s as usize] = v; opts::set(s, v); if matches!(s, S::Hot) { unsafe { SetTimer(Some(self.h), T_SURE, 200, None); } } },
+        }
+        self.wake(); self.draw();
+    }
+    fn pull(&mut self, i: usize) {
+        let Slide(s, ..) = line(i).kind else { return };
+        let (lo, hi) = opts::range(s);
+        let b = self.track();
+        self.choose(i, (lo as f32 + (hi - lo) as f32 * ((self.at.0 - b.0) / b.1).clamp(0., 1.)).round() as i32);
+    }
+    fn press(&mut self, i: usize) {
+        let x = line(i);
+        if !live(x) { return }
+        match x.kind {
+            Flip(s) => self.choose(i, (self.want[s as usize] == 0) as i32),
+            Own(o) => self.choose(i, (self.want[opts::COUNT + o as usize] == 0) as i32),
+            Do(d) => self.go_do(d),
+            _ => {}
+        }
+    }
+    fn go_do(&mut self, d: D) {
+        match d {
+            D::City => opts::tell(opts::CITY, 0),
+            D::Places => opts::tell(opts::PLACES, 0),
+            D::Windows => sys::open("ms-settings:"),
+            D::Page => sys::open(update::HOME),
+            D::Quit => { self.settle(); opts::tell(opts::QUIT, 0); unsafe { let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
+            D::Update => match self.news {
+                News::Busy => {}
+                // dockul descarca si porneste versiunea noua; fereastra asta e din cea veche
+                News::Here(_) => { self.settle(); opts::tell(opts::UPDATE, 0); unsafe { let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
+                _ => {
+                    self.news = News::Busy;
+                    std::thread::spawn(|| {
+                        *NEWS.lock().unwrap() = match update::check() { Ok(Some(n)) => News::Here(n.ver), Ok(None) => News::Latest, Err(()) => News::Fail };
+                        unsafe { let _ = PostMessageW(Some(HWND(WND.load(SeqCst) as _)), A_NEWS, WPARAM(0), LPARAM(0)); }
+                    });
+                }
+            },
+            D::All => if std::mem::replace(&mut self.sure, true) { self.sure = false; self.reset(None) } else { unsafe { SetTimer(Some(self.h), T_SURE, 4000, None); } },
+        }
+        self.draw();
+    }
+    /// Pagina `p` sau toate, ca la inceput. Marimile merg lin si ele.
+    fn reset(&mut self, p: Option<u8>) {
+        let mut v = vec![];
+        for x in PARTS.iter().filter(|x| p.is_none_or(|p| x.page == p)).flat_map(|x| x.lines) {
+            match x.kind {
+                Slide(s, ..) => if self.want[s as usize] != opts::def(s) { self.want[s as usize] = opts::def(s); if !self.loose.contains(&(s as usize)) { self.loose.push(s as usize) } },
+                Own(O::Same) => files::pref_set(0, true), Own(O::Info) => files::pref_set(2, true),
+                k => if let Some(s) = set_of(k) { v.push((s, opts::def(s))) },
+            }
+        }
+        opts::put(&v, false);
+        self.look();
+    }
+    fn changed(&self, p: u8) -> bool { PARTS.iter().filter(|x| x.page == p).flat_map(|x| x.lines).any(|x| match x.kind { Own(o @ (O::Same | O::Info)) => self.want[opts::COUNT + o as usize] == 0, k => set_of(k).is_some_and(|s| self.want[s as usize] != opts::def(s)) }) }
+
+    // ---------- comenzi ----------
+    fn go(&mut self, p: u8) {
+        if p as usize >= PAGES.len() { return }
+        self.ed.clear();
+        if self.page != p || self.turn < 1. { self.turn = 0. }
+        (self.page, self.to, self.y, self.foc, self.sure) = (p, 0., 0., None, false);
+        self.lay(); self.wake();
+    }
+    fn act(&mut self, a: A) {
+        unsafe {
+            match a {
+                A::Page(p) => self.go(p),
+                A::Line(i) => match line(i as usize).kind { Slide(..) if live(line(i as usize)) => { self.grab = Some(i as usize); SetCapture(self.h); self.pull(i as usize) } _ => self.press(i as usize) },
+                A::Part(i, v) => if live(line(i as usize)) { self.choose(i as usize, v as i32) },
+                A::Reset => self.reset(Some(self.page)),
+                A::Find => { let i = self.g.index(&self.ed.s, self.at.0 - self.find().x - 34., 13., 500); let i = self.ed.snap(i); self.ed.set(i, held(VK_SHIFT)) }
+                A::Wipe => { self.ed.clear(); self.sought() }
+                A::Roll => { let b = self.thumb().1; self.roll = Some(if b.has(self.at) { self.at.1 - b.y } else { b.h / 2. }); SetCapture(self.h); }
+                A::Min => { let _ = ShowWindowAsync(self.h, SW_MINIMIZE); }
+                A::Max => { let _ = ShowWindowAsync(self.h, if IsZoomed(self.h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); }
+                A::Close => { let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+            }
+        }
+        self.draw();
+    }
+    fn sought(&mut self) { (self.to, self.y, self.foc) = (0., 0., None); self.lay() }
+    fn key(&mut self, v: VIRTUAL_KEY) -> bool {
+        let (c, s, text) = (held(VK_CONTROL), held(VK_SHIFT), !self.ed.s.is_empty());
+        let go = |l, w| if c { w } else { l };
+        // randurile care se pot schimba, in ordinea de pe ecran
+        let lines: Vec<usize> = self.rows.iter().filter_map(|x| if let What::Line(i, ..) = x.0 { live(line(i)).then_some(i) } else { None }).collect();
+        match v {
+            VK_TAB if c => { let n = PAGES.len() as u8; self.go((self.page + if s { n - 1 } else { 1 }) % n) }
+            VK_TAB | VK_DOWN | VK_UP => {
+                let back = v == VK_UP || v == VK_TAB && s;
+                let at = self.foc.and_then(|f| lines.iter().position(|i| *i == f));
+                let n = match at { None => if back { lines.len().checked_sub(1) } else { (!lines.is_empty()).then_some(0) }, Some(i) => if back { i.checked_sub(1) } else { (i + 1 < lines.len()).then_some(i + 1) } };
+                if let Some(n) = n { self.foc = Some(lines[n]); self.reveal(lines[n]) } else if v == VK_TAB { self.foc = None }
+                self.draw()
+            }
+            VK_SPACE | VK_RETURN if self.foc.is_some() && !(text && v == VK_SPACE) => {
+                let i = self.foc.unwrap();
+                if choices(line(i).kind) > 0 { self.turn_to(i, 1, true) } else { self.press(i) }
+            }
+            VK_LEFT | VK_RIGHT if self.foc.is_some() => { let i = self.foc.unwrap(); self.turn_to(i, if v == VK_RIGHT { 1 } else { -1 }, false) }
+            VK_PRIOR | VK_NEXT => { self.to = (self.to + self.list().h * if v == VK_NEXT { 0.9 } else { -0.9 }).clamp(0., self.most()); self.wake() }
+            VK_HOME | VK_END if !text => { self.to = if v == VK_HOME { 0. } else { self.most() }; self.wake() }
+            VK_ESCAPE => if text { self.act(A::Wipe) } else if self.foc.take().is_some() { self.draw() } else { self.act(A::Close) },
+            VK_LEFT => { self.ed.go(go(To::Left, To::WordLeft), s); self.draw() } VK_RIGHT => { self.ed.go(go(To::Right, To::WordRight), s); self.draw() }
+            VK_HOME => { self.ed.go(To::Home, s); self.draw() } VK_END => { self.ed.go(To::End, s); self.draw() }
+            VK_BACK => if self.ed.del(go(To::Left, To::WordLeft)) { self.sought() }, VK_DELETE => if self.ed.del(go(To::Right, To::WordRight)) { self.sought() },
+            VK_A if c => { self.ed.all(); self.draw() }
+            VK_V if c => if sys::clipboard().is_some_and(|t| self.ed.paste(&t)) { self.sought() },
+            VK_Z if c => if self.ed.back(s) { self.sought() },
+            _ => return false,
+        }
+        true
+    }
+    /// Din taste: raspunsul urmator sau de dinainte, un pas de bara, sau pornit si oprit.
+    fn turn_to(&mut self, i: usize, d: i32, round: bool) {
+        let k = line(i).kind;
+        let Some(at) = slot(k) else { return };
+        let (now, n) = (self.want[at], choices(k) as i32);
+        match k {
+            Slide(_, step, _) => self.choose(i, now + d * step),
+            Flip(_) | Own(_) => if (now != 0) != (d > 0) { self.press(i) },
+            _ if n > 0 => { let v = if round { (now + d).rem_euclid(n) } else { (now + d).clamp(0, n - 1) }; if v != now { self.choose(i, v) } }
+            _ => {}
+        }
+    }
+    fn reveal(&mut self, i: usize) {
+        let Some(x) = self.rows.iter().find(|x| matches!(x.0, What::Line(j, ..) if j == i)) else { return };
+        let (y, h, all) = (x.1, x.2, self.list().h);
+        self.to = self.to.clamp((y + h + 16. - all).max(0.).min(self.most()), (y - 40.).max(0.).min(self.most()).max((y + h + 16. - all).max(0.).min(self.most())));
+        self.wake();
+    }
+
+    // ---------- asezare ----------
+    fn list(&self) -> R { r(SIDE + 8., 62., self.gl.w - SIDE - 22., self.gl.h - 62. - 12.) }
+    /// Latimea randurilor; pe o fereastra mare nu se intind la nesfarsit.
+    fn wide(&self) -> (f32, f32) { let l = self.list(); let w = (l.w - 14.).min(760.); (l.x + ((l.w - 14. - w) / 2.).round(), w) }
+    /// Bara de tras: de unde incepe si cat e de lunga.
+    fn track(&self) -> (f32, f32) { let (x, w) = self.wide(); (x + w - 18. - 66. - 190., 190.) }
+    fn width(&self, s: &str) -> f32 { (self.g.measure(s, 12.5, 600) + 26.).ceil().max(54.) }
+    /// Raspunsurile incap in dreapta numelui sau stau pe randul de sub el?
+    fn beside(&self, x: &Line) -> bool {
+        let v: &[&str] = match &x.kind { Pick(_, v) => v, OwnPick(_, v) => v, _ => return true };
+        v.iter().map(|s| self.width(s)).sum::<f32>() + self.g.measure(x.name, 13.5, 550).max(self.g.measure(x.note, 12., 400)) + 66. <= self.wide().1
+    }
+    fn height(&self, x: &Line) -> f32 {
+        match x.kind { Side | Align => 132., Hue => 92., _ => (if x.note.is_empty() && !matches!(x.kind, Do(_)) { 46. } else { 58. }) + if self.beside(x) { 0. } else { 44. } }
+    }
+    fn lay(&mut self) {
+        let q = self.ed.s.trim().to_lowercase();
+        let (mut v, mut y, mut i, mut last) = (vec![], 2., 0, None);
+        for p in PARTS {
+            let at = i;
+            i += p.lines.len();
+            if q.is_empty() && p.page != self.page { continue }
+            let page = PAGES[p.page as usize].1;
+            // fiecare cuvant scris trebuie sa se regaseasca undeva pe rand
+            let on: Vec<usize> = (0..p.lines.len()).filter(|n| { let x = &p.lines[*n]; let all = format!("{} {} {} {} {}", x.name, x.note, p.head, page, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), _ => String::new() }).to_lowercase(); q.split_whitespace().all(|w| all.contains(w)) }).collect();
+            if on.is_empty() { continue }
+            if !q.is_empty() && last.replace(p.page) != Some(p.page) { v.push((What::Page(p.page), y, 40.)); y += 40. }
+            v.push((What::Head(p.head), y, 32.)); y += 32.;
+            for (k, n) in on.iter().enumerate() { let h = self.height(&p.lines[*n]); v.push((What::Line(at + n, k == 0, k + 1 == on.len()), y, h)); y += h }
+            y += 14.;
+        }
+        if q.is_empty() { v.push((What::Reset, y + 4., 36.)); y += 52. }
+        self.rows = v;
+        self.tall = y;
+        self.to = self.to.clamp(0., self.most()); self.y = self.y.clamp(0., self.most());
+        self.draw();
+    }
+    fn most(&self) -> f32 { (self.tall - self.list().h).max(0.) }
+    fn thumb(&self) -> (f32, R) {
+        let (l, m) = (self.list(), self.most());
+        let h = (l.h * l.h / (l.h + m)).max(30.);
+        (m, r(l.x + l.w - 6., l.y + if m > 0. { self.y / m * (l.h - h) } else { 0. }, 5., h))
+    }
+
+    // ---------- miscare ----------
+    fn wake(&mut self) { if !self.live { self.live = true; self.then = Instant::now() } }
+    fn frame(&mut self) {
+        let dt = self.then.elapsed().as_secs_f32().min(0.05);
+        self.then = Instant::now();
+        // fara animatii totul ajunge la loc din primul cadru
+        let dt = if opts::pace() > 0. { dt / opts::pace() } else { 10. };
+        let k = |t: f32| 1. - (-dt / t).exp();
+        self.turn = (self.turn + dt / 0.22).min(1.);
+        let mut busy = self.turn < 1.;
+        if (self.to - self.y).abs() < 0.4 { self.y = self.to } else { self.y += (self.to - self.y) * k(0.055); busy = true }
+        for i in 0..self.want.len() {
+            let (to, loose) = (self.want[i] as f32, self.loose.contains(&i));
+            let d = to - self.vals[i];
+            if d != 0. {
+                // pana intr-o jumatate de unitate nu se mai vede nimic
+                let near = if loose { 0.5 } else { 0.01 };
+                if d.abs() < near { self.vals[i] = to } else { self.vals[i] += d * k(if loose { 0.045 } else { 0.06 }); busy = true }
+            }
+            if loose { opts::show(opts::at(i), self.vals[i].round() as i32) }
+        }
+        let free = self.grab.and_then(|g| slot(line(g).kind));
+        let done: Vec<usize> = self.loose.iter().copied().filter(|i| Some(*i) != free && self.vals[*i] == self.want[*i] as f32).collect();
+        if !done.is_empty() {
+            self.loose.retain(|i| !done.contains(i));
+            opts::put(&done.iter().map(|i| (opts::at(*i), self.want[*i])).collect::<Vec<_>>(), false);
+        }
+        self.live = busy;
+        self.draw();
+        if !busy { self.hover(); unsafe { SetTimer(Some(self.h), T_TIDY, 1500, None); } }
+        self.flush();
+    }
+    fn hover(&mut self) {
+        let h = self.gl.at(self.at).map(|x| x.1);
+        if h != self.gl.hover { self.gl.hover = h; self.draw() }
+    }
+    fn draw(&mut self) { self.stale = true }
+    fn flush(&mut self) {
+        if !std::mem::take(&mut self.stale) { return }
+        // SAFETY: desenul citeste restul starii, nu sticla pe care o deseneaza.
+        let gl = unsafe { &mut *(&mut self.gl as *mut Glass) };
+        let me = &*self;
+        gl.draw(&me.g, |c| me.view(c));
+    }
+
+    // ---------- desen ----------
+    fn find(&self) -> R { r(14., 58., SIDE - 28., 34.) }
+    fn view(&self, c: &Ctx) {
+        let (w, h, act) = (self.gl.w, self.gl.h, |a| Act::S(a));
+        c.text("Settings", r(26., 13., 150., 34.), 15., 650, WHITE, Al::L);
+        let f = self.find();
+        let hot = c.hit(f, act(A::Find));
+        c.fill(f, 17., rgb(0xffffff, if hot { 0.13 } else { 0.09 }));
+        c.icon('\u{E721}', r(f.x + 8., f.y, 20., f.h), 13., FAINT);
+        let t = r(f.x + 34., f.y, f.w - 66., f.h);
+        c.inside(r(t.x - 1., t.y, t.w + 2., t.h), || {
+            let at = |i| t.x + self.g.caret(&self.ed.s, i, 13., 500);
+            let (a, b) = self.ed.sel();
+            if a != b { c.fill(r(at(a), t.y + 7., at(b) - at(a), 20.), 3., Col { a: 0.42, ..acc() }) }
+            if self.ed.s.is_empty() { c.text("Find a setting", t, 13., 400, FAINT, Al::L) } else { c.text(&self.ed.s, r(t.x, t.y, 9000., t.h), 13., 500, WHITE, Al::L); c.fill(r(at(self.ed.cur).round(), t.y + 8., 1.5, 18.), 0., acc()) }
+        });
+        let typed = !self.ed.s.trim().is_empty();
+        if !self.ed.s.is_empty() { c.ibtn(r(f.x + f.w - 31., f.y + 4., 26., 26.), '\u{E711}', 10., act(A::Wipe), false) }
+        for (i, (ch, s, _)) in PAGES.iter().enumerate() {
+            let b = r(14., 104. + i as f32 * 38., SIDE - 28., 36.);
+            let (on, h) = (i == self.page as usize && !typed, c.hit(b, act(A::Page(i as u8))));
+            if on { c.fill(b, 12., rgb(0xffffff, 0.16)) } else if h { c.fill(b, 12., rgb(0xffffff, 0.08)) }
+            c.icon(*ch, r(b.x + 10., b.y, 22., b.h), 15., if on { acc() } else { SOFT });
+            c.text(s, r(b.x + 42., b.y, b.w - 48., b.h - 1.), 13.5, if on { 650 } else { 500 }, if on || h { WHITE } else { SOFT }, Al::L);
+        }
+        c.fill(r(SIDE, 58., 1., h - 58. - 14.), 0., rgb(0xffffff, 0.10));
+        let (x, _) = self.wide();
+        c.text(if typed { "Search results" } else { PAGES[self.page as usize].1 }, r(x + 2., 13., w - x - 150., 36.), 19., 650, WHITE, Al::L);
+        let zoomed = unsafe { IsZoomed(self.h).as_bool() };
+        for (i, (ch, a)) in [('\u{E921}', A::Min), (if zoomed { '\u{E923}' } else { '\u{E922}' }, A::Max), ('\u{E8BB}', A::Close)].into_iter().enumerate() {
+            let b = r(w - 124. + i as f32 * 37., 13., 35., 34.);
+            if c.hit(b, act(a)) { c.fill(b, 11., if a == A::Close { rgb(0xe5484d, 0.92) } else { rgb(0xffffff, 0.12) }) }
+            c.icon(ch, b, 10., WHITE);
+        }
+        let l = self.list();
+        let e = 1. - (1. - self.turn).powi(3);
+        c.inside(l, || c.ghost(l, e, || self.v_rows(c, l, (1. - e) * 14.)));
+        if self.most() > 0. {
+            let h = c.hit(r(l.x + l.w - 11., l.y, 14., l.h), act(A::Roll)) || self.roll.is_some();
+            c.fill(self.thumb().1, 2.5, rgb(0xffffff, if h { 0.5 } else { 0.25 }));
+        }
+    }
+    fn v_rows(&self, c: &Ctx, l: R, dy: f32) {
+        let (x, w) = self.wide();
+        if self.rows.is_empty() { return c.text("Nothing found", r(l.x, l.y, l.w, 200.), 14., 500, FAINT, Al::C) }
+        for (what, y, h) in &self.rows {
+            let a = r(x, (l.y + y - self.y + dy).round(), w, *h);
+            if a.y + a.h < l.y || a.y > l.y + l.h { continue }
+            match *what {
+                What::Page(p) => { c.icon(PAGES[p as usize].0, r(a.x + 2., a.y + 6., 22., 30.), 15., acc()); c.text(PAGES[p as usize].1, r(a.x + 32., a.y + 6., 400., 30.), 15., 650, WHITE, Al::L) }
+                What::Head(s) => c.text(s, r(a.x + 4., a.y + 4., 400., 24.), 12.5, 600, FAINT, Al::L),
+                What::Line(i, first, last) => self.v_line(c, l, i, a, first, last),
+                What::Reset => {
+                    let on = self.changed(self.page);
+                    let b = r(a.x, a.y, 142., 32.);
+                    if on { self.pill(c, l, b, "Reset this page", A::Reset, false) } else { c.ghost(b, 0.4, || { c.fill(b, 16., rgb(0xffffff, 0.08)); c.text("Reset this page", b, 12.5, 600, WHITE, Al::C) }) }
+                }
+            }
+        }
+    }
+    /// Randul taiat la margine nu prinde clicuri peste antet.
+    fn hit(&self, c: &Ctx, l: R, b: R, a: A) -> bool { let y = b.y.max(l.y); c.hit(r(b.x, y, b.w, (b.y + b.h).min(l.y + l.h) - y), Act::S(a)) }
+    fn pill(&self, c: &Ctx, l: R, b: R, s: &str, a: A, strong: bool) {
+        let h = self.hit(c, l, b, a);
+        let (bg, fg) = if strong { (if h { lit() } else { acc() }, rgb(0x0d1a2b, 1.)) } else { (rgb(0xffffff, if h { 0.20 } else { 0.11 }), WHITE) };
+        c.fill(b, b.h / 2., bg);
+        c.text(s, r(b.x, b.y - 0.5, b.w, b.h), 12.5, 600, fg, Al::C);
+    }
+    fn v_line(&self, c: &Ctx, l: R, i: usize, a: R, first: bool, last: bool) {
+        let x = line(i);
+        // randurile aceluiasi grup sunt o singura placa de sticla, cu linii subtiri intre ele
+        let wh = |k| rgb(0xffffff, k);
+        let (top, end) = (if first { 0. } else { 20. }, if last { 0. } else { 20. });
+        c.inside(a, || c.fill(r(a.x, a.y - top, a.w, a.h + top + end), 16., wh(0.06)));
+        if !first { c.fill(r(a.x + 18., a.y, a.w - 36., 1.), 0., wh(0.07)) }
+        let on = live(x);
+        let flips = matches!(x.kind, Flip(_) | Own(_));
+        let hot = on && flips && self.hit(c, l, a, A::Line(i as u16));
+        if hot { c.inside(a, || c.fill(r(a.x, a.y - top, a.w, a.h + top + end), 16., wh(0.05))) }
+        if self.foc == Some(i) { c.line(a.inset(4.), 12., 1.5, acc()) }
+        c.ghost(a, if on { 1. } else { 0.38 }, || self.v_inner(c, l, i, x, a, on));
+    }
+    fn v_inner(&self, c: &Ctx, l: R, i: usize, x: &Line, a: R, on: bool) {
+        let wh = |k| rgb(0xffffff, k);
+        let id = i as u16;
+        let note = self.note(x);
+        let val = slot(x.kind).map_or(0., |s| self.vals[s]);
+        let want = slot(x.kind).map_or(0, |s| self.want[s]);
+        let end = a.x + a.w - 18.;
+        let head = match x.kind { Side | Align | Hue => 46., _ => if self.beside(x) { a.h } else { a.h - 44. } };
+        let free = match x.kind { Slide(..) => self.track().0 - a.x - 34., Flip(_) | Own(_) => a.w - 96., Do(_) => a.w - 170., _ => a.w - 36. };
+        if note.is_empty() { c.text(x.name, r(a.x + 18., a.y, free, head - 1.), 13.5, 550, WHITE, Al::L) } else {
+            let y = a.y + (head - 40.) / 2.;
+            c.text(x.name, r(a.x + 18., y, free, 21.), 13.5, 550, WHITE, Al::L);
+            c.text(&note, r(a.x + 18., y + 20., free, 18.), 12., 400, FAINT, Al::L);
+        }
+        // apasarea ajunge la randuri doar cand au rost
+        let hit = |b: R, k: A| on && self.hit(c, l, b, k);
+        match x.kind {
+            Flip(_) | Own(_) => {
+                let t = r(end - 40., a.y + (a.h - 22.) / 2., 40., 22.);
+                c.fill(t, 11., wh(0.18));
+                if val > 0.01 { c.fill(t, 11., Col { a: val.min(1.), ..acc() }) }
+                c.fill(r(t.x + 3. + 18. * val, t.y + 3., 16., 16.), 8., if val > 0.5 { rgb(0x101218, 1.) } else { WHITE });
+            }
+            Slide(s, _, f) => {
+                let ((bx, bw), (lo, hi)) = (self.track(), opts::range(s));
+                let (k, y) = (((val - lo as f32) / (hi - lo) as f32).clamp(0., 1.), a.y + a.h / 2.);
+                let h = hit(r(bx - 10., a.y + 6., bw + 20., a.h - 12.), A::Line(id)) || self.grab == Some(i);
+                c.fill(r(bx, y - 2., bw, 4.), 2., wh(0.16));
+                // semnul valorii obisnuite
+                let d = (opts::def(s) - lo) as f32 / (hi - lo) as f32;
+                c.fill(r((bx + bw * d - 1.).round(), y - 6., 2., 12.), 1., wh(0.22));
+                c.fill(r(bx, y - 2., (bw * k).max(2.), 4.), 2., acc());
+                let n = if h { 9. } else { 8. };
+                c.fill(r(bx + bw * k - n - 1., y - n, 2. * n + 2., 2. * n + 2.), n + 1., rgb(0x04060f, 0.25));
+                c.fill(r(bx + bw * k - n, y - n, 2. * n, 2. * n), n, WHITE);
+                c.text(&f(want), r(bx + bw + 12., a.y, end - bx - bw - 12., a.h - 1.), 12.5, 600, WHITE, Al::R);
+            }
+            Pick(..) | OwnPick(..) => {
+                let v: &[&str] = match &x.kind { Pick(_, v) => v, OwnPick(_, v) => v, _ => &[] };
+                let ws: Vec<f32> = v.iter().map(|s| self.width(s)).collect();
+                let all = ws.iter().sum::<f32>() + 6.;
+                let b = if self.beside(x) { r(end - all, a.y + (a.h - 34.) / 2., all, 34.) } else { r(a.x + 16., a.y + a.h - 46., all.min(a.w - 32.), 34.) };
+                c.fill(b, 17., wh(0.09));
+                let at = |i: usize| b.x + 3. + ws[..i].iter().sum::<f32>();
+                // lumina aluneca de la un raspuns la altul
+                let (p, q) = ((val.max(0.).floor() as usize).min(v.len() - 1), (val.max(0.).ceil() as usize).min(v.len() - 1));
+                let k = val.fract();
+                let m = r(at(p) + (at(q) - at(p)) * k, b.y + 3., ws[p] + (ws[q] - ws[p]) * k, 28.);
+                c.fill(m, 14., wh(0.92));
+                for (j, s) in v.iter().enumerate() {
+                    let o = r(at(j), b.y + 3., ws[j], 28.);
+                    let (h, sel) = (hit(o, A::Part(id, j as u8)), want == j as i32);
+                    if h && !sel { c.fill(o, 14., wh(0.10)) }
+                    let over = 1. - (val - j as f32).abs().min(1.);
+                    c.text(s, r(o.x, o.y - 0.5, o.w, o.h), 12.5, 600, if over > 0.5 { rgb(0x101218, 1.) } else { WHITE }, Al::C);
+                }
+            }
+            Side | Align => {
+                let (n, up) = (choices(x.kind), self.want[S::Side as usize] >= 2);
+                let gap = 10.;
+                let w = ((a.w - 36. - gap * (n as f32 - 1.)) / n as f32).min(132.);
+                for j in 0..n {
+                    let b = r(a.x + 18. + j as f32 * (w + gap), a.y + 42., w, 78.);
+                    let h = hit(b, A::Part(id, j as u8));
+                    let over = 1. - (val - j as f32).abs().min(1.);
+                    c.fill(b, 13., wh(0.05 + if h { 0.06 } else { 0. } + 0.07 * over));
+                    if over > 0.02 { c.line(b.inset(0.75), 12.5, 1.5, Col { a: over, ..acc() }) }
+                    // un ecran mic, cu dockul acolo unde l-ai pune
+                    let m = r(b.x + (b.w - 72.) / 2., b.y + 9., 72., 42.);
+                    c.fill(m, 5., rgb(0x04060f, 0.34)); c.line(m.inset(0.5), 4.5, 1., wh(0.20));
+                    let (side, at) = if matches!(x.kind, Side) { (j, 1) } else { (self.want[S::Side as usize] as usize, j) };
+                    let long = if side >= 2 { 20. } else { 30. };
+                    let (free, off) = if side >= 2 { (m.h, 3.) } else { (m.w, 3.) };
+                    let p = match at { 0 => off, 1 => (free - long) / 2., _ => free - long - off };
+                    let d = match side { 0 => r(m.x + p, m.y + m.h - 9., long, 6.), 1 => r(m.x + p, m.y + 3., long, 6.), 2 => r(m.x + 3., m.y + p, 6., long), _ => r(m.x + m.w - 9., m.y + p, 6., long) };
+                    c.fill(d, 2.5, if over > 0.5 || h { acc() } else { wh(0.55) });
+                    let s = if matches!(x.kind, Side) { ["Bottom", "Top", "Left", "Right"][j] } else if up { ["Top", "Center", "Bottom"][j] } else { ["Left", "Center", "Right"][j] };
+                    c.text(s, r(b.x, b.y + 54., b.w, 19.), 12., if over > 0.5 { 650 } else { 500 }, if over > 0.5 || h { WHITE } else { SOFT }, Al::C);
+                }
+            }
+            Hue => {
+                for j in 0..=opts::HUES.len() {
+                    let b = r(a.x + 18. + j as f32 * 42., a.y + 46., 30., 30.);
+                    let (h, over) = (hit(b.inset(-5.), A::Part(id, j as u8)), 1. - (val - j as f32).abs().min(1.));
+                    let col = rgb(opts::HUES.get(j).map_or_else(sys::accent, |h| h.1), 1.);
+                    c.fill(b.inset(if h { 0. } else { 1.5 }), 15., col);
+                    if over > 0.02 { c.line(b.inset(-3.5), 18.5, 2., wh(0.95 * over)) }
+                    if j == opts::HUES.len() { for (p, q) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] { c.fill(r(b.x + 9. + p * 6.5, b.y + 9. + q * 6.5, 5.5, 5.5), 1., rgb(0x0d1a2b, 0.9)) } }
+                }
+                let n = want as usize;
+                c.text(opts::HUES.get(n).map_or("From Windows", |h| h.0), r(end - 160., a.y, 160., 46.), 12.5, 600, SOFT, Al::R);
+            }
+            Do(d) => {
+                let (s, strong) = match d {
+                    D::City => (if self.city.is_empty() { "Choose" } else { "Change" }, false), D::Places => ("Put back", false), D::Windows | D::Page => ("Open", false), D::Quit => ("Quit", false),
+                    D::All => if self.sure { ("Click again", true) } else { ("Reset all", false) },
+                    D::Update => match &self.news { News::Busy => ("Checking…", false), News::Here(_) => ("Update now", true), _ => ("Check now", false) },
+                };
+                let b = r(end - 112., a.y + (a.h - 32.) / 2., 112., 32.);
+                if on { self.pill(c, l, b, s, A::Line(id), strong) } else { c.fill(b, 16., wh(0.11)); c.text(s, b, 12.5, 600, WHITE, Al::C) }
+            }
+        }
+    }
+    /// Randul mic de sub nume; unele spun ce e acum.
+    fn note(&self, x: &Line) -> String {
+        match x.kind {
+            Do(D::City) => if self.city.is_empty() { "None yet".into() } else { self.city.clone() },
+            Do(D::Places) => "Top right of the main monitor.".into(),
+            Do(D::Windows) => "Display, network, accounts and the rest.".into(),
+            Do(D::Update) => { let v = update::ver(); match &self.news { News::Latest => format!("You have {v}, the latest one."), News::Here(n) => format!("You have {v}. Version {n} is ready."), News::Fail => format!("You have {v}. GitHub didn't answer, try again in a moment."), _ => format!("You have {v}.") } }
+            Pick(S::Hot, v) => { let n = self.want[S::Hot as usize] as usize; match self.hot { Some(h) if n < 3 && v[n] != h => format!("Another app is using it, so {h} opens it for now."), _ => x.note.into() } }
+            Flip(S::Blur) if !self.clear => "Turned off in Windows: Personalization, Colors, Transparency effects.".into(),
+            _ => x.note.into(),
+        }
+    }
+    /// 0 scrie in jurnal tot ce se poate apasa; 1 deseneaza intr-un fisier; 2 pagina; 3 derulare.
+    #[cfg(feature = "probe")]
+    fn test(&mut self, w: usize, l: isize) {
+        match w {
+            0 => {
+                let mut s = format!("SETARI pagina={} sus={} cautat=[{}] focus={:?} in_drum={}\n", self.page, self.y, self.ed.s, self.foc, self.loose.len());
+                for (b, a) in &self.gl.hits { if let Act::S(a) = a {
+                    let n = match a { A::Line(i) | A::Part(i, _) => line(*i as usize).name, _ => "" };
+                    s += &format!("  {a:?} {},{} {n}\n", ((b.x + b.w / 2.) * self.gl.s) as i32, ((b.y + b.h / 2.) * self.gl.s) as i32)
+                } }
+                for i in 0..self.want.len() { let n = if i < opts::COUNT { format!("{:?}", opts::at(i)) } else { format!("O{}", i - opts::COUNT) }; s += &format!("VAL {n} {} {:.2}\n", self.want[i], self.vals[i]) }
+                crate::log(&(s + "GATA"));
+            }
+            1 => { let p = format!("{}{l}", std::env::var("ABUR_POZA").unwrap_or_default()); self.flush(); let me = &*self; me.gl.dump(&me.g, &p, |c| me.view(c)); crate::log("POZA") }
+            2 => self.go(l as u8),
+            _ => { self.to = (l as f32).clamp(0., self.most()); self.wake() }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Fiecare setare are randul ei, si niciuna nu apare de doua ori.
+    #[test] fn every_setting_is_here_once() {
+        let v: Vec<usize> = PARTS.iter().flat_map(|p| p.lines).filter_map(|x| set_of(x.kind)).map(|s| s as usize).collect();
+        for i in 0..opts::COUNT { assert_eq!(v.iter().filter(|x| **x == i).count(), 1, "{:?}", opts::at(i)) }
+        for p in PARTS { assert!((p.page as usize) < PAGES.len()) }
+    }
+    #[test] fn answers_match_the_range() {
+        for x in PARTS.iter().flat_map(|p| p.lines) {
+            let Some(s) = set_of(x.kind) else { continue };
+            let n = choices(x.kind) as i32;
+            if n > 0 { assert_eq!(opts::range(s), (0, n - 1), "{}", x.name) }
+            if let Flip(_) = x.kind { assert_eq!(opts::range(s), (0, 1), "{}", x.name) }
+            // pasii ajung la valoarea obisnuita
+            if let Slide(s, step, _) = x.kind { assert_eq!((opts::def(s) - opts::range(s).0) % step, 0, "{}", x.name) }
+        }
+    }
+}

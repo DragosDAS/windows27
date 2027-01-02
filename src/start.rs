@@ -38,7 +38,7 @@ impl App {
         #[cfg(feature = "probe")]
         let t = std::time::Instant::now();
         if self.search.shown.get() { self.search_close() }
-        self.fly_close(); self.panel_close(); self.tip.show(false);
+        self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false);
         self.host = K::Start;
         self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
         self.off = 0.; self.lit = true; self.idle = 0; self.blink();
@@ -58,8 +58,11 @@ impl App {
         let (w, h) = self.start.px();
         self.start.hover = None;
         self.draw(K::Start);
-        self.start.place((m.left + m.right - w) / 2, self.dock_zone().top - h - (8. * s) as i32, HWND_TOPMOST);
-        let _ = self.start.pop(&self.g, true, 220, (0.5, 1.));
+        let b = &self.bays[self.pop];
+        let at = if b.has { b.perch(self.tw, b.along(b.zone(self.tw)), w, h, (8. * s) as i32) } else { ((m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2) };
+        let root = if b.has { b.side.root() } else { (0.5, 0.5) };
+        self.start.place(at.0, at.1, HWND_TOPMOST);
+        let _ = self.start.pop(&self.g, true, 220, root);
         self.start.show(true);
         stop(self.ctl, T::Gone);
         sys::front(self.start.hwnd);
@@ -76,7 +79,8 @@ impl App {
         if self.pull { self.let_go() }
         tools::GEN.fetch_add(1, SeqCst);
         self.tip.show(false);
-        let _ = self.start.pop(&self.g, false, 120, (0.5, 1.));
+        let root = { let b = &self.bays[self.pop]; if b.has { b.side.root() } else { (0.5, 0.5) } };
+        let _ = self.start.pop(&self.g, false, 120, root);
         if back && !self.menu.back.is_invalid() { unsafe { let _ = SetForegroundWindow(self.menu.back); } }
         timer(self.ctl, T::Gone, 130);
         timer(self.ctl, T::Peek, 300);
@@ -85,7 +89,7 @@ impl App {
         if self.menu.on { return }
         self.start.show(false);
         self.start.free();
-        self.files.clear(); self.res.clear(); self.menu.rows.clear(); self.menu.mv.clear();
+        self.files.clear(); self.res.clear(); self.faces_off(); self.menu.rows.clear(); self.menu.mv.clear();
         timer(self.ctl, T::Trim, 5_000);
     }
     /// A venit o lista noua de aplicatii cat meniul e deschis.
@@ -267,27 +271,31 @@ impl App {
             Some(Act::Pin(i)) => { let p = &self.start_pins()[i]; (p.name.clone(), p.id.clone()) }
             Some(Act::Row(i)) => (self.apps[i].name.clone(), self.apps[i].id.clone()),
             Some(Act::Me) => return self.start_act(Act::Me),
-            Some(Act::Res(i)) => match self.res.get(i) { Some(super::Res::App(a)) => (self.apps[*a].name.clone(), self.apps[*a].id.clone()), _ => return },
+            Some(Act::Res(i)) => return self.res_menu(i),
             _ => return,
         };
+        self.app_menu(self.start.hwnd, name, id)
+    }
+    /// Click dreapta pe o aplicatie, in Start sau in cautare.
+    pub fn app_menu(&mut self, own: HWND, name: String, id: String) {
         let has = |v: &Option<Vec<Pin>>| v.iter().flatten().any(|p| p.id == id);
         let (here, dock) = (has(&self.cfg.start), has(&self.cfg.pins));
         let file = self.apps.iter().find(|a| a.id == id).map(|a| a.target.clone()).filter(|t| t.contains(":\\"));
         let mut m: Vec<(&str, u8)> = vec![("Run as administrator", 0), ("", 9)];
-        if here { m.push(("Unpin from Start", 1)) } else if self.menu.mv.len() < MAX { m.push(("Pin to Start", 1)) }
+        if here { m.push(("Unpin from Start", 1)) } else if self.start_pins().len() < MAX { m.push(("Pin to Start", 1)) }
         m.push((if dock { "Unpin from dock" } else { "Keep in dock" }, 2));
         m.push(("", 9));
         if file.is_some() { m.push(("Show in folder", 3)) }
         m.push(("Uninstall…", 4));
         let v: Vec<(String, bool)> = m.iter().map(|x| (x.0.to_string(), false)).collect();
-        let Some(n) = crate::menu::pick(&self.g, self.start.hwnd, &v, false) else { return };
+        let Some(n) = crate::menu::pick(&self.g, own, &v, false) else { return };
         let flip = |v: &mut Option<Vec<Pin>>, on: bool| { let v = v.get_or_insert_default(); if on { v.retain(|p| p.id != id) } else { v.push(Pin { name: name.clone(), id: id.clone() }) } };
         match m[n].1 {
-            0 => { sys::open_admin(&apps::path(&id)); self.start_close(false) }
-            1 => { flip(&mut self.cfg.start, here); self.cfg.save(); self.start_again() }
+            0 => { sys::open_admin(&apps::path(&id)); self.leave(false) }
+            1 => { flip(&mut self.cfg.start, here); self.cfg.save(); if self.menu.on { self.start_again() } }
             2 => { flip(&mut self.cfg.pins, dock); self.cfg.save(); self.refresh() }
-            3 => { if let Some(f) = file { sys::reveal(&f) } self.start_close(false) }
-            _ => { sys::open("ms-settings:appsfeatures"); self.start_close(false) }
+            3 => { if let Some(f) = file { sys::reveal(&f) } self.leave(false) }
+            _ => { sys::open("ms-settings:appsfeatures"); self.leave(false) }
         }
     }
 
@@ -313,7 +321,7 @@ impl App {
                 if t + h <= LIST.y { continue }
                 if t >= LIST.y + LIST.h { break }
                 match x {
-                    Row::Head(l) => c.text(&l.to_string(), r(LIST.x + 13., t + 6., 40., 20.), 12., 650, ACC, Al::L),
+                    Row::Head(l) => c.text(&l.to_string(), r(LIST.x + 13., t + 6., 40., 20.), 12., 650, acc(), Al::L),
                     Row::App(i) => {
                         let b = r(LIST.x, t, LIST.w - 12., ROW);
                         let (a, z) = (t.max(LIST.y), (t + ROW).min(LIST.y + LIST.h));
@@ -351,13 +359,13 @@ impl App {
             }
             c.text(&p.name, r(b.x + 5., b.y + 54., b.w - 10., 20.), 12., 500, WHITE, Al::C);
         }
-        for (i, (ch, t)) in DIRS.iter().enumerate() {
+        if opts::on(S::Dirs) { for (i, (ch, t)) in DIRS.iter().enumerate() {
             let b = r(GX + i as f32 * 84., 460., 80., 54.);
             let over = c.hit(b, Act::Dir(i as u8));
             c.fill(b, 13., rgb(0xffffff, if over { 0.17 } else { 0.08 }));
-            c.icon(*ch, r(b.x, b.y + 7., b.w, 22.), 16., ACC);
+            c.icon(*ch, r(b.x, b.y + 7., b.w, 22.), 16., acc());
             c.text(t, r(b.x + 2., b.y + 30., b.w - 4., 18.), 11.5, 500, WHITE, Al::C);
-        }
+        } }
     }
     fn v_foot(&self, c: &Ctx) {
         let y = MH - 58.;
@@ -367,7 +375,7 @@ impl App {
         let over = c.hit(b, Act::Me);
         self.mark(c, b, 14., over, false);
         let b = r(20., y + 12., 34., 34.);
-        c.fill(b, 17., Col { a: 0.34, ..ACC });
+        c.fill(b, 17., Col { a: 0.34, ..acc() });
         c.text(&self.menu.who.chars().take(1).collect::<String>().to_uppercase(), r(b.x, b.y - 1., b.w, b.h), 15., 650, WHITE, Al::C);
         c.text(&self.menu.who, r(64., y + 12., w - 58., 33.), 13.5, 550, WHITE, Al::L);
         let x = MW - 20. - 36.;
@@ -375,6 +383,6 @@ impl App {
         if self.menu.pow {
             let mut x = x - 8.;
             for (i, (t, w)) in POWER.iter().enumerate().rev() { x -= w; c.pill(r(x, y + 13., *w, 32.), t, Act::Power(i as u8), false); x -= 8. }
-        } else { c.ibtn(r(x - 42., y + 11., 36., 36.), '\u{E713}', 16., Act::Sets, false) }
+        } else { c.ibtn(r(x - 42., y + 11., 36., 36.), '\u{E713}', 16., Act::Sets, false); c.pill(r(x - 42. - 126., y + 13., 118., 32.), "Abur settings", Act::Setup, false) }
     }
 }

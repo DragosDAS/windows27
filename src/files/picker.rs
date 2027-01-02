@@ -203,7 +203,7 @@ impl Files {
         let no = r(yes.x - 8. - 84., y, 84., 36.);
         let live = self.ready();
         let h = c.hit(yes, Act::F(F::Yes)) && live;
-        c.fill(yes, 12., if !live { w(0.1) } else if h { rgb(0xa9d4ff, 1.) } else { ACC });
+        c.fill(yes, 12., if !live { w(0.1) } else if h { lit() } else { acc() });
         c.text(&a.yes, r(yes.x, yes.y - 0.5, yes.w, yes.h), 13.5, 600, if live { rgb(0x0d1a2b, 1.) } else { w(0.45) }, Al::C);
         let h = c.hit(no, Act::F(F::Close));
         c.fill(no, 12., w(if h { 0.17 } else { 0.1 }));
@@ -229,7 +229,7 @@ impl Files {
             let on = self.focus == Focus::Called;
             let h = c.hit(f, Act::F(F::Called));
             c.fill(f, 12., rgb(0x000000, if on { 0.34 } else { 0.24 }));
-            c.line(f.inset(0.5), 11.5, if on { 1.5 } else { 1. }, if on { Col { a: 0.8, ..ACC } } else { w(if h { 0.16 } else { 0.08 }) });
+            c.line(f.inset(0.5), 11.5, if on { 1.5 } else { 1. }, if on { Col { a: 0.8, ..acc() } } else { w(if h { 0.16 } else { 0.08 }) });
             if on { self.v_edit(c, t, "File name") } else if a.name.is_empty() { c.text("File name", t, 14., 400, FAINT, Al::L) } else { c.text(&a.name, t, 14., 500, INK, Al::L) }
             return;
         }

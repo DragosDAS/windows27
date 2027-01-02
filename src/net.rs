@@ -64,18 +64,35 @@ fn lrc(s: &str) -> Lyrics {
 }
 
 #[derive(Clone, Default)]
-pub struct Weather { pub now: f32, pub code: i64, pub day: bool, pub hi: f32, pub lo: f32 }
+pub struct Weather { pub now: f32, pub code: i64, pub day: bool, pub hi: f32, pub lo: f32, /** secunde fata de UTC */ pub off: i64, pub hours: Vec<Hour>, pub days: Vec<Day> }
+/// `t`: secunde UTC de la 1970; `rain`: sansa de ploaie, in procente.
+#[derive(Clone)]
+pub struct Hour { pub t: i64, pub temp: f32, pub code: i64, pub day: bool, pub rain: i64 }
+#[derive(Clone)]
+pub struct Day { pub t: i64, pub code: i64, pub hi: f32, pub lo: f32, pub rain: i64 }
 pub fn place(city: &str) -> Option<(String, f64, f64)> {
     let v = json("geocoding-api.open-meteo.com", &format!("/v1/search?name={}&count=1&language=en", enc(city)))?;
     let p = v["results"].get(0)?;
     Some((p["name"].as_str()?.into(), p["latitude"].as_f64()?, p["longitude"].as_f64()?))
 }
 pub fn weather(lat: f64, lon: f64) -> Option<Weather> {
-    let v = json("api.open-meteo.com", &format!("/v1/forecast?latitude={lat:.2}&longitude={lon:.2}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"))?;
-    let c = &v["current"];
+    let v = json("api.open-meteo.com", &format!("/v1/forecast?latitude={lat:.2}&longitude={lon:.2}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=7&forecast_hours=24&timeformat=unixtime&timezone=auto"))?;
+    weather_of(&v)
+}
+fn weather_of(v: &Value) -> Option<Weather> {
+    let (c, h, d) = (&v["current"], &v["hourly"], &v["daily"]);
+    let n = |x: &Value, k: &str, i: usize| x[k][i].as_f64();
     Some(Weather {
         now: c["temperature_2m"].as_f64()? as f32, code: c["weather_code"].as_i64()?, day: c["is_day"].as_i64() == Some(1),
-        hi: v["daily"]["temperature_2m_max"][0].as_f64()? as f32, lo: v["daily"]["temperature_2m_min"][0].as_f64()? as f32,
+        hi: n(d, "temperature_2m_max", 0)? as f32, lo: n(d, "temperature_2m_min", 0)? as f32, off: v["utc_offset_seconds"].as_i64().unwrap_or(0),
+        hours: (0..h["time"].as_array().map_or(0, |t| t.len())).filter_map(|i| Some(Hour {
+            t: h["time"][i].as_i64()?, temp: n(h, "temperature_2m", i)? as f32, code: h["weather_code"][i].as_i64().unwrap_or(3),
+            day: h["is_day"][i].as_i64() == Some(1), rain: n(h, "precipitation_probability", i).unwrap_or(0.) as i64,
+        })).collect(),
+        days: (0..d["time"].as_array().map_or(0, |t| t.len())).filter_map(|i| Some(Day {
+            t: d["time"][i].as_i64()?, code: d["weather_code"][i].as_i64().unwrap_or(3), hi: n(d, "temperature_2m_max", i)? as f32,
+            lo: n(d, "temperature_2m_min", i)? as f32, rain: n(d, "precipitation_probability_max", i).unwrap_or(0.) as i64,
+        })).collect(),
     })
 }
 pub fn sky(code: i64, day: bool) -> (char, &'static str) {

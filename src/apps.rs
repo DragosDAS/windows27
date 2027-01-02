@@ -66,7 +66,9 @@ pub fn path(key: &str) -> String { if key.contains(":\\") && !key.starts_with('{
 /// `key` e fie un id din AppsFolder, fie calea unui fisier.
 pub fn icon(key: &str, px: i32) -> Option<Pix> {
     unsafe {
-        let p = sys::wide(&path(key));
+        // exe-ul nostru nu are iconita; fereastra de setari o imprumuta pe cea de la Settings
+        let ours = key.contains(":\\") && std::env::current_exe().is_ok_and(|e| sys::same(&e.to_string_lossy(), key));
+        let p = sys::wide(&path(if ours { "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel" } else { key }));
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(p.as_ptr()), None).ok()?;
         let h = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
         let out = pixels(h);
@@ -117,7 +119,7 @@ pub fn pinned() -> Vec<String> {
 // separat care se inchide imediat ce raspunde.
 pub fn helper(a: &[String]) -> bool {
     use std::io::Write;
-    if !matches!(a.get(1).map(String::as_str), Some("--apps" | "--icons" | "--open" | "--admin")) { return false }
+    if !matches!(a.get(1).map(String::as_str), Some("--apps" | "--icons" | "--open" | "--admin" | "--with")) { return false }
     unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
     let mut o = std::io::stdout().lock();
     match a.get(1).map(String::as_str) {
@@ -126,6 +128,7 @@ pub fn helper(a: &[String]) -> bool {
             let p = icon(k, a[2].parse().unwrap_or(48)).unwrap_or(Pix { w: 0, h: 0, data: vec![] });
             let _ = o.write_all(&p.w.to_le_bytes()).and_then(|_| o.write_all(&p.h.to_le_bytes())).and_then(|_| o.write_all(&p.data));
         },
+        Some("--with") if a.len() > 4 => sys::with_here(&a[2], &a[3], &a[4..]),
         Some(k @ ("--open" | "--admin")) if a.len() == 3 => sys::open_here(&a[2], k == "--admin"),
         _ => return false,
     }

@@ -6,7 +6,7 @@ use super::ops::shell_item;
 use super::{bin, load, load::Msg, post};
 use crate::sys;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Debug)]
-pub enum Do { Copy(Vec<PathBuf>, PathBuf), Move(Vec<PathBuf>, PathBuf), Trash(Vec<PathBuf>), Kill(Vec<PathBuf>), Name(PathBuf, String), Undo(Vec<Back>), /** din Cos la locul lor; `true`: intreaba intai */ Restore(Vec<PathBuf>, bool), /** goleste Cosul */ Empty }
+pub enum Do { Copy(Vec<PathBuf>, PathBuf), Move(Vec<PathBuf>, PathBuf), Trash(Vec<PathBuf>), Kill(Vec<PathBuf>), Name(PathBuf, String), /** mai multe deodata */ Names(Vec<(PathBuf, String)>), Undo(Vec<Back>), /** din Cos la locul lor; `true`: intreaba intai */ Restore(Vec<PathBuf>, bool), /** goleste Cosul */ Empty }
 /// Un pas inapoi: il stergem, il punem la locul lui, sau refacem folderul golit.
 #[derive(Clone, Debug)]
 pub enum Back { Drop(PathBuf), Put(PathBuf, PathBuf, String), Dir(PathBuf) }
@@ -44,7 +44,7 @@ pub struct Live {
 impl Live {
     fn new(d: &Do) -> Live {
         let what = |v: &[PathBuf]| if let [p] = v { format!("“{}”", name(p)) } else { super::view::many(v.len()) };
-        let (verb, what) = match d { Do::Copy(v, _) => ("Copying", what(v)), Do::Move(v, _) => ("Moving", what(v)), Do::Trash(v) | Do::Kill(v) => ("Deleting", what(v)), Do::Name(p, _) => ("Renaming", what(std::slice::from_ref(p))), Do::Undo(v) => ("Undoing", if v.len() == 1 { "the last change".into() } else { format!("{} changes", v.len()) }), Do::Restore(v, _) => ("Restoring", what(v)), Do::Empty => ("Emptying", "the Recycle Bin".into()) };
+        let (verb, what) = match d { Do::Copy(v, _) => ("Copying", what(v)), Do::Move(v, _) => ("Moving", what(v)), Do::Trash(v) | Do::Kill(v) => ("Deleting", what(v)), Do::Name(p, _) => ("Renaming", what(std::slice::from_ref(p))), Do::Names(v) => ("Renaming", super::view::many(v.len())), Do::Undo(v) => ("Undoing", if v.len() == 1 { "the last change".into() } else { format!("{} changes", v.len()) }), Do::Restore(v, _) => ("Restoring", what(v)), Do::Empty => ("Emptying", "the Recycle Bin".into()) };
         Live { verb, what, born: Instant::now(), cur: 0.into(), all: 0.into(), done: 0.into(), items: 0.into(), part: 0.into(), turn: 0.into(), mute: false.into(), name: Mutex::new(String::new()), hold: false.into(), stop: false.into(), end: false.into(), asks: false.into() }
     }
 }
@@ -245,8 +245,52 @@ impl Run {
                 let fail = g.bad.first().map(|b| format!("Couldn't rename it. {}", why(b))).or_else(|| g.err.filter(|h| g.made.is_empty() && !gave_up(*h)).map(plain));
                 Out { made: g.made, back: g.back, fail, ..Default::default() }
             }
+            Do::Names(mut v) => {
+                // intre timp a aparut altceva cu numele asta: numaram mai departe
+                let own: HashSet<String> = v.iter().map(|x| key(&x.0)).collect();
+                let mut taken: HashSet<String> = v.iter().map(|(p, n)| key(&up(p).join(n))).collect();
+                for (p, n) in &mut v {
+                    let (d, at) = (up(p), up(p).join(&*n));
+                    if !own.contains(&key(&at)) && at.symlink_metadata().is_ok() { *n = free(&d, n, false, &taken); taken.insert(key(&d.join(&*n))); }
+                }
+                let g = self.rename(v, QUIET | FOF_ALLOWUNDO.0);
+                let fail = g.bad.first().map(|b| format!("Couldn't rename {}. {}", if g.bad.len() == 1 { format!("“{}”", name(&b.from)) } else { super::view::many(g.bad.len()) }, why(b))).or_else(|| g.err.filter(|h| g.made.is_empty() && !gave_up(*h)).map(plain));
+                let say = (!g.back.is_empty()).then(|| format!("{} renamed.", super::view::many(g.back.len())));
+                Out { made: g.made, back: g.back, fail, say, ..Default::default() }
+            }
             Do::Undo(v) => self.undo(v),
         }
+    }
+    /// Mai multe nume deodata. Cand un nume nou e inca al altuia din lot, trec toate intai printr-un nume de rezerva.
+    fn rename(&self, v: Vec<(PathBuf, String)>, f: u32) -> Got {
+        let from: HashSet<String> = v.iter().map(|x| key(&x.0)).collect();
+        let tied = v.iter().any(|(p, n)| { let t = key(&up(p).join(n)); t != key(p) && from.contains(&t) });
+        if !tied { return self.pass(&v.into_iter().map(|(p, n)| Bit::Name(p, n)).collect::<Vec<_>>(), f, false) }
+        let id = std::process::id();
+        let spare = |i: usize| format!("abur-{id}-{i}.tmp");
+        let one = self.pass(&v.iter().enumerate().map(|(i, x)| Bit::Name(x.0.clone(), spare(i))).collect::<Vec<_>>(), f, false);
+        // ce n-a putut fi mutat ramane unde era; restul primesc numele nou
+        let (mut bits, mut was, mut taken) = (vec![], HashMap::new(), HashSet::new());
+        for (i, (p, n)) in v.iter().enumerate() {
+            let (d, t) = (up(p), up(p).join(spare(i)));
+            if t.symlink_metadata().is_err() { continue }
+            let n = if d.join(n).symlink_metadata().is_ok() { free(&d, n, false, &taken) } else { n.clone() };
+            taken.insert(key(&d.join(&n)));
+            was.insert(key(&t), p.clone());
+            bits.push(Bit::Name(t, n));
+        }
+        let mut two = self.pass(&bits, f, false);
+        // oprit la mijloc sau refuzat: nimeni nu ramane cu numele de rezerva
+        let left: Vec<Bit> = bits.iter().filter(|b| b.from().symlink_metadata().is_ok()).map(|b| {
+            let p = &was[&key(b.from())];
+            Bit::Name(b.from().clone(), if p.symlink_metadata().is_ok() { free(&up(p), &name(p), false, &HashSet::new()) } else { name(p) })
+        }).collect();
+        if !left.is_empty() { Run { own: self.own, live: Arc::new(Live::new(&Do::Undo(vec![]))) }.pass(&left, f, false); }
+        for b in &mut two.back { if let Back::Put(_, d, n) = b { if let Some(p) = was.get(&key(&d.join(&*n))) { *n = name(p) } } }
+        for b in &mut two.bad { if let Some(p) = was.get(&key(&b.from)) { b.from = p.clone() } }
+        two.bad.extend(one.bad);
+        two.err = two.err.or(one.err);
+        two
     }
     fn sure(&self, v: &[PathBuf], why: Option<&'static str>) -> bool {
         let face = if let [p] = v { Some(Face::of(p)) } else { None };
@@ -405,6 +449,7 @@ impl Run {
         let mut made = vec![];
         let drops: Vec<PathBuf> = v.iter().rev().filter_map(|b| if let Back::Drop(p) = b { Some(p.clone()) } else { None }).collect();
         if !drops.is_empty() { let o = self.trash(drops); if o.fail.is_some() || self.stopped() { return Out { fail: o.fail, ..Default::default() } } }
+        let mut names = vec![];
         let bits: Vec<Bit> = v.iter().rev().filter_map(|b| match b {
             Back::Drop(_) => None,
             Back::Put(from, d, n) => {
@@ -413,11 +458,13 @@ impl Run {
                 let n = if at.symlink_metadata().is_ok() && !gone.contains(&key(&at)) { free(d, n, false, &taken) } else { n.clone() };
                 taken.insert(key(&d.join(&n)));
                 made.push(d.join(&n));
-                Some(if up(from) == *d { Bit::Name(from.clone(), n) } else { Bit::Move(from.clone(), d.clone(), Some(n)) })
+                if up(from) == *d { names.push((from.clone(), n)); None } else { Some(Bit::Move(from.clone(), d.clone(), Some(n))) }
             }
             Back::Dir(_) => None,
         }).collect();
-        let g = self.pass(&bits, QUIET | FOF_NOCONFIRMATION.0, false);
+        let mut g = self.pass(&bits, QUIET | FOF_NOCONFIRMATION.0, false);
+        let k = self.rename(names, QUIET | FOF_NOCONFIRMATION.0);
+        g.bad.extend(k.bad); g.err = g.err.or(k.err);
         let fail = g.bad.first().map(|b| format!("Couldn't undo “{}”. {}", name(&b.from), why(b))).or_else(|| g.err.filter(|h| !gave_up(*h)).map(plain));
         bin::tidy(v.iter().filter_map(|b| if let Back::Put(from, ..) = b { Some(from) } else { None }));
         // ce s-a intors la locul lui ramane ales

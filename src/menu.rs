@@ -20,10 +20,11 @@ pub type Sub = (isize, u16);
 pub struct Row { pub id: usize, pub text: String, pub hint: String, pub glyph: Option<char>, pub pic: Option<Pix>, pub on: bool, pub off: bool, pub bold: bool, pub gap: bool, pub sub: Option<Sub> }
 pub fn row(id: usize, text: &str, glyph: char, hint: &str) -> Row { Row { id, text: text.into(), hint: hint.into(), glyph: (glyph != ' ').then_some(glyph), ..Default::default() } }
 pub fn gap() -> Row { Row { gap: true, ..Default::default() } }
+/// Incotro se deschide fata de punct: liber (in dreapta si in jos), sau centrat spre o parte, ca din dock.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way { Free, Up, Down, Left, Right }
 pub struct Ask<'a> {
-    pub own: HWND, pub at: POINT,
-    /// deasupra punctului si centrat, ca din dock
-    pub up: bool,
+    pub own: HWND, pub at: POINT, pub way: Way,
     /// mai vin randuri, prin `feed`; numarul spune ce fel de meniu e, ca sa-i tinem minte inaltimea
     pub late: Option<(u32, usize)>,
     pub sub: &'a dyn Fn(Sub),
@@ -60,7 +61,7 @@ fn size(g: &Gfx, v: &[Row]) -> (f32, f32) {
     ((x + w + 20.).clamp(150., 430.).ceil(), v.iter().map(step).sum::<f32>() + PAD * 2.)
 }
 impl Pop {
-    fn new(g: &Gfx, own: HWND, rows: Vec<Row>, at: POINT, flip: i32, up: bool, keep: f32, from: usize) -> Result<Pop> {
+    fn new(g: &Gfx, own: HWND, rows: Vec<Row>, at: POINT, flip: i32, way: Way, keep: f32, from: usize) -> Result<Pop> {
         unsafe {
             static ONCE: std::sync::Once = std::sync::Once::new();
             let me: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -80,11 +81,12 @@ impl Pop {
             let (w, tall) = size(g, &rows);
             let px = |v: f32| (v * s).ceil() as i32;
             let want = px(tall.max(keep)).min(b.bottom - b.top);
-            let top = if up { at.y - px(tall) } else { at.y.min(b.bottom - want) }.max(b.top);
+            let (up, side) = (way == Way::Up, matches!(way, Way::Left | Way::Right));
+            let top = if up { at.y - px(tall) } else { (if side { at.y - px(tall) / 2 } else { at.y }).min(b.bottom - want) }.max(b.top);
             let max = if up { at.y - top } else { b.bottom - top } as f32 / s;
             let h = tall.min(max);
-            let right = !up && at.x + px(w) > b.right;
-            let x = if up { at.x - px(w) / 2 } else if right { flip - px(w) } else { at.x };
+            let right = way == Way::Free && at.x + px(w) > b.right;
+            let x = if up || way == Way::Down { at.x - px(w) / 2 } else if way == Way::Left { at.x - px(w) } else if right { flip - px(w) } else { at.x };
             let x = x.min(b.right - px(w)).max(b.left);
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let hw = CreateWindowExW(ex, w!("AburMeniu"), w!(""), WS_POPUP, x, top, px(w), px(h), Some(own), None, Some(me), None)?;
@@ -99,7 +101,7 @@ impl Pop {
             let mut p = Pop { gl, sh, rows, hot: None, y: 0., to: 0., tall, max, x: if right { x + px(w) } else { x }, top, right, from, fade: (usize::MAX, 1.) };
             p.draw(g);
             p.put();
-            let _ = p.gl.pop(g, true, 190, (if up { 0.5 } else if right { 1. } else { 0. }, if up { 1. } else { ((at.y - top) as f32 / px(h) as f32).clamp(0., 1.) }));
+            let _ = p.gl.pop(g, true, 190, (match way { Way::Up | Way::Down => 0.5, Way::Left => 1., _ if right => 1., _ => 0. }, if up { 1. } else { ((at.y - top) as f32 / px(h) as f32).clamp(0., 1.) }));
             p.gl.show(true);
             p.sh.show(g, true);
             Ok(p)
@@ -188,11 +190,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 /// Meniu simplu: textul gol inseamna separator, `true` inseamna bifat. Intoarce indexul ales.
-pub fn pick(g: &Gfx, own: HWND, items: &[(String, bool)], up: bool) -> Option<usize> {
+pub fn pick(g: &Gfx, own: HWND, items: &[(String, bool)], up: bool) -> Option<usize> { pick_way(g, own, items, if up { Way::Up } else { Way::Free }, None) }
+/// `at`: locul de langa care creste; altfel, langa mouse.
+pub fn pick_way(g: &Gfx, own: HWND, items: &[(String, bool)], way: Way, at: Option<POINT>) -> Option<usize> {
     let v = items.iter().enumerate().map(|(i, (s, on))| if s.is_empty() { gap() } else { Row { on: *on, ..row(i, s, ' ', "") } }).collect();
     unsafe { let _ = SetForegroundWindow(own); }
     let p = sys::cursor();
-    run(&|f| f(g), Ask { own, at: POINT { x: p.x, y: if up { p.y - 10 } else { p.y } }, up, late: None, sub: &|_| {} }, v)
+    let (x, y) = match way { Way::Up => (0, -10), Way::Down => (0, 10), Way::Left => (-10, 0), Way::Right => (10, 0), Way::Free => (0, 0) };
+    run(&|f| f(g), Ask { own, at: at.unwrap_or(POINT { x: p.x + x, y: p.y + y }), way, late: None, sub: &|_| {} }, v)
 }
 
 pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
@@ -218,7 +223,7 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
         if rows.is_empty() { return None }
         let mut pops: Vec<Pop> = vec![];
         let fg = GetForegroundWindow();
-        g(&mut |g| match Pop::new(g, a.own, std::mem::take(&mut rows), a.at, a.at.x, a.up, keep, 0) { Ok(p) => pops.push(p), Err(e) => crate::log(&format!("meniu: {e}")) });
+        g(&mut |g| match Pop::new(g, a.own, std::mem::take(&mut rows), a.at, a.at.x, a.way, keep, 0) { Ok(p) => pops.push(p), Err(e) => crate::log(&format!("meniu: {e}")) });
         if pops.is_empty() { return None }
         let root = pops[0].gl.hwnd;
         ROOT.store(root.0 as isize, SeqCst);
@@ -281,7 +286,7 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
                                 let b = p.gl.rect();
                                 let y: f32 = p.rows[..ri].iter().map(step).sum::<f32>() - p.y;
                                 let d = (5. * p.gl.s) as i32;
-                                match Pop::new(g, a.own, v.clone(), POINT { x: b.right - d, y: b.top + (y * p.gl.s) as i32 }, b.left + d, false, 0., ri) {
+                                match Pop::new(g, a.own, v.clone(), POINT { x: b.right - d, y: b.top + (y * p.gl.s) as i32 }, b.left + d, Way::Free, 0., ri) {
                                     Ok(mut c) => { if keys { c.hot = c.rows.iter().position(|r| !r.gap); c.draw(g) } pops.push(c) }
                                     Err(e) => crate::log(&format!("submeniu: {e}")),
                                 }

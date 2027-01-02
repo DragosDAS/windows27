@@ -13,12 +13,16 @@ pub struct Lift { h: HWND, _pic: Flight }
 impl App {
     /// Aduce o fereastra in fata; daca e minimizata, creste din iconita ei.
     pub fn raise(&mut self, h: HWND) {
+        #[cfg(feature = "probe")]
+        crate::log(&format!("ridic {:?}", h.0));
+        self.answer(h);
         unsafe {
             if self.lift.as_ref().is_some_and(|l| l.h == h) { return }
             self.lift_end();
             if !IsIconic(h).as_bool() { return sys::activate(h) }
             let Some((to, full)) = sys::landing(h) else { return sys::activate(h) };
-            let from = home(h).unwrap_or(RECT { left: (to.left + to.right) / 2 - 20, top: to.bottom - 40, right: (to.left + to.right) / 2 + 20, bottom: to.bottom });
+            // fara iconita in dock creste din marginea pe care sta el
+            let from = home(h).unwrap_or_else(|| { let ((x, y), (cx, cy)) = (self.side.out(), ((to.left + to.right) as f32 / 2., (to.top + to.bottom) as f32 / 2.)); let p = (cx + x * ((to.right - to.left) as f32 / 2. - 20.), cy + y * ((to.bottom - to.top) as f32 / 2. - 20.)); RECT { left: p.0 as i32 - 20, top: p.1 as i32 - 20, right: p.0 as i32 + 20, bottom: p.1 as i32 + 20 } });
             // Minimizata, fereastra noastra de fisiere are in Windows doar o imagine de 160x28. Creste singura.
             if sys::class_of(h) == "AburFisiere" {
                 let mut ok = 0;

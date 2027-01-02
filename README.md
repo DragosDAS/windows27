@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 1.7 MB program.**
+**A better UI & UX for Windows 11, in a 1.9 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -15,15 +15,21 @@ widgets and file window, written in Rust and made to use as little of your PC as
 
 | | |
 |---|---|
-| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them, pin apps, pick one of several open windows. It hides behind maximized and full-screen apps and comes back when you reach for it, or stays visible if you prefer. Click the clock for a small calendar. |
+| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them and pin apps. Rest the mouse on an icon to see its windows live, then pick one or close it from there. An icon turns amber when its app wants your attention. It hides behind maximized and full-screen apps and comes back when you reach for it, or stays visible if you prefer. Put it on any edge of the screen, in any size. Click the clock for a small calendar. |
 | **Several monitors** | Every monitor gets its own dock and top panel. Plug one in or take it out and Abur follows. |
-| **Start menu** | All your apps, the pinned ones, your folders and the power buttons in one view. Just start typing to search apps and files. |
+| **Start menu** | All your apps, the pinned ones, your folders and the power buttons in one view. Just start typing to search apps and files, or type a calculation like `150 + 20%`. |
 | **Alt+Tab** | Live previews of your windows, in the order you last used them. |
-| **File window** | Tabs, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
-| **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats, tools for creators, and the settings. |
-| **Widgets** | Clock and weather, PC stats, music. Move them anywhere on the desktop, or hide them. |
+| **File window** | Tabs that are still there next time, a big preview with <kbd>Space</kbd>, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
+| **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats and tools for creators. |
+| **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
+| **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
+
+### Dragging files to the dock
+
+Drag a file to the bottom of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
+a moment and the app's window comes to the front, so you can drop it exactly where you want.
 
 ### On every monitor
 
@@ -39,11 +45,15 @@ It opens from the dock, the Start menu or <kbd>Win</kbd>+<kbd>E</kbd>. Deleting 
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the last change, and you can drag files to and from other programs.
 The right-click menu is drawn by Abur too, and still lists the options your own programs add.
 
+- **Preview with <kbd>Space</kbd>**: pictures, videos, music, text and PDF pages open big, right there. The arrow keys move on to the next file.
+- **Rename several at once**: select them, press <kbd>F2</kbd> and type one name. Each gets its own number and keeps its extension, and one <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.
+- **Folder sizes**: select a folder and the details panel adds up everything inside.
+- **Paste a picture** you copied, and it becomes a PNG file in the folder.
 - **Servers and cloud folders**: type an address such as `\\server` to see what it shares. OneDrive, Google Drive and other cloud folders sit in the sidebar, and a small mark shows which files are only online.
 - **Folders opened by other programs**, like "Show in folder" in a browser, open here too.
 - **Choosing files for other programs**: when one asks you to open or save a file, you get this window instead of the old Windows one. If anything goes wrong, the Windows one comes back.
 
-The last two share one switch in the settings, **Abur file windows**.
+You can turn each of the last two off on the **Files** page of the settings.
 
 <img src="docs/menu.jpg" alt="The glass right-click menu over a video file" width="70%">
 
@@ -70,10 +80,10 @@ it opens the Windows one again.
 
 ### The Task Manager
 
-Right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU, GPU, I/O and
+Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>, or right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU, GPU, I/O and
 memory, apps with a window first, finds one as you type, marks the ones that stopped responding, and ends them. Right-click one for efficiency
 mode, its file location or its properties. The Startup page turns off programs that start with Windows (the ones from
-the Store stay in Windows Settings). It runs on its own, so it still works if the dock hangs. The one from Windows is one click away, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> still opens it.
+the Store stay in Windows Settings). It runs on its own, so it still works if the dock hangs. The one from Windows is one click away.
 
 Click a tile at the top to open its page:
 
@@ -94,19 +104,36 @@ CPU temperature is missing on purpose: Windows gives it only to drivers, and Abu
 - **Music** controls whatever is playing and follows the lyrics line by line.
 - **PC** shows CPU, GPU, RAM and VRAM, switches to the high performance power plan, and clears temporary files older than two days.
 - **Create** downloads a video or just its audio from a link (needs [yt-dlp](https://github.com/yt-dlp/yt-dlp)) and takes screenshots.
-- **Settings** has the widgets, your city, the dock, how dark the glass is, updates, and **Start with Windows**.
 
-<img src="docs/settings.jpg" alt="The Settings tab, the card that announces a new version, and the calendar above the dock" width="100%">
+### The settings
+
+<img src="docs/settings.jpg" alt="The settings window on its Dock page and on its Icons and previews page" width="100%">
+
+Right-click the dock and pick **Abur settings**, use the button in the Start menu or in the top panel, or just open `Abur.exe` again while it runs.
+Everything changes as you move it, with no restart and no Save button. Type in **Find a setting** when you don't know where to look.
+
+- **Dock**: bottom, top, left or right, at the start, middle or end of that edge, on every monitor or only the main one. Its size, spacing, distance from the edge and corners, and when it hides.
+- **Icons and previews**: names, the mark under open apps, what a middle click does, live previews with their size and delay, and which buttons stay in the dock.
+- **Start and search**: the Windows key, the search shortcut, what it looks through and which search engine it uses.
+- **Desktop**: which widgets you see, how big they are, and a lock so they don't move by mistake.
+- **Clock and weather**: 24 or 12 hours, the first day of the week, your city, Celsius or Fahrenheit.
+- **Hidden panel**: on or off, how long you wait for it and the tab it opens on.
+- **Keyboard and sound**: Alt+Tab, every shortcut Abur takes over, and how much each step changes the volume. Turn one off and the Windows one is back.
+- **Files**: what opens in Abur instead of File Explorer, and how the file window looks.
+- **Look**: accent color, blur, darkness of the glass, and faster or no animations.
+- **General**: updates, **Start with Windows**, and a reset for everything. Each page has its own reset too.
 
 ## How light is it?
 
 | | |
 |---|---|
-| Program size | 1.7 MB, one file |
-| Memory: dock, panel, widgets, Start, Alt+Tab | about 22 MB |
-| Memory: one file window | about 27 MB, only while it is open |
+| Program size | 1.9 MB, one file |
+| Memory: dock, panel, widgets, Start, Alt+Tab | about 25 MB |
+| Memory: the settings window | about 15 MB, only while it is open |
+| Memory: one file window | about 28 MB, only while it is open |
+| Memory: the same window playing a video in the preview | about 125 MB, given back when you close the preview |
 | Memory: the Task Manager | about 25 MB, up to 46 MB on the GPU page |
-| CPU when idle | about 0.2% of one core |
+| CPU when idle | about 0.15% of one core |
 | CPU with the Task Manager open | about 1% of one core |
 | Scrolling a folder with 264 videos | 4.2 ms per frame |
 
@@ -131,7 +158,7 @@ cargo build --release
 .\target\release\abur.exe
 ```
 
-Right-click an empty part of the dock for widgets, **Start with Windows**, **Settings** and **Quit Abur**.
+Right-click an empty part of the dock for **Abur settings**, the Task Manager, the widgets and **Quit Abur**.
 
 - Nothing in Windows is replaced for good. While Abur runs, the Windows taskbar is set to hide itself. It comes back when you quit, and a tiny helper process brings it back even if Abur crashes.
 - For the glass look, turn on **Settings › Personalization › Colors › Transparency effects**.
@@ -144,20 +171,24 @@ Right-click an empty part of the dock for widgets, **Start with Windows**, **Set
 | <kbd>Win</kbd> | Start menu |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Switch windows, <kbd>Del</kbd> closes the selected one |
 | <kbd>Win</kbd>+<kbd>E</kbd> | File window |
+| <kbd>Win</kbd>+<kbd>1</kbd> … <kbd>9</kbd> | The app in that place in the dock, with <kbd>Shift</kbd> a new window of it |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> | Task Manager |
 
 | In the file window | |
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>W</kbd> | New tab / close tab |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | Reopen the tab you closed |
+| <kbd>Space</kbd> | Preview |
 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | Previous / next tab |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>Ctrl</kbd>+<kbd>L</kbd> | Search / type a path |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Icons / list |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New folder |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy path |
-| <kbd>F2</kbd> / <kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Rename / delete / undo |
+| <kbd>F2</kbd> / <kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Rename (one or several) / delete / undo |
 
 ## Your data stays with you
 
-No account, no tracking, no ads. Settings are saved in two small files next to the program. Abur goes online only for:
+No account, no tracking, no ads. Settings are saved in three small files next to the program. Abur goes online only for:
 
 - **lyrics**, by sending the song's title, artist and length to [lrclib.net](https://lrclib.net);
 - **new versions**, by asking GitHub twice a day which one is the latest. It downloads only after you click **Update**, checks the file before using it, and you can turn the asking off in the settings;
@@ -175,6 +206,8 @@ Every stage is a commit, so you can [follow it from the start](https://github.co
 5. **Several monitors**, Abur's own copy and delete windows, and the first contributions: a calendar, a settings page and important fixes, from [MrTuNNe](https://github.com/MrTuNNe).
 6. **A Recycle Bin and a Task Manager of its own**, with a page for every part of the PC.
 7. **Servers, cloud folders and choosing files for other programs**, also from MrTuNNe, much lower CPU use, and updates with one click.
+8. **Live window previews in the dock**, files dragged onto it, previews with Space, the weather ahead, and a smarter search.
+9. **A settings window**, with the dock on any edge of the screen.
 
 ## Good to know
 

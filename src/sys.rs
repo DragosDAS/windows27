@@ -89,6 +89,8 @@ pub fn monitors() -> Vec<Mon> {
     let mut v: Vec<Mon> = screens().into_iter().map(|x| x.0).collect();
     v.sort_by_key(|m| ((m.m.left, m.m.top) != (0, 0), m.m.left, m.m.top));
     #[cfg(feature = "probe")]
+    if v.len() == 1 && FAKE.load(std::sync::atomic::Ordering::SeqCst) == 3 { v.push(Mon { m: RECT { left: -1920, top: 0, right: 0, bottom: 1080 }, name: [1; 32], ..v[0].clone() }) }
+    #[cfg(feature = "probe")]
     if v.len() > 1 { match FAKE.load(std::sync::atomic::Ordering::SeqCst) { 1 => { v.pop(); } 2 => v.last_mut().unwrap().s = 1.25, _ => {} } }
     v
 }
@@ -130,6 +132,16 @@ pub fn transparency() -> bool {
     let (mut v, mut n) = (1u32, 4u32);
     unsafe { let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)); }
     v != 0
+}
+/// Culoarea aleasa in Windows, deschisa cat sa se vada bine pe sticla inchisa.
+pub fn accent() -> u32 {
+    let (mut v, mut n) = (0u32, 4u32);
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)).is_ok() };
+    if !ok { return 0x8fc7ff }
+    // Windows o scrie pe dos: albastru, verde, rosu
+    let c = [v & 255, v >> 8 & 255, v >> 16 & 255].map(|x| x as f32);
+    let k = ((168. - (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2])) / (255. - (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2])).max(1.)).clamp(0., 1.);
+    c.iter().fold(0, |a, x| a << 8 | (x + (255. - x) * k).round() as u32)
 }
 /// Un joc tine cursorul ascuns sau inchis in fereastra lui.
 pub fn playing() -> bool {
@@ -297,6 +309,8 @@ fn ident(h: HWND) -> (String, String) {
         (exe_of(pid), aumid)
     }
 }
+/// Programul caruia ii apartine fereastra.
+pub fn exe_at(h: HWND) -> String { ident(h).0 }
 pub fn exe_of(pid: u32) -> String {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
@@ -345,6 +359,43 @@ pub fn open(target: &str) {
     unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
     let _ = me(&["--open".into(), target.into()]).spawn();
 }
+/// Windows scrie zecimalele cu virgula?
+pub fn comma() -> bool {
+    let mut b = [0u16; 4];
+    unsafe { windows::Win32::Globalization::GetLocaleInfoEx(PCWSTR::null(), windows::Win32::Globalization::LOCALE_SDECIMAL, Some(&mut b)); }
+    b[0] == ',' as u16
+}
+/// Deschide fisierele cu aplicatia `key` din AppsFolder; `exe` e programul ei, cand il stim.
+pub fn open_with(key: &str, exe: &str, files: &[std::path::PathBuf]) {
+    unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
+    let mut a = vec!["--with".to_string(), key.into(), exe.into()];
+    // linia de comanda are o limita
+    let mut n = 0;
+    for f in files { let s = f.to_string_lossy().to_string(); n += s.len() + 3; if n > 28_000 { break } a.push(s) }
+    let _ = me(&a).spawn();
+}
+pub fn with_here(key: &str, exe: &str, files: &[String]) {
+    unsafe {
+        let go = || -> Result<()> {
+            if key.contains('!') {
+                let ids: Vec<_> = files.iter().map(|f| { let u = wide(f); ILCreateFromPathW(PCWSTR(u.as_ptr())) as *const _ }).filter(|p: &*const Common::ITEMIDLIST| !p.is_null()).collect();
+                let v = SHCreateShellItemArrayFromIDLists(&ids);
+                for i in ids { ILFree(Some(i)) }
+                let m: IApplicationActivationManager = windows::Win32::System::Com::CoCreateInstance(&ApplicationActivationManager, None, windows::Win32::System::Com::CLSCTX_ALL)?;
+                let _ = windows::Win32::System::Com::CoAllowSetForegroundWindow(&m, None);
+                return m.ActivateForFile(&HSTRING::from(key), &v?, w!("open")).map(|_| ());
+            }
+            if exe.is_empty() { return Err(E_FAIL.into()) }
+            let (e, p) = (wide(exe), wide(&files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ")));
+            let d = wide(&std::path::Path::new(exe).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+            let m = MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST);
+            let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_HMONITOR, lpVerb: w!("open"), lpFile: PCWSTR(e.as_ptr()), lpParameters: PCWSTR(p.as_ptr()), lpDirectory: PCWSTR(d.as_ptr()), nShow: SW_SHOWNORMAL.0, Anonymous: SHELLEXECUTEINFOW_0 { hMonitor: HANDLE(m.0) }, ..Default::default() };
+            ShellExecuteExW(&mut i)
+        };
+        // aplicatia nu stie fisierul asta: macar o deschidem
+        if let Err(e) = go() { crate::log(&format!("deschis cu {key}: {e}")); open_here(&crate::apps::path(key), false) }
+    }
+}
 pub fn open_admin(target: &str) {
     unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
     let _ = me(&["--admin".into(), target.into()]).spawn();
@@ -362,7 +413,14 @@ pub fn mouse_down_again() {
     let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTDOWN, ..Default::default() } } };
     unsafe { SendInput(&[i], size_of::<INPUT>() as i32); }
 }
-pub fn cursor() -> POINT { let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } p }
+/// Pe desktopul ascuns al probelor mouse-ul nu exista; il punem noi unde trebuie.
+#[cfg(feature = "probe")]
+pub static MOUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+pub fn cursor() -> POINT {
+    #[cfg(feature = "probe")]
+    { let l = MOUSE.load(std::sync::atomic::Ordering::SeqCst); if l != i64::MIN { return POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 } } }
+    let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } p
+}
 pub fn button_down() -> bool { unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 } }
 
 pub fn dark_menus() {

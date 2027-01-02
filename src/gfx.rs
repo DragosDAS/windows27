@@ -25,6 +25,7 @@ use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
 use crate::app::Act;
+use crate::opts;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct R { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
@@ -44,7 +45,10 @@ pub const fn rgb(v: u32, a: f32) -> Col {
 pub const WHITE: Col = rgb(0xffffff, 0.96);
 pub const SOFT: Col = rgb(0xffffff, 0.84);
 pub const DIM: Col = rgb(0xffffff, 0.68);
-pub const ACC: Col = rgb(0x8fc7ff, 1.);
+/// Culoarea aleasa in setari.
+pub fn acc() -> Col { rgb(opts::hue(), 1.) }
+/// Aceeasi, putin mai deschisa: butonul plin de sub mouse.
+pub fn lit() -> Col { let c = acc(); let k = |v: f32| v + (1. - v) * 0.24; Col { r: k(c.r), g: k(c.g), b: k(c.b), a: 1. } }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Al { L, C, R }
@@ -95,7 +99,7 @@ impl Gfx {
     pub fn tidy(&self) { self.laid.take(); self.wide.take(); self.pics.take(); unsafe { self.d2d.ClearResources(0); self.dxgi.Trim(); } }
     fn format(&self, size: f32, weight: u32, al: Al, kind: u8) -> IDWriteTextFormat {
         self.fmt.borrow_mut().entry(((size * 10.) as u32, weight, al, kind)).or_insert_with(|| unsafe {
-            let fam = match kind { 1 => w!("Segoe Fluent Icons"), _ if size >= 20. => w!("Segoe UI Variable Display"), _ => w!("Segoe UI Variable Text") };
+            let fam = match kind { 1 => w!("Segoe Fluent Icons"), 3 => w!("Consolas"), _ if size >= 20. => w!("Segoe UI Variable Display"), _ => w!("Segoe UI Variable Text") };
             let f = self.dw.CreateTextFormat(fam, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("ro-ro")).unwrap();
             let _ = f.SetTextAlignment(match al { Al::L => DWRITE_TEXT_ALIGNMENT_LEADING, Al::C => DWRITE_TEXT_ALIGNMENT_CENTER, Al::R => DWRITE_TEXT_ALIGNMENT_TRAILING });
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -126,6 +130,12 @@ impl Gfx {
         let mut m = Default::default();
         unsafe { let _ = l.GetMetrics(&mut m); }
         m.widthIncludingTrailingWhitespace
+    }
+    /// Latimea unei litere din scrisul cu litere egale.
+    pub fn mono(&self, size: f32) -> f32 {
+        let mut m = Default::default();
+        unsafe { if let Ok(l) = self.dw.CreateTextLayout(&[48; 100], &self.format(size, 400, Al::L, 3), 9000., 100.) { let _ = l.GetMetrics(&mut m); } }
+        if m.width > 0. { m.width / 100. } else { size * 0.55 }
     }
     /// Unde cade pe orizontala pozitia `i` (in octeti) din text.
     pub fn caret(&self, s: &str, i: usize, size: f32, weight: u32) -> f32 {
@@ -278,6 +288,8 @@ impl Ctx<'_> {
     }
     pub fn text(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, (size, weight, al, 0)) }
     pub fn wrap(&self, s: &str, a: R, size: f32, weight: u32, c: Col, al: Al) { self.put(s, a, c, (size, weight, al, 2)) }
+    /// Scris cu litere egale, pentru cod si note.
+    pub fn mono(&self, s: &str, a: R, size: f32, c: Col) { self.put(s, a, c, (size, 400, Al::L, 3)) }
     pub fn icon(&self, ch: char, a: R, size: f32, c: Col) { self.put(ch.encode_utf8(&mut [0; 4]), a, c, (size, 400, Al::C, 1)) }
     fn bitmap(&self, p: &Pix) -> Option<ID2D1Bitmap1> {
         // doar iconitele mici; pozele mari ar tine prea multa memorie
@@ -425,9 +437,6 @@ impl Ctx<'_> {
     }
 }
 
-/// Cat de inchisa vrei sticla: 0 normal, 1 mai limpede, 2 mai inchis.
-pub static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
 pub struct Glass {
     pub hwnd: HWND,
     _target: DesktopWindowTarget,
@@ -446,14 +455,21 @@ pub struct Glass {
     pub w: f32,
     pub h: f32,
     pub s: f32,
-    /// cat e sticla mutata spre dreapta in fereastra ei, in pixeli
-    pub ox: i32,
+    /// cat e sticla mutata spre dreapta si in jos in fereastra ei, in pixeli
+    ox: i32,
+    oy: i32,
+    /// sticla sta intr-o fereastra mai lunga decat ea: pe latime (false) sau pe inaltime (true)
+    seat: Option<bool>,
+    /// cat de mult incape pe suprafata de desen
     cap: f32,
+    tall: f32,
     rad: f32,
     /// spatiu gol deasupra sticlei, ca sa aiba de unde aluneca
     pub pad: f32,
-    /// la fel, sub sticla
+    /// la fel, sub sticla, la stanga si la dreapta ei
     pub foot: f32,
+    pub lead: f32,
+    pub tail: f32,
     /// fara blur de la Windows lasam sticla doar semitransparenta
     blur: bool,
     /// cat de inchis e voalul
@@ -500,14 +516,14 @@ impl Glass {
             body.Children()?.InsertAtTop(&back)?;
             body.Children()?.InsertAtTop(&base)?;
             body.Children()?.InsertAtTop(&face)?;
-            let mut gl = Glass { hwnd, _target: target, shift, ox: 0, cap: 0., body, clip, back, base, strip, nine, look: 0, face, surf, w: 0., h: 0., s, rad, pad: 0., foot: 0., blur: true, veil: 0.60, hits: vec![], hover: None, shown: Cell::new(false), tint: None, map: Map::default(), #[cfg(feature = "probe")] proof: None };
+            let mut gl = Glass { hwnd, _target: target, shift, ox: 0, oy: 0, seat: None, cap: 0., tall: 0., body, clip, back, base, strip, nine, look: 0, face, surf, w: 0., h: 0., s, rad, pad: 0., foot: 0., lead: 0., tail: 0., blur: true, veil: 0.60, hits: vec![], hover: None, shown: Cell::new(false), tint: None, map: Map::default(), #[cfg(feature = "probe")] proof: None };
             gl.size(w, h)?;
             Ok(gl)
         }
     }
     /// Fereastra maximizata are colturi drepte.
     pub fn round(&mut self, rad: f32) { if self.rad != rad { self.rad = rad; let (w, h) = (self.w, self.h); let _ = self.stretch(w, h); } }
-    pub fn set_blur(&mut self, on: bool) { self.blur = on; let _ = self.back.SetIsVisible(on); }
+    pub fn set_blur(&mut self, on: bool) { let on = on && opts::on(opts::S::Blur); self.blur = on; let _ = self.back.SetIsVisible(on); }
     pub fn px(&self) -> (i32, i32) { ((self.w * self.s).ceil() as i32, (self.h * self.s).ceil() as i32) }
     pub fn size(&mut self, w: f32, h: f32) -> Result<()> {
         if self.w == w && self.h == h { return Ok(()) }
@@ -516,14 +532,16 @@ impl Glass {
     }
     /// Ca `size`, dar suprafata de desen se reface numai cand nu mai incape; bun pentru fiecare cadru.
     pub fn stretch(&mut self, w: f32, h: f32) -> Result<()> {
-        if w > self.cap || h != self.h {
-            self.cap = w; self.map = Map::default();
+        // cea care creste in jos isi pastreaza inaltimea suprafetei, ca sa nu o refacem la fiecare cadru
+        let up = self.seat == Some(true);
+        if w > self.cap || if up { h > self.tall } else { h != self.h } {
+            (self.cap, self.tall, self.map) = (w, h, Map::default());
             unsafe { self.surf.cast::<ICompositionDrawingSurfaceInterop>()?.Resize(SIZE { cx: (w * self.s).ceil() as i32, cy: (h * self.s).ceil() as i32 })?; }
         }
-        if self.w != w { self.map = Map::default() }
+        if self.w != w || self.h != h { self.map = Map::default() }
         self.w = w; self.h = h;
         let (pw, ph) = self.px();
-        self.face.SetSize(Vector2 { X: (self.cap * self.s).ceil(), Y: ph as f32 })?;
+        self.face.SetSize(Vector2 { X: (self.cap * self.s).ceil(), Y: (self.tall * self.s).ceil() })?;
         let v = Vector2 { X: pw as f32, Y: ph as f32 };
         self.body.SetSize(v)?; self.back.SetSize(v)?; self.base.SetSize(v)?;
         self.clip.SetLeft(0.5)?; self.clip.SetTop(0.5)?; self.clip.SetRight(v.X - 0.5)?; self.clip.SetBottom(v.Y - 0.5)?;
@@ -534,31 +552,39 @@ impl Glass {
     /// Pe un monitor cu alta scara.
     pub fn scale(&mut self, s: f32) {
         if self.s == s { return }
-        self.s = s; self.cap = 0.;
+        self.s = s; self.cap = 0.; self.tall = 0.;
         let (w, h) = (self.w, self.h);
         if w > 0. { let _ = self.stretch(w, h); }
     }
-    /// Sticla sta la mijlocul unei ferestre mai late, care nu se misca.
-    pub fn center(&mut self, win: i32, rest: bool) {
-        self.ox = (win - self.px().0) / 2;
-        let x = if rest { self.ox as f32 } else { (win as f32 - self.w * self.s) / 2. };
-        let _ = self.shift.SetOffset(Vector3 { X: x, Y: 0., Z: 0. });
+    /// Sticla sta intr-o fereastra mai lunga, care nu se misca: la inceputul (0), mijlocul (0.5) sau sfarsitul ei (1).
+    /// `up`: fereastra e lunga in jos, nu spre dreapta.
+    pub fn sit(&mut self, win: i32, rest: bool, up: bool, at: f32) {
+        self.seat = Some(up);
+        let (p, l) = if up { (self.px().1, self.h) } else { (self.px().0, self.w) };
+        let o = ((win - p) as f32 * at) as i32;
+        let v = if rest { o as f32 } else { (win as f32 - l * self.s) * at };
+        (self.ox, self.oy) = if up { (0, o) } else { (o, 0) };
+        let _ = self.shift.SetOffset(if up { Vector3 { X: 0., Y: v, Z: 0. } } else { Vector3 { X: v, Y: 0., Z: 0. } });
     }
-    /// Taie fereastra la latimea `w` din mijloc, ca marginile goale sa nu fure clicuri de alaturi.
-    pub fn trim(&self, win: i32, w: f32) {
-        let w = (w * self.s).ceil() as i32;
-        let x = (win - w) / 2;
-        unsafe { SetWindowRgn(self.hwnd, Some(CreateRectRgn(x, 0, x + w, ((self.h + self.pad + self.foot) * self.s).ceil() as i32)), false); }
+    /// Taie fereastra la lungimea `l`, ca marginile goale sa nu fure clicuri de alaturi.
+    pub fn trim(&self, win: i32, l: f32, at: f32) {
+        let l = (l * self.s).ceil() as i32;
+        let a = ((win - l) as f32 * at) as i32;
+        let all = self.whole();
+        unsafe { SetWindowRgn(self.hwnd, Some(if self.seat == Some(true) { CreateRectRgn(0, a, all.0, a + l) } else { CreateRectRgn(a, 0, a + l, all.1) }), false); }
     }
+    /// Fereastra cu tot cu spatiul gol din jurul sticlei.
+    fn whole(&self) -> (i32, i32) { let c = |v: f32| (v * self.s).ceil() as i32; (c(self.w + self.lead + self.tail), c(self.h + self.pad + self.foot)) }
+    fn held(&self) -> (f32, f32) { (self.w.max(self.cap), self.h.max(self.tall)) }
     /// Unde e sticla pe ecran.
     pub fn rect(&self) -> RECT {
         let mut w = RECT::default();
         unsafe { let _ = GetWindowRect(self.hwnd, &mut w); }
-        if self.ox != 0 { w.left += self.ox; w.right = w.left + self.px().0 }
+        match self.seat { Some(false) => { w.left += self.ox; w.right = w.left + self.px().0 } Some(true) => { w.top += self.oy; w.bottom = w.top + self.px().1 } None => {} }
         w
     }
     /// Din coordonatele mesajului de mouse in cele de desen.
-    pub fn pt(&self, l: isize) -> (f32, f32) { (((l as i16) as i32 - self.ox) as f32 / self.s, ((l >> 16) as i16) as f32 / self.s - self.pad) }
+    pub fn pt(&self, l: isize) -> (f32, f32) { (((l as i16) as i32 - self.ox) as f32 / self.s - self.lead, (((l >> 16) as i16) as i32 - self.oy) as f32 / self.s - self.pad) }
     /// Intai afla ce ar fi de desenat, apoi reface doar bucatile care arata altfel decat data trecuta.
     pub fn draw(&mut self, g: &Gfx, f: impl Fn(&Ctx)) {
         // proba fara ecran: fiecare fereastra, meniu sau intrebare ajunge intr-un fisier
@@ -569,7 +595,7 @@ impl Glass {
         let Pen::Note(m) = pen else { return };
         self.hits = hits;
         let m = m.into_inner();
-        let news = m.news(&self.map).unwrap_or_else(|| vec![r(0., 0., self.w.max(self.cap), self.h)]);
+        let news = m.news(&self.map).unwrap_or_else(|| { let (w, h) = self.held(); vec![r(0., 0., w, h)] });
         #[cfg(feature = "probe")]
         if std::env::var_os("ABUR_DOVADA").is_some() { self.prove(g, &news, &f) }
         self.map = m;
@@ -579,8 +605,9 @@ impl Glass {
     pub fn rehearse(&self, g: &Gfx, f: impl Fn(&Ctx)) { self.paint(g, g.dry.clone(), Pen::Note(RefCell::new(Map::new(self.w, self.h))), f); }
     /// Bucata `a` in pixeli si inapoi, rotunjita in afara.
     fn snap(&self, a: R) -> (RECT, R) {
-        let w = (self.w.max(self.cap) * self.s).ceil() as i32;
-        let px = RECT { left: (a.x * self.s).floor().max(0.) as i32, top: (a.y * self.s).floor().max(0.) as i32, right: (((a.x + a.w) * self.s).ceil() as i32).min(w), bottom: (((a.y + a.h) * self.s).ceil() as i32).min((self.h * self.s).ceil() as i32) };
+        let (w, h) = self.held();
+        let (w, h) = ((w * self.s).ceil() as i32, (h * self.s).ceil() as i32);
+        let px = RECT { left: (a.x * self.s).floor().max(0.) as i32, top: (a.y * self.s).floor().max(0.) as i32, right: (((a.x + a.w) * self.s).ceil() as i32).min(w), bottom: (((a.y + a.h) * self.s).ceil() as i32).min(h) };
         let at = |v: i32| v as f32 / self.s;
         (px, r(at(px.left), at(px.top), at(px.right - px.left), at(px.bottom - px.top)))
     }
@@ -608,7 +635,8 @@ impl Glass {
     #[cfg(feature = "probe")]
     fn prove(&mut self, g: &Gfx, news: &[R], f: &impl Fn(&Ctx)) {
         unsafe {
-            let size = D2D_SIZE_U { width: (self.w.max(self.cap) * self.s).ceil().max(1.) as u32, height: (self.h * self.s).ceil().max(1.) as u32 };
+            let (hw, hh) = self.held();
+            let size = D2D_SIZE_U { width: (hw * self.s).ceil().max(1.) as u32, height: (hh * self.s).ceil().max(1.) as u32 };
             let mut pr = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96., bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
             if self.proof.as_ref().is_none_or(|p| { let s = p.1[0].GetPixelSize(); (s.width, s.height) != (size.width, size.height) }) {
                 let dc = g.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
@@ -617,7 +645,7 @@ impl Glass {
                 self.proof = Some((dc, b));
             }
             let (dc, b) = self.proof.clone().unwrap();
-            let whole = self.snap(r(0., 0., self.w.max(self.cap), self.h)).1;
+            let whole = self.snap(r(0., 0., hw, hh)).1;
             for (i, v) in [news.iter().map(|a| self.snap(*a).1).collect(), vec![whole]].into_iter().enumerate() {
                 dc.SetTarget(&b[i]); dc.SetDpi(96. * self.s, 96. * self.s);
                 for a in v { dc.BeginDraw(); self.touch(g, dc.clone(), a, f); let _ = dc.EndDraw(None, None); }
@@ -639,7 +667,7 @@ impl Glass {
     /// Elibereaza suprafata de desen cat fereastra e ascunsa.
     pub fn free(&mut self) {
         if let Ok(i) = self.surf.cast::<ICompositionDrawingSurfaceInterop>() { unsafe { let _ = i.Resize(SIZE { cx: 1, cy: 1 }); } }
-        self.cap = 0.; self.w = 0.; self.h = 0.; self.map = Map::default();
+        self.cap = 0.; self.tall = 0.; self.w = 0.; self.h = 0.; self.map = Map::default();
     }
     fn ctx<'a>(&self, g: &'a Gfx, dc: ID2D1DeviceContext, pen: Pen) -> Ctx<'a> { Ctx { g, dc, hover: self.hover, hits: Default::default(), tint: Default::default(), pen, clip: Cell::new(r(-1e5, -1e5, 2e5, 2e5)), salt: Cell::new(0) } }
     fn paint(&self, g: &Gfx, dc: ID2D1DeviceContext, pen: Pen, f: impl Fn(&Ctx)) -> (Pen, Vec<(R, Act)>) {
@@ -648,7 +676,7 @@ impl Glass {
         (c.pen, c.hits.into_inner())
     }
     fn dark(&self) -> f32 {
-        let veil = (self.veil * [1., 0.6, 1.5][GLASS.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]).min(0.92);
+        let veil = (self.veil * opts::n(opts::S::Dark) as f32 / 100.).min(0.94);
         if self.blur { veil } else { veil.max(0.68) }
     }
     /// Voal inchis pentru lizibilitate, apoi lumina de sus si muchia sticlei.
@@ -710,25 +738,27 @@ impl Glass {
     pub fn at(&self, p: (f32, f32)) -> Option<(R, Act)> { self.hits.iter().rev().find(|(a, _)| a.has(p)).copied() }
     pub fn place(&self, x: i32, y: i32, after: HWND) {
         let (w, h) = self.px();
-        let h = h + ((self.pad + self.foot) * self.s) as i32;
+        let (w, h) = (w + ((self.lead + self.tail) * self.s) as i32, h + ((self.pad + self.foot) * self.s) as i32);
         unsafe { let _ = SetWindowPos(self.hwnd, Some(after), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER); }
     }
     pub fn show(&self, on: bool) {
         if self.shown.replace(on) != on { unsafe { let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
     }
     /// Animatia ruleaza in DWM, nu in procesul nostru.
-    pub fn slide(&self, g: &Gfx, from: f32, to: f32, ms: i64) -> Result<()> {
+    pub fn slide(&self, g: &Gfx, from: f32, to: f32, ms: i64) -> Result<()> { self.slip(g, (0., from), (0., to), ms) }
+    pub fn slip(&self, g: &Gfx, from: (f32, f32), to: (f32, f32), ms: i64) -> Result<()> {
         let e = g.comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1. }, Vector2 { X: 0.3, Y: 1. })?;
         let a = g.comp.CreateVector3KeyFrameAnimation()?;
-        a.InsertKeyFrame(0., Vector3 { X: 0., Y: from * self.s, Z: 0. })?;
-        a.InsertKeyFrameWithEasingFunction(1., Vector3 { X: 0., Y: to * self.s, Z: 0. }, &e)?;
-        a.SetDuration(windows::Foundation::TimeSpan { Duration: ms * 10_000 })?;
+        let v = |p: (f32, f32)| Vector3 { X: p.0 * self.s, Y: p.1 * self.s, Z: 0. };
+        a.InsertKeyFrame(0., v(from))?;
+        a.InsertKeyFrameWithEasingFunction(1., v(to), &e)?;
+        a.SetDuration(secs(ms))?;
         self.body.StartAnimation(h!("Offset"), &a)
     }
     pub fn fade(&self, g: &Gfx, ms: i64) -> Result<()> {
         let a = g.comp.CreateScalarKeyFrameAnimation()?;
         a.InsertKeyFrame(0., 0.)?; a.InsertKeyFrame(1., 1.)?;
-        a.SetDuration(windows::Foundation::TimeSpan { Duration: ms * 10_000 })?;
+        a.SetDuration(secs(ms))?;
         self.body.StartAnimation(h!("Opacity"), &a)
     }
     /// Apare crescand putin dintr-un punct (0..1 din latime si inaltime), sau dispare la fel.
@@ -739,7 +769,7 @@ impl Glass {
         self.body.SetCenterPoint(Vector3 { X: w as f32 * at.0, Y: h as f32 * at.1, Z: 0. })?;
         let e = g.comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1. }, Vector2 { X: 0.3, Y: 1. })?;
         let v = |k: f32| Vector3 { X: k, Y: k, Z: 1. };
-        let t = windows::Foundation::TimeSpan { Duration: ms * 10_000 };
+        let t = secs(ms);
         let (a, b) = if open { (k, 1.) } else { (1., k) };
         let s = g.comp.CreateVector3KeyFrameAnimation()?;
         s.InsertKeyFrame(0., v(a))?; s.InsertKeyFrameWithEasingFunction(1., v(b), &e)?; s.SetDuration(t)?;
@@ -807,7 +837,10 @@ impl Tile {
     }
 }
 const WHOLE: windows::UI::Color = windows::UI::Color { A: 255, R: 255, G: 255, B: 255 };
-pub fn secs(ms: i64) -> windows::Foundation::TimeSpan { windows::Foundation::TimeSpan { Duration: ms * 10_000 } }
+/// Culoarea aleasa, pentru ce coloreaza Windows in locul nostru.
+pub fn tone(a: u8) -> windows::UI::Color { let [_, r, g, b] = opts::hue().to_be_bytes(); windows::UI::Color { A: a, R: r, G: g, B: b } }
+/// Durata unei animatii, dupa cat de repede se misca totul.
+pub fn secs(ms: i64) -> windows::Foundation::TimeSpan { windows::Foundation::TimeSpan { Duration: opts::ms(ms) * 10_000 } }
 /// Apare (sau dispare) lin, venind de la `dy` pixeli mai jos.
 pub fn rise(g: &Gfx, v: &Visual, at: (f32, f32), on: bool, dy: f32, ms: i64) -> Result<()> {
     let e = g.comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1. }, Vector2 { X: 0.3, Y: 1. })?;
@@ -892,7 +925,7 @@ impl Ring {
         geo.SetCornerRadius(Vector2 { X: rad, Y: rad })?;
         let s = c.CreateSpriteShapeWithGeometry(&geo)?;
         s.SetFillBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 46, R: 255, G: 255, B: 255 })?)?;
-        s.SetStrokeBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 255, R: 0x8f, G: 0xc7, B: 0xff })?)?;
+        s.SetStrokeBrush(&c.CreateColorBrushWithColor(tone(255))?)?;
         s.SetStrokeThickness(2.)?;
         let vis = c.CreateShapeVisual()?;
         vis.SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
@@ -906,7 +939,7 @@ impl Ring {
         for (n, v) in [(h!("Offset"), o), (h!("Size"), z)] {
             let k = g.comp.CreateVector2KeyFrameAnimation()?;
             k.InsertKeyFrameWithEasingFunction(1., v, &e)?;
-            k.SetDuration(windows::Foundation::TimeSpan { Duration: if glide { 1_700_000 } else { 10_000 } })?;
+            k.SetDuration(secs(if glide { 170 } else { 1 }))?;
             self.geo.StartAnimation(n, &k)?;
         }
         Ok(())
@@ -986,7 +1019,8 @@ impl Drop for Flight {
     fn drop(&mut self) { unsafe { let _ = self.root.RemoveAllVisuals(); let _ = self.dev.Commit(); let _ = DwmUnregisterThumbnail(self.id); } }
 }
 impl Pics {
-    pub fn new(on: HWND, ms: i64) -> Result<Pics> {
+    /// `wait` si `ms`: dupa cat timp incep sa apara si cat le ia.
+    pub fn new(on: HWND, wait: i64, ms: i64) -> Result<Pics> {
         unsafe {
             let dev: IDCompositionDesktopDevice = DCompositionCreateDevice3(None)?;
             let t = dev.CreateTargetForHwnd(on, true)?;
@@ -995,8 +1029,9 @@ impl Pics {
             // apar odata cu sticla
             if ms > 0 { if let Ok(v) = root.cast::<IDCompositionVisual3>() {
                 let a = dev.CreateAnimation()?;
-                let d = ms as f64 / 1000.;
-                a.AddCubic(0., 0., (1. / d) as f32, 0., 0.)?; a.End(d, 1.)?;
+                let (t, d) = (wait as f64 / 1000., ms as f64 / 1000.);
+                if wait > 0 { a.AddCubic(0., 0., 0., 0., 0.)? }
+                a.AddCubic(t, 0., (1. / d) as f32, 0., 0.)?; a.End(t + d, 1.)?;
                 v.SetOpacity(&a)?;
             } }
             Ok(Pics { dev, _t: t, root, on, ids: vec![] })
@@ -1020,6 +1055,16 @@ impl Pics {
         match go() { Ok(id) => { self.ids.push(id); true } Err(e) => { crate::log(&format!("previzualizare: {e}")); false } }
     }
     pub fn done(&self) { unsafe { let _ = self.dev.Commit(); } }
+    /// Se sting in `ms`; dispar de tot abia cand sunt eliberate.
+    pub fn leave(&self, ms: i64) {
+        let go = || -> Result<()> { unsafe {
+            let (a, d) = (self.dev.CreateAnimation()?, ms as f64 / 1000.);
+            a.AddCubic(0., 1., (-1. / d) as f32, 0., 0.)?; a.End(d, 0.)?;
+            self.root.cast::<IDCompositionVisual3>()?.SetOpacity(&a)?;
+            self.dev.Commit()
+        } };
+        let _ = go();
+    }
 }
 impl Drop for Pics {
     fn drop(&mut self) { unsafe { let _ = self.root.RemoveAllVisuals(); let _ = self.dev.Commit(); for i in &self.ids { let _ = DwmUnregisterThumbnail(*i); } } }

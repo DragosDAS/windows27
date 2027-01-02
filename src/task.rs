@@ -283,6 +283,7 @@ pub fn open() {
 }
 pub fn main(a: &[String]) -> bool {
     if a.get(1).is_none_or(|x| x != "--sarcini") { return false }
+    crate::opts::load();
     std::panic::set_hook(Box::new(|i| crate::log(&format!("sarcini, panica: {i}"))));
     if let Err(e) = run() { crate::log(&format!("sarcini: {e}")) }
     true
@@ -395,14 +396,14 @@ fn more(at: POINT) {
     let off = path.is_empty();
     m.extend([menu::Row { off, ..row(2, "Open file location", '\u{E838}', "") }, menu::Row { off, ..row(3, "Copy path", '\u{E71B}', "") }, row(4, "Search online", '\u{E721}', ""), gap(), menu::Row { off, ..row(5, "Properties", '\u{E946}', "") }]);
     let g: menu::G = &|f| { with(|t| f(&t.g)); };
-    let n = menu::run(g, menu::Ask { own: h, at, up: false, late: None, sub: &|_| {} }, m);
+    let n = menu::run(g, menu::Ask { own: h, at, way: menu::Way::Free, late: None, sub: &|_| {} }, m);
     with(|t| { t.modal = false; t.tidy() });
     match n {
         Some(0) if page == 0 => { with(|t| t.act(A::End)); }
         Some(1) => { let v = one.unwrap_or_default(); let to = !v.iter().all(|p| slow(p.pid, None) == Some(true)); let bad = v.iter().filter(|p| slow(p.pid, Some(to)).is_none()).count(); with(|t| t.tell(if bad > 0 { format!("Windows did not let Abur change {name}.") } else if to { format!("{name} now runs in efficiency mode.") } else { format!("{name} runs normally again.") })); }
         Some(2) => { let _ = sys::me(&["--arata".into(), path]).spawn(); }
         Some(3) => { sys::copy(h, &path); }
-        Some(4) => sys::open(&format!("https://www.google.com/search?q={}", crate::net::enc(&name))),
+        Some(4) => crate::opts::look_up(&name),
         Some(5) => { let p = sys::wide(&path); unsafe { let _ = SHObjectProperties(Some(h), SHOP_FILEPATH, PCWSTR(p.as_ptr()), None); } }
         _ => {}
     }
@@ -436,6 +437,7 @@ impl Tasks {
             match m {
                 A_BOX => { let v = std::mem::take(&mut *BOX.lock().unwrap()); for x in v { self.msg(x) } self.draw(); ok }
                 A_FIT => { self.fit(); ok }
+                _ if m == crate::opts::msg() => { crate::opts::load(); self.gl.set_blur(sys::transparency()); self.draw(); ok }
                 WM_SIZE => { if w.0 as u32 == SIZE_MINIMIZED { self.shade.show(&self.g, false); self.g.tidy() } else { self.fit(); let _ = self.again.send(()); } ok }
                 WM_WINDOWPOSCHANGED => { let p = &*(l.0 as *const WINDOWPOS); if p.flags.0 & SWP_HIDEWINDOW.0 != 0 { self.shade.show(&self.g, false) } else if !IsIconic(self.h).as_bool() { self.shade.fit(self.h) } None }
                 WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.gl.s = (w.0 & 0xFFFF) as f32 / 96.; (self.gl.w, self.gl.h) = (0., 0.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.fit(); ok }
@@ -705,8 +707,8 @@ impl Tasks {
         c.inside(r(t.x - 1., t.y, t.w + 2., t.h), || {
             let at = |i| t.x + self.g.caret(&self.ed.s, i, 13., 500);
             let (a, b) = self.ed.sel();
-            if a != b { c.fill(r(at(a), t.y + 7., at(b) - at(a), 20.), 3., Col { a: 0.42, ..ACC }) }
-            if self.ed.s.is_empty() { c.text("Type to search", t, 13., 400, FAINT, Al::L) } else { c.text(&self.ed.s, r(t.x, t.y, 9000., t.h), 13., 500, WHITE, Al::L); c.fill(r(at(self.ed.cur).round(), t.y + 8., 1.5, 18.), 0., ACC) }
+            if a != b { c.fill(r(at(a), t.y + 7., at(b) - at(a), 20.), 3., Col { a: 0.42, ..acc() }) }
+            if self.ed.s.is_empty() { c.text("Type to search", t, 13., 400, FAINT, Al::L) } else { c.text(&self.ed.s, r(t.x, t.y, 9000., t.h), 13., 500, WHITE, Al::L); c.fill(r(at(self.ed.cur).round(), t.y + 8., 1.5, 18.), 0., acc()) }
         });
         if !self.ed.s.is_empty() { c.ibtn(r(f.x + f.w - 31., f.y + 4., 26., 26.), '\u{E711}', 10., act(A::Wipe), false) }
         for (i, (s, x, n)) in [("Programs", 314., 86.), ("Startup", 222., 76.)].into_iter().enumerate() { c.pill(r(w - x, 14., n, 32.), s, act(A::Page(i as u8)), self.page == i as u8) }
@@ -779,11 +781,11 @@ impl Tasks {
             let p = [pages::CPU, pages::GPU, pages::RAM, pages::GPU, pages::DISK, pages::NET][i];
             let hot = c.hit(b, Act::T(A::Page(p)));
             c.fill(b, 15., rgb(0xffffff, if self.page == p { 0.17 } else if hot { 0.12 } else { 0.07 }));
-            if self.page == p { c.line(b.inset(0.75), 14.25, 1.5, Col { a: 0.75, ..ACC }) }
+            if self.page == p { c.line(b.inset(0.75), 14.25, 1.5, Col { a: 0.75, ..acc() }) }
             c.text(n, r(b.x + 12., b.y + 8., 60., 18.), 12., 600, SOFT, Al::L);
             c.text(sub, r(b.x + w - 82., b.y + 8., 70., 18.), 12., 500, SOFT, Al::R);
             c.text(v, r(b.x + 12., b.y + 27., w - 16., 28.), 18., 600, WHITE, Al::L);
-            match h { Some(h) => c.spark(h, r(b.x + 12., b.y + 62., w - 24., 20.), ACC), None => c.bar(r(b.x + 12., b.y + 72., w - 24., 5.), *f, ACC) }
+            match h { Some(h) => c.spark(h, r(b.x + 12., b.y + 62., w - 24., 20.), acc()), None => c.bar(r(b.x + 12., b.y + 72., w - 24., 5.), *f, acc()) }
         }
     }
     fn v_boot(&self, c: &Ctx, n: usize, a: R) {
@@ -792,7 +794,7 @@ impl Tasks {
         if c.hit(r(a.x, y, a.w, (a.y + a.h).min(l.y + l.h) - y), Act::T(A::Boot(n))) { c.fill(a, 10., rgb(0xffffff, 0.08)) }
         match self.pics.get(&b.path) { Some(p) => c.sprite(p, r(a.x + 12., a.y + 6., 20., 20.), 1., if b.on { 0.999 } else { 0.5 }), None => c.icon('\u{ECAA}', r(a.x + 12., a.y + 6., 20., 20.), 15., FAINT) }
         let t = r(a.x + a.w - 50., a.y + 6., 36., 20.);
-        c.fill(t, 10., if b.on { ACC } else { rgb(0xffffff, 0.18) });
+        c.fill(t, 10., if b.on { acc() } else { rgb(0xffffff, 0.18) });
         c.fill(r(if b.on { t.x + 19. } else { t.x + 3. }, t.y + 3., 14., 14.), 7., if b.on { rgb(0x101218, 1.) } else { WHITE });
         let nw = self.g.measure(&b.name, 13., 550).min(a.w - 210.);
         c.text(&b.name, r(a.x + 42., a.y, nw + 2., a.h - 1.), 13., 550, if b.on { WHITE } else { FAINT }, Al::L);
@@ -817,7 +819,7 @@ impl Tasks {
             (3, cpu * 1.5, format!("{:.1}%", cpu * 100.), cpu < 0.0005), (2, gpu.unwrap_or(0.) * 1.5, gpu.map_or("–".into(), |g| format!("{:.1}%", g * 100.)), gpu.unwrap_or(0.) < 0.0005),
             (1, io / 1e8, rate(io), io < 512.), (0, mem as f32 / 1073741824. / self.snap.st.ram.1.max(1.) * 2.5, size(mem), false),
         ] {
-            if v > 0.01 { c.fill(r(xs(i), a.y + 2., 94., a.h - 4.), 8., Col { a: v.min(0.42), ..ACC }) }
+            if v > 0.01 { c.fill(r(xs(i), a.y + 2., 94., a.h - 4.), 8., Col { a: v.min(0.42), ..acc() }) }
             c.text(&s, r(xs(i), a.y, 84., a.h - 1.), 13., 500, if dim { FAINT } else { WHITE }, Al::R);
         }
         let mut x = a.x + 30.;
