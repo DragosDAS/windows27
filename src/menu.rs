@@ -168,11 +168,14 @@ pub fn bury(g: &Gfx, gl: Glass, sh: Shade) {
         SetTimer(Some(h), 9, 130, None);
     }
 }
+unsafe fn lay((gl, sh): (Glass, Shade)) { let (h, s) = (gl.hwnd, sh.hwnd); drop(gl); drop(sh); let _ = DestroyWindow(s); let _ = DestroyWindow(h); }
+/// La iesire nu mai asteptam sa se stinga: una cu un clip in ea tine procesul agatat in Windows zeci de secunde.
+pub fn gone_all() { for g in GHOSTS.with_borrow_mut(std::mem::take) { unsafe { lay(g) } } }
 pub fn gone(h: HWND) {
     unsafe {
         let _ = KillTimer(Some(h), 9);
         let g = GHOSTS.with_borrow_mut(|v| v.iter().position(|x| x.0.hwnd == h).map(|i| v.remove(i)));
-        if let Some((gl, sh)) = g { let s = sh.hwnd; drop(gl); drop(sh); let _ = DestroyWindow(s); let _ = DestroyWindow(h); }
+        if let Some(g) = g { lay(g) }
     }
 }
 /// Iconitele mici raman la marimea lor, cele mari se micsoreaza.

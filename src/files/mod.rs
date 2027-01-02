@@ -325,6 +325,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
             while let Some(l) = LATER.with_borrow_mut(|q| q.pop_front()) { with(|f| f.flush()); MODAL.store(true, SeqCst); run_later(l); MODAL.store(false, SeqCst) }
         }
         APP.with(|a| { if let Ok(mut a) = a.try_borrow_mut() { a.take(); } });
+        menu::gone_all();
         Ok(())
     }
 }
