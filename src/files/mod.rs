@@ -182,6 +182,7 @@ pub const TRASH: &str = "shell:RecycleBinFolder";
 pub fn route(mut a: Vec<String>) -> Vec<String> {
     if a.len() == 3 && a[1] == "--open" {
         let t = a[2].clone();
+        if crate::apps::is_calc(&t) { crate::opts::load(); if crate::opts::on(crate::opts::S::Calc) { return vec![a[0].clone(), "--calculator".into()] } }
         if t == TRASH { return vec![a[0].clone(), "--cos".into()] }
         let to = if t.ends_with("\\Microsoft.Windows.Explorer") { Some(String::new()) } else if t == "shell:MyComputerFolder" { Some(PC.into()) } else if (t.contains(":\\") || t.starts_with("\\\\")) && Path::new(&t).is_dir() { Some(t) } else { None };
         if let Some(t) = to { a[1] = "--fisiere".into(); a[2] = t }

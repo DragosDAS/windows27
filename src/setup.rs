@@ -143,9 +143,14 @@ const PARTS: &[Part] = &[
     Part { page: 2, head: "Search", lines: &[
         l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),
         l("Find files", "", Flip(S::InFiles)),
-        l("Calculator", "", Flip(S::InCalc)),
+        l("Math and units", "Type 150 + 20% or 5 km in mi.", Flip(S::InCalc)),
         l("Web search", "", Flip(S::InWeb)),
         n("Search with", "", Pick(S::Engine, &["Google", "Bing", "DuckDuckGo"]), || opts::on(S::InWeb)),
+    ] },
+    Part { page: 2, head: "Calculator", lines: &[
+        l("Use Abur's calculator", "From Start, search, the dock and the calculator key. Off: the Windows one.", Flip(S::Calc)),
+        l("Remember calculations", "The last 100, on this PC.", Flip(S::CalcLog)),
+        l("Currency rates", "Downloaded from frankfurter.dev when you convert money.", Flip(S::Rates)),
     ] },
     Part { page: 3, head: "Widgets", lines: &[
         l("Clock and weather", "", Flip(S::Clock)), l("PC stats", "", Flip(S::Stats)), l("Music", "", Flip(S::Music)),

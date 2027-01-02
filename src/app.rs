@@ -59,6 +59,8 @@ pub enum Act {
     F(crate::files::F),
     /// fereastra de setari, si ce apesi in ea
     Setup, S(crate::setup::A),
+    /// calculatorul
+    C(crate::calc::win::A),
     /// versiunea noua: 0 cauta, 1 instaleaza, 2 ce e nou, 3 mai tarziu, 4 pagina cu toate, 5 inchide cartonasul
     News(u8),
 }
@@ -66,7 +68,7 @@ pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
     Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
     Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), Files(u32, Vec<PathBuf>), Dl(f32, String), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
-    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix),
+    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates,
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -833,6 +835,7 @@ impl App {
             }
             Ui::Lyrics(k, l) => if k == self.lyr_for && opts::on(S::Lyrics) { self.lyr = l; self.media_tick() },
             Ui::Weather(w) => { self.sky = Some(w); self.draw(K::Clock); if self.fly == Some(K::Wx) { self.draw(K::Wx) } }
+            Ui::Rates => if crate::calc::units::about_money(&self.q.s) { self.results() },
             Ui::Place(p) => match p {
                 Some((c, la, lo)) => { self.cfg.city = c; self.cfg.lat = la; self.cfg.lon = lo; self.cfg.save(); self.sky = None; self.draw(K::Clock); self.search_close(); self.weather() }
                 None => { self.city_msg = "Can't find that city. Try another name."; self.draw(K::Search) }
@@ -873,7 +876,7 @@ impl App {
             Act::Pin(_) | Act::Row(_) | Act::Dir(_) | Act::Power(_) | Act::Me | Act::Roll => self.start_act(a),
             Act::Clip(_) | Act::Keep(_) | Act::Drop(_) | Act::Wipe => self.clips_act(a),
             Act::Win(i) => self.switch_pick(i),
-            Act::F(_) | Act::T(_) | Act::S(_) | Act::Q(_) => {}
+            Act::F(_) | Act::T(_) | Act::S(_) | Act::Q(_) | Act::C(_) => {}
             Act::News(n) => self.news_act(n),
             Act::Shut(i) => self.switch_shut(i),
             Act::Pick(i) => self.hover_pick(i),
@@ -1713,6 +1716,11 @@ impl App {
         if !self.city && !q.is_empty() {
             let comma = sys::comma();
             if let Some(v) = crate::calc::calc(&q, comma).filter(|_| opts::on(S::InCalc)) { let (a, b) = crate::calc::words(v, comma); self.res.push(Res::Calc(a, b)) }
+            else if opts::on(S::InCalc) {
+                // „100 eur to ron”: cursul se cere abia acum, si cel mult o data la cateva ore
+                if opts::on(S::Rates) && crate::calc::units::about_money(&self.q.s) && crate::calc::units::stale() { std::thread::spawn(|| if crate::calc::units::fetch() { post(Ui::Rates) }); }
+                if let Some((_, _, u, v)) = crate::calc::units::ask(&self.q.s, comma) { let (a, b) = crate::calc::words(v, comma); self.res.push(Res::Calc(format!("{a} {}", u.sym), b)) }
+            }
             let mut v: Vec<(i32, usize)> = self.apps.iter().enumerate().filter_map(|(i, a)| {
                 let n = a.name.to_lowercase();
                 let s = if n == q { 0 } else if n.starts_with(&q) { 1 } else if n.split([' ', '-', '.']).any(|w| w.starts_with(&q)) { 2 } else if n.contains(&q) { 3 } else { return None };

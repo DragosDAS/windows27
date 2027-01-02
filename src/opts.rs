@@ -35,7 +35,7 @@ sets! {
     // desktop
     Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Desk = 1, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
     // Start si cautare
-    Win = 1, 0, 1; Dirs = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Engine = 0, 0, 2;
+    Win = 1, 0, 1; Dirs = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Calc = 1, 0, 1; CalcLog = 1, 0, 1; Rates = 1, 0, 1; Engine = 0, 0, 2;
     // panoul ascuns
     Panel = 1, 0, 1; PanelWait = 160, 0, 1000; PanelEdge = 0, 0, 1; PanelTab = 0, 0, 3;
     // taste si sunet
@@ -130,7 +130,7 @@ pub fn tell(what: usize, l: isize) {
         let post = |h: HWND| { let _ = PostMessageW(Some(h), msg(), WPARAM(what), LPARAM(l)); };
         if let Some(h) = dock() { let _ = AllowSetForegroundWindow(ASFW_ANY); post(h) }
         if what != 0 { return }
-        for c in [w!("AburFisiere"), w!("AburSarcini"), w!("AburSetari")] {
+        for c in [w!("AburFisiere"), w!("AburSarcini"), w!("AburSetari"), w!("AburCalculator")] {
             let mut h = None;
             while let Ok(x) = FindWindowExW(None, h, c, None) { post(x); h = Some(x) }
         }

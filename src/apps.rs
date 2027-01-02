@@ -39,6 +39,8 @@ pub fn list() -> Vec<App> {
             }
             // nu e o aplicatie, dar de cautat il cauta oricine
             out.push(App { name: "Recycle Bin".into(), id: crate::files::TRASH.into(), target: String::new() });
+            // scos din Windows, calculatorul nostru ramane de gasit
+            if !out.iter().any(|a| is_calc(&a.id)) { if let Some(w) = std::env::var_os("SystemRoot") { out.push(App { name: "Calculator".into(), id: format!("{}\\System32\\calc.exe", w.to_string_lossy()), target: String::new() }) } }
             out.sort_by_key(|a| a.name.to_lowercase());
             Ok(out)
         }
@@ -46,12 +48,15 @@ pub fn list() -> Vec<App> {
     go().unwrap_or_else(|e| { crate::log(&format!("aplicatii: {e}")); vec![] })
 }
 
+/// Calculatorul din Windows, in locul caruia se deschide al nostru.
+pub fn is_calc(id: &str) -> bool { let i = id.to_lowercase(); i.contains("microsoft.windowscalculator_") || i.ends_with("\\system32\\calc.exe") }
 fn stem(p: &str) -> &str { let f = p.rsplit('\\').next().unwrap_or(p); f.rsplit_once('.').map_or(f, |x| x.0) }
 /// Gaseste aplicatia careia ii apartine o fereastra.
 pub fn of<'a>(apps: &'a [App], w: &sys::Win) -> Option<&'a App> {
     let s = stem(&w.exe);
     // fereastra noastra de fisiere sta sub iconita File Explorer
     if w.aumid == crate::files::AUMID { return apps.iter().find(|a| a.id == "Microsoft.Windows.Explorer") }
+    if w.aumid == crate::calc::win::AUMID { return apps.iter().find(|a| is_calc(&a.id)) }
     // iar cea de sarcini, sub Task Manager
     if w.aumid == crate::task::AUMID { return apps.iter().find(|a| a.target.to_lowercase().ends_with("\\taskmgr.exe")) }
     (!w.aumid.is_empty()).then(|| apps.iter().find(|a| sys::same(&a.id, &w.aumid))).flatten()

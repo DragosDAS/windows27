@@ -31,7 +31,7 @@ pub fn mem(s: &str) {
 pub fn mem(_: &str) {}
 fn main() {
     let a = files::route(std::env::args().collect());
-    if apps::helper(&a) || files::desk::main(&a) || files::main(&a) || lean::main(&a) || task::main(&a) || shot::main(&a) || setup::main(&a) { return }
+    if apps::helper(&a) || files::desk::main(&a) || files::main(&a) || lean::main(&a) || task::main(&a) || shot::main(&a) || setup::main(&a) || calc::win::main(&a) { return }
     // proba izolata: cat ocupa un proces gol cu fereastra, cu RivaTuner pornit
     #[cfg(feature = "probe")]
     if a.get(1).is_some_and(|x| x == "--mem") {

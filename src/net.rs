@@ -1,4 +1,4 @@
-//! Internet, doar pentru trei lucruri: versuri (lrclib.net), vreme (open-meteo.com) si versiunile noi (github.com).
+//! Internet, doar pentru patru lucruri: versuri (lrclib.net), vreme (open-meteo.com), cursul valutelor (frankfurter.dev) si versiunile noi (github.com).
 use serde_json::Value;
 use windows::core::*;
 use windows::Win32::Networking::WinHttp::*;

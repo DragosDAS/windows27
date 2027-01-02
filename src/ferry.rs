@@ -69,8 +69,8 @@ impl IDropTarget_Impl for Quay_Impl {
     }
 }
 
-/// Poate deschide fisiere? Cosul si fereastra de sarcini nu.
-fn opens(it: &Item) -> bool { !it.key.starts_with("shell:") && !it.key.to_lowercase().ends_with("taskmgr.exe") && it.name != "Task Manager" }
+/// Poate deschide fisiere? Cosul, calculatorul si fereastra de sarcini nu.
+fn opens(it: &Item) -> bool { !it.key.starts_with("shell:") && !crate::apps::is_calc(&it.key) && !it.key.to_lowercase().ends_with("taskmgr.exe") && it.name != "Task Manager" }
 
 impl App {
     /// `w`: 1 a intrat, 2 s-a miscat, 0 a plecat, 3 a dat drumul; `l`: punctul de pe ecran.

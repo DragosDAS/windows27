@@ -15,6 +15,7 @@ impl App {
         let n = self.sw.cards.len();
         match k {
             Key::Tasks => { if self.menu.on { self.start_close(false) } crate::task::open() }
+            Key::Calc => { if self.menu.on { self.start_close(false) } crate::calc::win::open(true) }
             Key::Clips => self.clips_key(),
             // meniul deschis ramane in poza
             Key::Snip => crate::shot::open(0),
