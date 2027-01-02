@@ -15,7 +15,7 @@ pub fn sample() -> net::Weather {
     let d = [(61, 6., -1., 80), (3, 7., 0., 20), (1, 9., 1., 0), (0, 11., 2., 0), (2, 10., 3., 0), (71, 2., -4., 60), (71, 0., -6., 70)];
     net::Weather {
         now: 3.4, code: 61, day: true, hi: 6., lo: -1., off: 7200,
-        hours: (0..12).map(|i| net::Hour { t: t + i as i64 * 3600, temp: 3.4 + 2.6 * (i as f32 * 0.5).sin(), code: c[i], day: i < 6, rain: [80, 60, 30, 10, 0, 0, 0, 0, 0, 0, 0, 0][i] }).collect(),
+        hours: (0..12).map(|i| net::Hour { t: t + i as i64 * 3600, temp: 3.4 - 2.6 * (i as f32 * 0.5).sin(), code: c[i], day: (7..19).contains(&((t / 3600 + 2 + i as i64) % 24)), rain: [80, 60, 30, 10, 0, 0, 0, 0, 0, 0, 0, 0][i] }).collect(),
         days: d.iter().enumerate().map(|(i, d)| net::Day { t: (t + 7200) / 86400 * 86400 - 7200 + i as i64 * 86400, code: d.0, hi: d.1, lo: d.2, rain: d.3 }).collect(),
     }
 }

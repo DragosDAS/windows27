@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 1.9 MB program.**
+**A better UI & UX for Windows 11, in a 2 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -26,9 +26,15 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
 
-### Dragging files to the dock
+### The dock
 
-Drag a file to the bottom of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
+<img src="docs/dock.jpg" alt="Live previews above the dock, and the dock on the left edge with the weather open" width="100%">
+
+**See before you click.** Rest the mouse on an icon and every window of that app shows up live. Click one to bring it forward, or close it from there.
+
+**Any edge, any size.** The dock can sit at the bottom, at the top, on the left or on the right, and Start, the calendar and the other panels open next to it.
+
+**Drop files on it.** Drag a file to the edge of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
 a moment and the app's window comes to the front, so you can drop it exactly where you want.
 
 ### On every monitor
@@ -45,7 +51,6 @@ It opens from the dock, the Start menu or <kbd>Win</kbd>+<kbd>E</kbd>. Deleting 
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the last change, and you can drag files to and from other programs.
 The right-click menu is drawn by Abur too, and still lists the options your own programs add.
 
-- **Preview with <kbd>Space</kbd>**: pictures, videos, music, text and PDF pages open big, right there. The arrow keys move on to the next file.
 - **Rename several at once**: select them, press <kbd>F2</kbd> and type one name. Each gets its own number and keeps its extension, and one <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.
 - **Folder sizes**: select a folder and the details panel adds up everything inside.
 - **Paste a picture** you copied, and it becomes a PNG file in the folder.
@@ -56,6 +61,12 @@ The right-click menu is drawn by Abur too, and still lists the options your own 
 You can turn each of the last two off on the **Files** page of the settings.
 
 <img src="docs/menu.jpg" alt="The glass right-click menu over a video file" width="70%">
+
+### Previews with Space
+
+<img src="docs/peek.jpg" alt="A picture opened big with Space over the file window" width="100%">
+
+Press <kbd>Space</kbd> on a file and it opens big, right there: pictures, videos, music, text and PDF pages. The arrow keys move on to the next file, and <kbd>Space</kbd> or <kbd>Esc</kbd> closes it.
 
 ### Copying, replacing and deleting
 
@@ -127,7 +138,7 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 
 | | |
 |---|---|
-| Program size | 1.9 MB, one file |
+| Program size | 2 MB, one file |
 | Memory: dock, panel, widgets, Start, Alt+Tab | about 25 MB |
 | Memory: the settings window | about 15 MB, only while it is open |
 | Memory: one file window | about 28 MB, only while it is open |
