@@ -296,7 +296,7 @@ impl App {
             1 => { flip(&mut self.cfg.start, here); self.cfg.save(); if self.menu.on { self.start_again() } }
             2 => { flip(&mut self.cfg.pins, dock); self.cfg.save(); self.refresh() }
             3 => { if let Some(f) = file { sys::reveal(&f) } self.leave(false) }
-            _ => { sys::open("ms-settings:appsfeatures"); self.leave(false) }
+            _ => { crate::setup::uninstall(&name); self.leave(false) }
         }
     }
 

@@ -10,7 +10,7 @@ const CARD_H: f32 = 64.;
 const DISK_H: f32 = 78.;
 const ROW_H: f32 = 40.;
 pub const LABEL: f32 = 44.;
-const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 pub const INK: Col = rgb(0xffffff, 0.95);
 pub const FAINT: Col = rgb(0xffffff, 0.66);
 pub const fn w(a: f32) -> Col { rgb(0xffffff, a) }

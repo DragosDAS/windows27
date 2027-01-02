@@ -101,6 +101,7 @@ pub fn pref_set(i: u8, on: bool) { let mut c = Cfg::load(); match i { 0 => c.sam
 pub fn face(p: &Path, z: (u32, u32)) -> Option<crate::gfx::Pix> { load::thumb(p, z.0.max(z.1) * 2, z, false) }
 pub fn hidden() -> bool { load::hidden_shown().0 }
 pub use load::hidden_set;
+pub use view::{bytes, MON};
 impl Cfg {
     fn file() -> PathBuf {
         // probele nu umbla la setarile omului

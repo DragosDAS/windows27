@@ -45,6 +45,8 @@ sets! {
     // aspect: cat de inchisa e sticla, in procente din cea obisnuita
     Dark = 100, 30, 180; Blur = 1, 0, 1; Accent = 0, 0, 9; Pace = 0, 0, 2;
     Check = 1, 0, 1;
+    // programele instalate: dupa nume, marime sau data
+    AppsBy = 0, 0, 2;
 }
 
 pub const COUNT: usize = ALL.len();

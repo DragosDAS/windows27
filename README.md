@@ -149,8 +149,11 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 - **Sound**: the volume of each app that plays something, who shows the volume keys, and how much each step changes.
 - **Files**: what opens in Abur instead of File Explorer, and how the file window looks.
 - **Look**: accent color, blur, darkness of the glass, and faster or no animations.
+- **Installed apps**: every program on the PC with its size, by name, size or date, and a button to uninstall it. Uninstall in the Start menu brings you straight to that app.
 - **Windows Debloat**: stop the search index, the diagnostic data service, ads and suggestions, and remove the apps that came with Windows. Nothing changes until you click, and every switch can go back.
 - **General**: updates, **Start with Windows**, and a reset for everything. Each page has its own reset too.
+
+<img src="docs/apps.png" alt="The Installed apps page, with made-up programs sorted by size" width="70%">
 
 ## How light is it?
 
