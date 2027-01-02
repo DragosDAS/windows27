@@ -1,5 +1,7 @@
 //! Click dreapta pe desktop, prins inainte sa ajunga la Windows, ca sa apara meniul nostru.
 //! Firul asta traieste doar cat se vede o bucata de desktop: in jocuri si sub ferestre maximizate nu exista.
+//! Carligul ne-ar trezi la fiecare miscare, de sute de ori pe secunda, oriunde ai fi. De aceea il punem abia cand
+//! mouse-ul ajunge pe desktop si il luam cand pleaca; intre timp ne uitam doar din cand in cand unde a ajuns.
 //! Daca restul aplicatiei nu mai raspunde, clicul trece mai departe si vine meniul Windows.
 use crate::{app, keys, sys};
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::*};
@@ -17,6 +19,9 @@ static WHEN: AtomicU32 = AtomicU32::new(0);
 const NONE: i64 = i64::MIN;
 /// Semnul pe apasarile trimise de noi, ca sa nu le prindem tot noi.
 const MARK: usize = 0x4162_7573;
+/// La cate milisecunde ne uitam dupa mouse: cat se misca, si dupa ce sta pe loc de vreo zece secunde.
+const LOOK: u32 = 50;
+const DOZE: u32 = 200;
 
 pub fn pack(p: POINT) -> i64 { (p.y as i64) << 32 | p.x as u32 as i64 }
 pub fn open(l: i64) -> POINT { POINT { x: l as i32, y: (l >> 32) as i32 } }
@@ -31,15 +36,33 @@ pub fn watch(on: bool) {
         let mut m = MSG::default();
         // un fir primeste mesaje abia dupa ce le cere prima data
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
-        let h = GetModuleHandleW(None).and_then(|me| SetWindowsHookExW(WH_MOUSE_LL, Some(hook), Some(me.into()), 0));
-        let _ = tx.send(if h.is_ok() { GetCurrentThreadId() } else { 0 });
-        let h = match h { Ok(h) => h, Err(e) => return crate::log(&format!("mouse: {e}")) };
-        while GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); }
-        let _ = UnhookWindowsHookEx(h);
+        let _ = tx.send(GetCurrentThreadId());
+        let put = || GetModuleHandleW(None).and_then(|me| SetWindowsHookExW(WH_MOUSE_LL, Some(hook), Some(me.into()), 0));
+        let (mut h, mut was, mut still, mut every) = (None, sys::cursor(), 0u32, LOOK);
+        let mut id = SetCoalescableTimer(None, 0, every, None, 10);
+        loop {
+            let p = sys::cursor();
+            let d = (p.x - was.x, p.y - was.y);
+            was = p;
+            still = if d == (0, 0) { still.saturating_add(1) } else { 0 };
+            let now = if still > 10_000 / LOOK { DOZE } else { LOOK };
+            if now != every { every = now; let _ = KillTimer(None, id); id = SetCoalescableTimer(None, 0, every, None, 10) }
+            // sub un mouse care sta se poate inchide o fereastra, deci ne uitam si atunci, dar mai rar
+            if still % 4 == 0 || every == DOZE {
+                // ne uitam si unde va fi pana data viitoare: cine vine repede si da clic pe loc ne gaseste deja acolo
+                let want = AT.load(SeqCst) != NONE || desktop(p) || d != (0, 0) && desktop(ahead(p, d));
+                if want && h.is_none() { h = put().map_err(|e| crate::log(&format!("mouse: {e}"))).ok() }
+                if !want { if let Some(h) = h.take() { let _ = UnhookWindowsHookEx(h); } }
+            }
+            // orice alt mesaj nu e al nostru; cu carligul pus, asteptarea asta e si locul in care raspunde
+            while { if !GetMessageW(&mut m, None, 0, 0).as_bool() { if let Some(h) = h { let _ = UnhookWindowsHookEx(h); } let _ = KillTimer(None, id); return } m.message != WM_TIMER } {}
+        }
     });
     TID.store(rx.recv().unwrap_or(0), SeqCst);
 }
 
+/// Unde ajunge mouse-ul daca isi pastreaza viteza, cu ceva in plus.
+fn ahead(p: POINT, d: (i32, i32)) -> POINT { POINT { x: p.x + d.0 * 3 / 2, y: p.y + d.1 * 3 / 2 } }
 unsafe extern "system" fn hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     let m = &*(l.0 as *const MSLLHOOKSTRUCT);
     if n == 0 && m.dwExtraInfo != MARK && take(w.0 as u32, m.pt, m.time) { LRESULT(1) } else { CallNextHookEx(None, n, w, l) }
