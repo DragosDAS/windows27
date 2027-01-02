@@ -46,7 +46,6 @@ pub const AUMID: &str = "Abur.Fisiere";
 const A_BOX: u32 = WM_APP + 1;
 const A_FIT: u32 = WM_APP + 2;
 /// din dock: redeschide-te; `w` e mijlocul iconitei, pe orizontala
-pub const A_RISE: u32 = WM_APP + 6;
 #[cfg(feature = "probe")]
 const A_TEST: u32 = WM_APP + 9;
 const RAD: f32 = 26.;
@@ -63,7 +62,6 @@ const T_LATE: usize = 5;
 const T_TIDY: usize = 6;
 const T_WORK: usize = 7;
 const T_BYE: usize = 8;
-const T_RISE: usize = 9;
 const T_ASK: usize = 10;
 const T_SUM: usize = 11;
 const T_PEEK: usize = 12;
@@ -100,7 +98,7 @@ pub fn pref_set(i: u8, on: bool) { let mut c = Cfg::load(); match i { 0 => c.sam
 /// Poza mica a unui fisier, taiata la marimea ceruta.
 pub fn face(p: &Path, z: (u32, u32)) -> Option<crate::gfx::Pix> { load::thumb(p, z.0.max(z.1) * 2, z, false) }
 pub fn hidden() -> bool { load::hidden_shown().0 }
-pub use load::hidden_set;
+pub use load::{hidden_set, mmss};
 pub use view::{bytes, MON};
 impl Cfg {
     fn file() -> PathBuf {
@@ -221,7 +219,7 @@ fn bin_front() -> bool {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let _ = GetWindowPlacement(h, &mut p);
             let mid = (p.rcNormalPosition.left + p.rcNormalPosition.right) / 2;
-            SendMessageTimeoutW(h, A_RISE, WPARAM(mid as u16 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+            crate::grow::open(h, mid);
         }
         sys::front(h);
         true
@@ -334,8 +332,6 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
         Ok(())
     }
 }
-/// Fara animatiile Windows, cat o facem noi.
-unsafe fn still(h: HWND, on: bool) { let v = BOOL::from(on); let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4); }
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 /// Unde se deschide: unde ai lasat-o ultima data, putin mutata daca mai e una deschisa acolo.
 fn place(c: &Cfg) -> ([i32; 4], f32) {
@@ -361,6 +357,7 @@ fn place(c: &Cfg) -> ([i32; 4], f32) {
 
 // ---------- mesajele ferestrei ----------
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = crate::grow::on(h, m, w, &|f| { with(|t| f(&t.g, &t.gl)); }) { return r }
     match m {
         // toata fereastra e continut; rama o desenam noi
         WM_NCCALCSIZE if w.0 != 0 => {
@@ -376,16 +373,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let s = windows::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) as f32 / 96.;
             (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (760. * s) as i32, y: (440. * s) as i32 };
             return LRESULT(0);
-        }
-        // Dockul ne redeschide: crestem singuri din iconita lui, cu sticla adevarata de la inceput. Animatia Windows
-        // ar avea in spate doar tapetul si la sfarsit s-ar schimba brusc.
-        A_RISE => {
-            still(h, true);
-            with(|f| { let _ = f.gl.body.StopAnimation(h!("Opacity")); let _ = f.gl.body.SetOpacity(0.); });
-            let _ = ShowWindow(h, SW_RESTORE);
-            with(|f| { f.fit(); f.rise(w.0 as u16 as i16 as i32) });
-            SetTimer(Some(h), T_RISE, 320, None);
-            return LRESULT(1);
         }
         WM_NCACTIVATE => return LRESULT(1),
         WM_NCPAINT => return LRESULT(0),
@@ -520,10 +507,6 @@ impl Files {
             if l.panel.is_some() && self.count() > 0 { self.panel_ask() }
             if IsWindowVisible(self.h).as_bool() { self.shade.fit(self.h); self.shade.show(&self.g, !z); self.small_follow() }
         }
-    }
-    fn rise(&self, x: i32) {
-        let b = self.gl.rect();
-        let _ = self.gl.zoom(&self.g, true, 230, ((x - b.left) as f32 / (b.right - b.left).max(1) as f32, 1.), 0.5, 0.25);
     }
     fn place_view(&self) {
         let (l, s) = (self.lay(), self.gl.s);
@@ -1502,7 +1485,6 @@ impl Files {
                 T_WORK => self.work(),
                 T_BYE => self.bye(),
                 T_ASK => self.ask_tick(),
-                T_RISE => { let _ = KillTimer(Some(self.h), T_RISE); still(self.h, false) }
                 T_TIDY => { let _ = KillTimer(Some(self.h), T_TIDY); self.thin(60); self.g.tidy(); crate::mem("fisiere curatat"); sys::trim() }
                 _ => {}
             }

@@ -233,6 +233,10 @@ fn painter(px: i32) -> Sender<Vec<String>> {
 }
 
 // ---------- oprirea ----------
+/// Merge programul cu numele asta?
+pub fn runs(exe: &str) -> bool { read(&mut vec![]).iter().any(|p| p.image.eq_ignore_ascii_case(exe)) }
+/// Opreste toate procesele cu numele asta. Le cheama doar un buton apasat de tine.
+pub fn end(exe: &str) { for p in read(&mut vec![]).iter().filter(|p| p.image.eq_ignore_ascii_case(exe)) { stop(p); } }
 /// Oprim chiar procesul pe care l-ai vazut, nu altul care i-a luat intre timp numarul.
 fn stop(p: &Proc) -> bool {
     unsafe {
@@ -344,6 +348,7 @@ fn run() -> Result<()> {
 }
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = crate::grow::on(h, m, w, &|f| { with(|t| f(&t.g, &t.gl)); }) { return r }
     match m {
         // toata fereastra e continut; rama o desenam noi
         WM_NCCALCSIZE if w.0 != 0 => {

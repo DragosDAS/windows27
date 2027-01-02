@@ -240,6 +240,7 @@ impl Save {
 
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = crate::grow::on(h, m, w, &|f| { with(|t| f(&t.g, &t.gl)); }) { return r }
     match m {
         // toata fereastra e continut; rama o desenam noi
         WM_NCCALCSIZE if w.0 != 0 => {

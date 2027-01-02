@@ -134,7 +134,7 @@ impl App {
         let px = |a: R| R { x: (a.x * s).round(), y: (a.y * s).round(), w: (a.w * s).round(), h: (a.h * s).round() };
         self.sw.pics = None;
         match Pics::new(self.pics, 0, if first { FADE } else { 0 }) {
-            Ok(mut p) => { for c in &mut self.sw.cards { c.seen = !(sys::class_of(c.h) == "AburFisiere" && unsafe { IsIconic(c.h).as_bool() }) && p.add(c.h, px(c.v), 7. * s) } p.done(); self.sw.pics = Some(p) }
+            Ok(mut p) => { for c in &mut self.sw.cards { c.seen = !(crate::grow::ours(c.h) && unsafe { IsIconic(c.h).as_bool() }) && p.add(c.h, px(c.v), 7. * s) } p.done(); self.sw.pics = Some(p) }
             Err(e) => crate::log(&format!("alt+tab: {e}")),
         }
         self.switch_ring(false);

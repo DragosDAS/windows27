@@ -16,6 +16,17 @@ static ALL: Mutex<Vec<Tag>> = Mutex::new(vec![]);
 const PROP: PCWSTR = w!("TaskbandHWND");
 /// ITaskbarList3::SetOverlayIcon: fereastra si pictograma, 0 cand semnul pleaca.
 const OVER: u32 = WM_USER + 79;
+/// ITaskbarList3::SetProgressValue: cate parti din 65534 sunt gata.
+const PART: u32 = WM_USER + 64;
+/// ITaskbarList3::SetProgressState: 0 nimic, 1 nu se stie cat, 2 merge, 4 a dat gres, 8 pe pauza.
+const STATE: u32 = WM_USER + 65;
+/// Cat e gata din ce face o fereastra: o descarcare, o copiere, o randare.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Run { pub h: isize, pid: u32, pub part: f32, pub how: How }
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum How { #[default] Going, Busy, Failed, Paused }
+static RUNS: Mutex<Vec<Run>> = Mutex::new(vec![]);
+pub fn runs() -> Vec<Run> { RUNS.lock().unwrap().clone() }
 /// Mai mare de atat nu se deseneaza niciodata.
 const SIDE: u32 = 48;
 
@@ -37,20 +48,45 @@ pub fn tidy() -> bool {
     let mut v = ALL.lock().unwrap();
     let n = v.len();
     v.retain(alive);
-    if v.len() == n { return false }
-    save(&v);
-    true
+    let less = v.len() != n;
+    if less { save(&v) }
+    drop(v);
+    let mut v = RUNS.lock().unwrap();
+    let n = v.len();
+    v.retain(|r| owner(r.h) == r.pid);
+    less || v.len() != n
 }
 fn owner(h: isize) -> u32 { let mut pid = 0; unsafe { GetWindowThreadProcessId(HWND(h as _), Some(&mut pid)); } pid }
 fn alive(t: &Tag) -> bool { owner(t.h) == t.pid }
 
 unsafe extern "system" fn band(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m < WM_USER { return DefWindowProcW(h, m, w, l) }
-    if m == OVER { put(w.0 as isize, l.0) }
+    match m { OVER => put(w.0 as isize, l.0), PART => run(w.0 as isize, Some(l.0 as u32 as f32 / 65534.), None), STATE => run(w.0 as isize, None, Some(l.0 as u32)), _ => {} }
     let Some(t) = sys::taskbar().map(|b| GetPropW(b, PROP)).filter(|t| !t.is_invalid()) else { return LRESULT(0) };
     let mut r = 0usize;
     SendMessageTimeoutW(HWND(t.0), m, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, Some(&mut r));
     LRESULT(r as isize)
+}
+/// Unele programe trimit de zeci de ori pe secunda: spunem mai departe doar cand se schimba ceva ce se vede.
+unsafe fn run(h: isize, part: Option<f32>, state: Option<u32>) {
+    let mut v = RUNS.lock().unwrap();
+    let at = v.iter().position(|r| r.h == h);
+    let was = at.map(|i| v[i]);
+    let Some(new) = next(was.map(|r| (r.part, r.how)), part, state) else { if let Some(i) = at { v.remove(i); drop(v); app::post(app::Ui::Runs) } return };
+    if was.is_some_and(|r| r.how == new.1 && (r.part - new.0).abs() < 0.01 && !(new.0 >= 1. && r.part < 1.)) { return }
+    let r = Run { h, pid: was.map_or_else(|| owner(h), |r| r.pid), part: new.0, how: new.1 };
+    if r.pid == 0 { return }
+    match at { Some(i) => v[i] = r, None => v.push(r) }
+    drop(v);
+    app::post(app::Ui::Runs);
+}
+/// Ce urmeaza dupa un mesaj; `None`: nu mai e nimic de aratat.
+fn next(was: Option<(f32, How)>, part: Option<f32>, state: Option<u32>) -> Option<(f32, How)> {
+    let (p, how) = was.unwrap_or_default();
+    // un numar trimis cand nu se stia cat mai e inseamna ca acum se stie
+    if let Some(n) = part { return Some((n.clamp(0., 1.), if how == How::Busy { How::Going } else { how })) }
+    let how = match state? { 1 => How::Busy, 2 => How::Going, 4 => How::Failed, 8 => How::Paused, _ => return None };
+    Some((p, how))
 }
 /// Pictograma e a aplicatiei, care o sterge imediat ce raspundem: o copiem acum.
 unsafe fn put(h: isize, icon: isize) {
@@ -126,6 +162,17 @@ mod tests {
         assert_eq!(read(&b[..b.len() - 1]).len(), 1);
         assert_eq!(read(&[]).len(), 0);
         assert_eq!(read(&[255; 64]).len(), 0);
+    }
+    #[test] fn progress_follows_the_app() {
+        let n = |w, p, s| next(w, p, s);
+        assert_eq!(n(None, Some(0.37), None), Some((0.37, How::Going)));
+        assert_eq!(n(None, None, Some(1)), Some((0., How::Busy)));
+        assert_eq!(n(Some((0., How::Busy)), Some(0.2), None), Some((0.2, How::Going)));
+        // pe pauza ramane pe pauza, chiar daca mai vine un numar
+        assert_eq!(n(Some((0.5, How::Paused)), Some(0.51), None), Some((0.51, How::Paused)));
+        assert_eq!(n(Some((0.5, How::Paused)), None, Some(2)), Some((0.5, How::Going)));
+        assert_eq!(n(Some((1., How::Going)), None, Some(0)), None);
+        assert_eq!(n(None, None, Some(0)), None);
     }
     #[test] fn big_pictures_are_made_small() {
         let p = small(one(256, 256, 120), SIDE);

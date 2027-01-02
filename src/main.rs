@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, non_upper_case_globals)]
-mod app; mod apps; mod badge; mod boot; mod calc; mod clip; mod edit; mod files; mod gfx; mod keys; mod lean; mod media; mod menu; mod mouse; mod net; mod opts; mod prog; mod qr; mod screen; mod setup; mod shot; mod sound; mod stats; mod sys; mod task; mod tools; mod tray; mod update;
+mod app; mod apps; mod badge; mod boot; mod calc; mod clip; mod cmd; mod desks; mod edit; mod files; mod gear; mod gfx; mod grab;
+mod grow; mod keys; mod lean; mod media; mod menu; mod mouse; mod net; mod ocr; mod opts; mod ram; mod text; mod prog; mod qr; mod screen; mod setup; mod shot; mod sound; mod stats; mod sys; mod task; mod tools; mod tray; mod update;
 use std::io::Write;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -31,7 +32,7 @@ pub fn mem(s: &str) {
 pub fn mem(_: &str) {}
 fn main() {
     let a = files::route(std::env::args().collect());
-    if apps::helper(&a) || files::desk::main(&a) || files::main(&a) || lean::main(&a) || task::main(&a) || shot::main(&a) || setup::main(&a) || calc::win::main(&a) { return }
+    if apps::helper(&a) || files::desk::main(&a) || files::main(&a) || lean::main(&a) || task::main(&a) || shot::main(&a) || setup::main(&a) || ram::main(&a) || calc::win::main(&a) { return }
     // proba izolata: cat ocupa un proces gol cu fereastra, cu RivaTuner pornit
     #[cfg(feature = "probe")]
     if a.get(1).is_some_and(|x| x == "--mem") {

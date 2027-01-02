@@ -315,7 +315,7 @@ pub fn reveal(p: &str) {
     unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
     let _ = me(&["--arata".into(), p.into()]).spawn();
 }
-fn is_app(h: HWND) -> bool {
+pub fn is_app(h: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() { return false }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;

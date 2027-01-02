@@ -25,12 +25,12 @@ const SORT: isize = -2;
 const SIZES: [(&str, i32); 3] = [("Large icons", 96), ("Medium icons", 48), ("Small icons", 32)];
 const SORTS: [(&str, PROPERTYKEY); 4] = [("Name", PKEY_ItemNameDisplay), ("Size", PKEY_Size), ("Item type", PKEY_ItemTypeText), ("Date modified", PKEY_DateModified)];
 
-struct Desk { s: IShellView, v: IFolderView2, h: HWND }
+struct Desk { v: IFolderView2, h: HWND }
 impl Desk {
     unsafe fn find() -> Result<Desk> {
         let b: IShellBrowser = site()?.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
         let s = b.QueryActiveShellView()?;
-        Ok(Desk { h: s.GetWindow()?, v: s.cast()?, s })
+        Ok(Desk { h: s.GetWindow()?, v: s.cast()? })
     }
     /// Alege iconita de sub mouse, daca nu e deja aleasa.
     unsafe fn pick(&self, i: i32) {
@@ -83,6 +83,9 @@ impl Desk {
         v.extend([gap(), t(23, "Auto arrange icons", f & FWF_AUTOARRANGE.0 as u32 != 0), t(24, "Align icons to grid", f & FWF_SNAPTOGRID.0 as u32 != 0), gap(), t(25, "Show desktop icons", self.shown())]);
         v
     }
+    /// Pe calea tastei F5, ca s-o faca Explorer singur, nu in numele unui proces care tocmai se inchide. Cu iconitele
+    /// ascunse n-are ce arata, iar Explorer a ramas odata cu incarcarea la mijloc si cu cursorul de asteptare pe tot desktopul.
+    unsafe fn again(&self) { if self.shown() { let _ = PostMessageW(Some(self.h), WM_COMMAND, WPARAM(0x7103), LPARAM(0)); } }
     unsafe fn shown(&self) -> bool { FindWindowExW(Some(self.h), None, w!("SysListView32"), None).is_ok_and(|l| IsWindowVisible(l).as_bool()) }
     unsafe fn arrange(&self, n: usize) {
         let turn = |f: FOLDERFLAGS| self.v.SetCurrentFolderFlags(f.0 as u32, self.flags() ^ f.0 as u32);
@@ -190,7 +193,7 @@ unsafe fn show(d: &Lazy, g: &Gfx, own: HWND, at: POINT, i: Option<i32>, v: Vec<P
             gap(), row(3, "Display settings", '\u{E7F4}', ""), row(4, "Personalize", '\u{E771}', "")];
         let was = listed(&dir);
         match ops::menu_with(draw, own, at, &[], Path::new(ops::DESK), m, false, &|k| d.as_ref().map_or(vec![], |d| d.sub(k))) {
-            Some(0) => if let Some(d) = &**d { let _ = d.s.Refresh(); },
+            Some(0) => if let Some(d) = &**d { d.again() },
             Some(1) => match ops::new_dir(&dir) { Ok(p) => if let Some(d) = &**d { d.name_new(&p, at) }, Err(e) => crate::log(&format!("desktop: {e}")) },
             Some(2) => { ops::verb(own, &[], Path::new(ops::DESK), "paste"); return true }
             Some(n @ 3..=4) => crate::setup::open(if n == 3 { "display" } else { "personalize" }),

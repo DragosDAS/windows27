@@ -23,12 +23,7 @@ impl App {
             let Some((to, full)) = sys::landing(h) else { return sys::activate(h) };
             // fara iconita in dock creste din marginea pe care sta el
             let from = home(h).unwrap_or_else(|| { let ((x, y), (cx, cy)) = (self.side.out(), ((to.left + to.right) as f32 / 2., (to.top + to.bottom) as f32 / 2.)); let p = (cx + x * ((to.right - to.left) as f32 / 2. - 20.), cy + y * ((to.bottom - to.top) as f32 / 2. - 20.)); RECT { left: p.0 as i32 - 20, top: p.1 as i32 - 20, right: p.0 as i32 + 20, bottom: p.1 as i32 + 20 } });
-            // Minimizata, fereastra noastra de fisiere are in Windows doar o imagine de 160x28. Creste singura.
-            if sys::class_of(h) == "AburFisiere" {
-                let mut ok = 0;
-                SendMessageTimeoutW(h, crate::files::A_RISE, WPARAM(mid(from).x as i16 as u16 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 250, Some(&mut ok));
-                return sys::activate(h);
-            }
+            if crate::grow::ours(h) { crate::grow::open(h, mid(from).x); return sys::activate(h) }
             let all = RECT { left: to.left.min(from.left), top: to.top.min(from.top), right: to.right.max(from.right), bottom: to.bottom.max(from.bottom) };
             let _ = SetWindowPos(self.air, Some(self.bays[self.bay_at(mid(to))].dock.hwnd), all.left, all.top, all.right - all.left, all.bottom - all.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let px = |a: RECT| r((a.left - all.left) as f32, (a.top - all.top) as f32, (a.right - a.left) as f32, (a.bottom - a.top) as f32);

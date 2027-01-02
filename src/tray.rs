@@ -15,15 +15,24 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Default, PartialEq)]
 struct Id { h: isize, uid: u32, guid: [u8; 16] }
 #[derive(Clone, Default)]
-struct Ico { id: Id, msg: u32, ver: u32, tip: String, hidden: bool, icon: isize }
-/// Ce ajunge la desen.
-pub struct Shown { id: Id, pub tip: String, pub pix: Option<Pix> }
+struct Ico { id: Id, /** numele programului, fara folder: la fiecare versiune noua folderul poate fi altul */ exe: String, msg: u32, ver: u32, tip: String, hidden: bool, icon: isize }
+/// Ce ajunge la desen. `key`: cum o recunoastem si dupa o repornire.
+#[derive(Clone)]
+pub struct Shown { id: Id, pub key: String, pub tip: String, pub pix: Option<Pix> }
+impl Shown { pub fn is(&self, o: &Shown) -> bool { same(&self.id, &o.id) } }
 
 static ALL: Mutex<Vec<Ico>> = Mutex::new(vec![]);
 static EARLY: AtomicIsize = AtomicIsize::new(0);
 static WND: AtomicIsize = AtomicIsize::new(0);
 /// Lista e pe ecran, deci schimbarile trebuie desenate.
 pub static OPEN: AtomicBool = AtomicBool::new(false);
+/// Cele tinute in dock: si schimbarile lor trebuie desenate.
+static KEEP: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Am spus deja ca s-a schimbat ceva, iar dockul inca nu s-a uitat.
+static TOLD: AtomicBool = AtomicBool::new(false);
+pub fn keep(v: &[String]) { *KEEP.lock().unwrap() = v.to_vec() }
+pub fn heard() { TOLD.store(false, SeqCst) }
+fn kept(exe: &str) -> bool { KEEP.lock().unwrap().iter().any(|k| k.split('|').next() == Some(exe)) }
 /// Unde s-a dat ultimul clic: acolo isi deschid unele aplicatii fereastra.
 static LAST: Mutex<(Option<Id>, POINT)> = Mutex::new((None, POINT { x: 0, y: 0 }));
 
@@ -115,6 +124,7 @@ unsafe fn take(b: &[u8]) -> bool {
     { let mut pid = 0; GetWindowThreadProcessId(HWND(id.h as _), Some(&mut pid)); crate::log(&format!("T op={op} f={f:x} pid={pid} h={:x} uid={} icon={:x} g={}", id.h, id.uid, u(b, 28), id.guid != [0; 16])) }
     let mut v = ALL.lock().unwrap();
     let at = v.iter().position(|i| same(&i.id, &id));
+    let mut exe = String::new();
     let ok = match (op, at) {
         (0 | 1, at) => {
             // o modificare pentru ceva nevazut inca e buna daca spune si cum raspundem la clic
@@ -122,6 +132,8 @@ unsafe fn take(b: &[u8]) -> bool {
             let n = at.unwrap_or_else(|| { v.push(Ico { id: id.clone(), ..Default::default() }); v.len() - 1 });
             let i = &mut v[n];
             if id.h != 0 { i.id.h = id.h; i.id.uid = id.uid }
+            if i.exe.is_empty() { i.exe = program(i.id.h) }
+            exe = i.exe.clone();
             if f & 1 != 0 { i.msg = u(b, 24) }
             if f & 2 != 0 {
                 if i.icon != 0 { let _ = DestroyIcon(HICON(i.icon as _)); }
@@ -131,13 +143,58 @@ unsafe fn take(b: &[u8]) -> bool {
             if f & 8 != 0 && u(b, 292) & 1 != 0 { i.hidden = u(b, 288) & 1 != 0 }
             true
         }
-        (2, Some(n)) => { let i = v.remove(n); if i.icon != 0 { let _ = DestroyIcon(HICON(i.icon as _)); } true }
+        (2, Some(n)) => { let i = v.remove(n); exe = i.exe; if i.icon != 0 { let _ = DestroyIcon(HICON(i.icon as _)); } true }
         (4, Some(n)) => { v[n].ver = u(b, 808); true }
         _ => false,
     };
     drop(v);
-    if ok && op < 3 && OPEN.load(SeqCst) { app::post(app::Ui::Tray) }
+    if ok && op < 3 && (OPEN.load(SeqCst) || kept(&exe)) && !TOLD.swap(true, SeqCst) { app::post(app::Ui::Tray) }
     ok
+}
+/// Programul unei pictograme, doar numele lui.
+fn program(h: isize) -> String {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(h as _), Some(&mut pid)); }
+    let p = sys::exe_of(pid);
+    p.rsplit('\\').next().unwrap_or("").to_lowercase()
+}
+fn key(i: &Ico) -> String {
+    if i.id.guid == [0; 16] { format!("{}|{}", i.exe, i.id.uid) } else { format!("{}|{}", i.exe, i.id.guid.iter().map(|b| format!("{b:02x}")).collect::<String>()) }
+}
+/// Care dintre cele tinute in dock sunt acum pornite, in ordinea lor. Unele programe isi schimba numarul pictogramei la
+/// fiecare pornire: daca au una singura, tot aceea e.
+pub fn near(keys: &[String]) -> Vec<(String, Shown)> {
+    let all = list();
+    let at = pair(keys, &all.iter().map(|s| s.key.as_str()).collect::<Vec<_>>());
+    at.into_iter().zip(keys).filter_map(|(i, k)| Some((k.clone(), all[i?].clone()))).collect()
+}
+fn pair(keys: &[String], all: &[&str]) -> Vec<Option<usize>> {
+    let exe = |k: &str| k.split('|').next().unwrap_or("").to_string();
+    let mut v: Vec<Option<usize>> = keys.iter().map(|k| all.iter().position(|a| a == k)).collect();
+    for (n, k) in keys.iter().enumerate() {
+        if v[n].is_some() { continue }
+        let mine: Vec<usize> = (0..all.len()).filter(|i| exe(all[*i]) == exe(k)).collect();
+        if let [i] = mine[..] { if !v.contains(&Some(i)) { v[n] = Some(i) } }
+    }
+    v
+}
+/// Ferestrele de pe ecran, ca sa stim dupa aceea ce a aparut.
+pub fn seen() -> Vec<isize> {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL { if IsWindowVisible(h).as_bool() { (*(l.0 as *mut Vec<isize>)).push(h.0 as isize) } TRUE }
+    let mut v: Vec<isize> = vec![];
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)); }
+    v
+}
+/// E deschis meniul pictogramei? Poate fi cel din Windows sau o fereastra mica a ei, aparuta langa locul clicului.
+pub fn menu(was: &[isize], p: POINT) -> Option<isize> {
+    seen().into_iter().filter(|h| !was.contains(h)).find(|h| unsafe {
+        let (h, mut r, mut pid) = (HWND(*h as _), RECT::default(), 0);
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() || GetWindowRect(h, &mut r).is_err() { return false }
+        if sys::class_of(h) == "#32768" { return true }
+        let (w, t) = (r.right - r.left, r.bottom - r.top);
+        w > 20 && t > 20 && w < 700 && p.x >= r.left - 16 && p.x <= r.right + 16 && p.y >= r.top - 16 && p.y <= r.bottom + 16
+    })
 }
 /// "Unde e pictograma mea?" -> unde ai dat clic.
 fn place(b: &[u8]) -> Option<LRESULT> {
@@ -153,7 +210,7 @@ pub fn list() -> Vec<Shown> {
     let mut v = ALL.lock().unwrap();
     // aplicatiile cazute nu isi mai sterg singure pictograma
     v.retain(|i| unsafe { let ok = IsWindow(Some(HWND(i.id.h as _))).as_bool(); if !ok && i.icon != 0 { let _ = DestroyIcon(HICON(i.icon as _)); } ok });
-    v.iter().filter(|i| !i.hidden && i.icon != 0).map(|i| Shown { id: i.id.clone(), tip: i.tip.replace("\r", "").replace('\n', "  ·  ").trim().to_string(), pix: unsafe { crate::apps::from_icon(HICON(i.icon as _)) } }).collect()
+    v.iter().filter(|i| !i.hidden && i.icon != 0).map(|i| Shown { id: i.id.clone(), key: key(i), tip: i.tip.replace("\r", "").replace('\n', "  ·  ").trim().to_string(), pix: unsafe { crate::apps::from_icon(HICON(i.icon as _)) } }).collect()
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Click { Left, Double, Right }
@@ -175,5 +232,21 @@ pub fn click(s: &Shown, c: Click) {
             Click::Double => { send(WM_LBUTTONDBLCLK); send(WM_LBUTTONUP) }
             Click::Right => { send(WM_RBUTTONDOWN); send(WM_RBUTTONUP); if i.ver >= 3 { send(WM_CONTEXTMENU) } }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn kept_icons_are_found_again() {
+        let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // aceeasi, oriunde ar fi in lista
+        assert_eq!(pair(&k(&["steam.exe|1", "a.exe|7"]), &["x.exe|1", "a.exe|7", "steam.exe|1"]), [Some(2), Some(1)]);
+        // alt numar dupa repornire, dar e singura a programului
+        assert_eq!(pair(&k(&["chat.exe|3"]), &["chat.exe|9", "x.exe|3"]), [Some(0)]);
+        // doua ale aceluiasi program: nu ghicim
+        assert_eq!(pair(&k(&["p.exe|3"]), &["p.exe|1", "p.exe|2"]), [None]);
+        // una tinuta de doua ori, sau un program oprit
+        assert_eq!(pair(&k(&["p.exe|1", "p.exe|5", "gone.exe|1"]), &["p.exe|1"]), [Some(0), None, None]);
     }
 }

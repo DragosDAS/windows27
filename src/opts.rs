@@ -27,19 +27,23 @@ sets! {
     // 0 se ascunde sub ferestre, 1 e mereu la vedere, 2 e mereu ascuns; asteptarile sunt in milisecunde
     Hide = 0, 0, 2; Wait = 90, 0, 1000; Over = 1, 0, 1; Mons = 0, 0, 1;
     BStart = 1, 0, 1; BFind = 1, 0, 1; BTray = 1, 0, 1; BSound = 1, 0, 1; BClock = 1, 0, 1;
+    // desktopurile virtuale, limba tastaturii, bateria (cu procente, fara ele, deloc), pictogramele trase langa ceas
+    BDesk = 0, 0, 1; BLang = 1, 0, 1; BBatt = 0, 0, 2; Near = 1, 0, 1; Run = 1, 0, 1; Glow = 1, 0, 1;
     Mark = 0, 0, 2; Running = 1, 0, 1; Again = 1, 0, 1; Middle = 0, 0, 2; Bounce = 1, 0, 1; Call = 1, 0, 1; Badge = 0, 0, 2; Wheel = 1, 0, 1; Drop = 1, 0, 1;
     // ferestrele de deasupra iconitei
-    Hover = 1, 0, 1; HoverWait = 320, 0, 1500; HoverSize = 1, 0, 2; Names = 1, 0, 1;
+    Hover = 1, 0, 1; HoverWait = 320, 0, 1500; HoverSize = 1, 0, 2; HoverPlay = 1, 0, 1; Names = 1, 0, 1;
     // ceas si vreme
     H12 = 0, 0, 1; Date = 0, 0, 4; Week = 0, 0, 1; Fahr = 0, 0, 1; Sky = 1, 0, 1;
     // desktop
     Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Desk = 1, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
     // Start si cautare
-    Win = 1, 0, 1; Dirs = 1, 0, 1; Face = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Calc = 1, 0, 1; CalcLog = 1, 0, 1; Rates = 1, 0, 1; Engine = 0, 0, 2;
+    Win = 1, 0, 1; Dirs = 1, 0, 1; Face = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InDrives = 1, 0, 1; InCmds = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Calc = 1, 0, 1; CalcLog = 1, 0, 1; Rates = 1, 0, 1; Engine = 0, 0, 2;
     // panoul ascuns
     Panel = 1, 0, 1; PanelWait = 160, 0, 1000; PanelEdge = 0, 0, 1; PanelTab = 0, 0, 3;
+    // salvat video: cum (cel mai bun, 1080p, doar sunetul, coperta), pentru Premiere, unde, linkul luat singur, vestea la sfarsit
+    Vid = 0, 0, 3; VidPrem = 0, 0, 1; VidTo = 0, 0, 2; VidClip = 1, 0, 1; VidSay = 1, 0, 1;
     // taste si sunet
-    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; WinV = 1, 0, 1; Snip = 1, 0, 1; PrtSc = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
+    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; WinV = 1, 0, 1; Snip = 1, 0, 1; PrtSc = 1, 0, 1; Ocr = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
     // fisiere
     Folders = 1, 0, 1; Picker = 1, 0, 1; Bin = 1, 0, 1; Tabs = 1, 0, 1;
     // aspect: cat de inchisa e sticla, in procente din cea obisnuita
@@ -47,6 +51,8 @@ sets! {
     Check = 1, 0, 1;
     // programele instalate: dupa nume, marime sau data
     AppsBy = 0, 0, 2;
+    // luminile de pe memorie: jocul, culorile, la intamplare, directia, viteza, luminozitatea
+    Ram = 4, 0, 11; RamA = 0x00a2ff, 0, 0xffffff; RamB = 0xff2bd6, 0, 0xffffff; RamRandom = 0, 0, 1; RamWay = 1, 0, 3; RamSpeed = 1, 0, 2; RamLevel = 100, 10, 100;
 }
 
 pub const COUNT: usize = ALL.len();

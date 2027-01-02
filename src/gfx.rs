@@ -66,6 +66,11 @@ pub enum Al { L, C, R }
 #[derive(Clone)]
 pub struct Pix { pub w: u32, pub h: u32, pub data: Vec<u8> }
 
+/// Cum scrie Windows pe un ecran: cat se subtiaza literele deschise, cat se ingroasa cele inchise si marginile lor
+/// (0 gri, 1 colorate cu rosu in stanga, 2 cu albastru in stanga).
+#[derive(Clone, Copy)]
+pub struct Print { pub gamma: f32, pub dark: f32, pub edge: u8 }
+
 pub struct Gfx {
     pub comp: Compositor,
     dev: CompositionGraphicsDevice,
@@ -201,7 +206,7 @@ const CW: f32 = 32.;
 const CH: f32 = 16.;
 /// Cand s-a umplut, o luam de la capat.
 fn room<T>(m: &mut HashMap<u64, T>, most: usize) -> &mut HashMap<u64, T> { if m.len() >= most { m.clear() } m }
-fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b).wrapping_mul(0x9E37_79B9_7F4A_7C15); x ^ x >> 29 }
+pub fn mix(a: u64, b: u64) -> u64 { let x = (a ^ b).wrapping_mul(0x9E37_79B9_7F4A_7C15); x ^ x >> 29 }
 fn key(k: u64, v: &[f32]) -> u64 { v.iter().fold(k, |h, x| mix(h, x.to_bits() as u64)) }
 fn key_of(k: u64, b: &[u8]) -> u64 {
     let c = b.chunks_exact(8);
@@ -276,6 +281,25 @@ impl Ctx<'_> {
         self.within(a, key(2, &a.bits()), || {
             if self.dry() { return f() }
             unsafe { self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED); f(); self.dc.PopAxisAlignedClip(); }
+        })
+    }
+    /// Textul scris de `f` arata ca pe un ecran reglat asa. Sub el trebuie sa fie ceva plin, fara transparenta.
+    pub fn print(&self, a: R, p: Print, f: impl FnOnce()) {
+        self.within(a, key(14, &[p.gamma, p.dark, p.edge as f32]), || {
+            if self.dry() { return f() }
+            let side = [DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_PIXEL_GEOMETRY_RGB, DWRITE_PIXEL_GEOMETRY_BGR][p.edge.min(2) as usize];
+            let how = self.g.dw.cast::<IDWriteFactory1>().and_then(|w| unsafe { w.CreateCustomRenderingParams(p.gamma, p.dark, p.dark, 1., side, DWRITE_RENDERING_MODE_DEFAULT) });
+            let Ok(how) = how else { return f() };
+            unsafe {
+                self.dc.SetTextRenderingParams(&how);
+                // marginile colorate se pot scrie numai peste ceva fara transparenta: un strat care pleaca de la ce e deja desenat
+                let q = D2D1_LAYER_PARAMETERS1 { contentBounds: a.d2d(), maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED, maskTransform: Matrix3x2::identity(), opacity: 1., layerOptions: D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND | D2D1_LAYER_OPTIONS1_IGNORE_ALPHA, ..Default::default() };
+                if p.edge > 0 { self.dc.PushLayer(&q, None); self.dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE) }
+                f();
+                if p.edge > 0 { self.dc.PopLayer() }
+                self.dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                self.dc.SetTextRenderingParams(None);
+            }
         })
     }
     /// Tot ce deseneaza `f`, cu opacitatea `k`.
@@ -1123,6 +1147,25 @@ impl Drop for Pics {
 mod tests {
     use super::*;
     fn map(v: &[(R, u64)]) -> Map { let mut m = Map::new(640., 480.); for (a, k) in v { m.add(*a, *k) } m }
+    #[test] fn sample_text_follows_the_choices() {
+        // MacType ar scrie el in locul Windows-ului
+        if unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("MacType64.Core.dll")).is_ok() } && std::env::var_os("MACTYPE_FORCE_EXCLUDE").is_none() { return }
+        let g = Gfx::new().unwrap();
+        let go = |page: u32, ink: u32, p: Print| {
+            let a = r(4., 4., 292., 32.);
+            let x = g.paint(300, 40, |c| { c.fill(r(0., 0., 300., 40.), 0., rgb(page, 1.)); c.print(a, p, || c.text("Hamburgefonstiv 0123", a, 14., 400, rgb(ink, 1.), Al::L)) }).unwrap();
+            // cata cerneala s-a pus si cati pixeli au culoare
+            let inked: f32 = x.data.chunks(4).map(|q| (q[1] as f32 - (page & 255) as f32).abs()).sum::<f32>() / 255.;
+            (inked, x.data.chunks(4).filter(|q| q[0].abs_diff(q[2]) > 24).count(), x.data.chunks(4).all(|q| q[3] == 255))
+        };
+        let p = |gamma, dark, edge| Print { gamma, dark, edge };
+        let (thin, thick) = (go(0xffffff, 0, p(1.8, 0., 0)), go(0xffffff, 0, p(1.8, 4., 0)));
+        assert!(thick.0 > thin.0 * 1.3 && thin.1 == 0 && thin.2, "{thin:?} {thick:?}");
+        let (thin, thick) = (go(0, 0xffffff, p(1., 1., 0)), go(0, 0xffffff, p(2.2, 1., 0)));
+        assert!(thick.0 > thin.0 * 1.15, "{thin:?} {thick:?}");
+        let (red, blue) = (go(0xffffff, 0, p(1.8, 1., 1)), go(0xffffff, 0, p(1.8, 1., 2)));
+        assert!(red.1 > 100 && blue.1 > 100 && red.2, "{red:?} {blue:?}");
+    }
     #[test] fn pictures_are_held_whole() {
         let a = r(10., 20., 240., 140.);
         // aproape de forma locului: il umple

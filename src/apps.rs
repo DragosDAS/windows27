@@ -71,7 +71,7 @@ pub fn path(key: &str) -> String { if key.contains(":\\") && !key.starts_with('{
 /// `key` e fie un id din AppsFolder, fie calea unui fisier.
 pub fn icon(key: &str, px: i32) -> Option<Pix> {
     unsafe {
-        // exe-ul nostru nu are iconita; fereastra de setari o imprumuta pe cea de la Settings
+        // in dock, fereastra de setari arata ca Settings, nu ca exe-ul nostru
         let ours = key.contains(":\\") && std::env::current_exe().is_ok_and(|e| sys::same(&e.to_string_lossy(), key));
         let p = sys::wide(&path(if ours { "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel" } else { key }));
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(p.as_ptr()), None).ok()?;
@@ -139,19 +139,69 @@ pub fn helper(a: &[String]) -> bool {
     }
     true
 }
-fn ask(a: &[String]) -> Vec<u8> { sys::me(a).stdout(std::process::Stdio::piped()).output().map(|o| o.stdout).unwrap_or_default() }
-pub fn ask_list() -> Vec<App> { serde_json::from_slice(&ask(&["--apps".into()])).unwrap_or_default() }
+/// None cand ajutorul n-a putut porni deloc: exe-ul e chiar atunci inlocuit, sau calculatorul abia se trezeste. Mai
+/// incearca de cateva ori, ca lipsa raspunsului sa nu ramana raspuns. Se cheama numai de pe alt fir.
+fn ask(a: &[String]) -> Option<Vec<u8>> {
+    for wait in [300, 1000, 3000, 0] {
+        #[cfg(feature = "probe")]
+        let off = std::env::var_os("ABUR_ICOANE").is_some_and(|p| std::path::Path::new(&p).exists());
+        #[cfg(not(feature = "probe"))]
+        let off = false;
+        if !off { if let Ok(o) = sys::me(a).stdout(std::process::Stdio::piped()).output() { return Some(o.stdout) } }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    None
+}
+pub fn ask_list() -> Vec<App> { ask(&["--apps".into()]).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+/// Cheile care lipsesc din raspuns au ramas neintrebate; cele cu None chiar n-au iconita.
 pub fn ask_icons(keys: Vec<String>, px: i32) -> Vec<(String, Option<Pix>)> {
-    let mut a = vec!["--icons".to_string(), px.to_string()];
-    a.extend(keys.iter().cloned());
-    let b = ask(&a);
-    let mut i = 0;
-    keys.into_iter().map(|k| {
-        let n = |i: usize| b.get(i..i + 4).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap()));
-        let (w, h) = (n(i), n(i + 4));
-        let len = (w * h * 4) as usize;
-        let d = b.get(i + 8..i + 8 + len).filter(|_| len > 0).map(|d| Pix { w, h, data: d.to_vec() });
-        i += 8 + len;
-        (k, d)
-    }).collect()
+    gather(keys, |k| ask(&[&["--icons".to_string(), px.to_string()], k].concat()))
+}
+/// Daca ajutorul cade la o iconita, o ia de la ea; cade si a doua oara, trece peste ea, ca sa nu le piarda pe celelalte.
+fn gather(keys: Vec<String>, get: impl Fn(&[String]) -> Option<Vec<u8>>) -> Vec<(String, Option<Pix>)> {
+    let (mut out, mut again) = (Vec::with_capacity(keys.len()), false);
+    while out.len() < keys.len() {
+        let left = &keys[out.len()..];
+        let Some(b) = get(left) else { break };
+        let v = pictures(&b);
+        let n = v.len().min(left.len());
+        out.extend(left.iter().cloned().zip(v));
+        if n > 0 { again = false } else if again { out.push((left[0].clone(), None)); again = false } else { again = true }
+    }
+    out
+}
+/// Pozele intregi dintr-un raspuns; una fara marime inseamna ca nu exista.
+fn pictures(mut b: &[u8]) -> Vec<Option<Pix>> {
+    let mut v = vec![];
+    while let Some((n, rest)) = b.split_at_checked(8) {
+        let (w, h) = (u32::from_le_bytes(n[..4].try_into().unwrap()), u32::from_le_bytes(n[4..].try_into().unwrap()));
+        let Some((d, rest)) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).and_then(|n| rest.split_at_checked(n)) else { break };
+        v.push((!d.is_empty()).then(|| Pix { w, h, data: d.to_vec() }));
+        b = rest;
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    fn keys(s: &str) -> Vec<String> { s.chars().map(String::from).collect() }
+    fn one(k: &str) -> Vec<u8> { if k == "-" { vec![0; 8] } else { [&1u32.to_le_bytes()[..], &1u32.to_le_bytes(), &[k.as_bytes()[0]; 4]].concat() } }
+    fn seen(v: Vec<(String, Option<Pix>)>) -> String { v.into_iter().map(|(k, p)| match p { Some(p) if p.data == [k.as_bytes()[0]; 4] => k, Some(_) => "!".into(), None => "?".into() }).collect() }
+    #[test] fn icons_come_back_in_order() {
+        assert_eq!(seen(gather(keys("ab-c"), |k| Some(k.iter().flat_map(|k| one(k)).collect()))), "ab?c");
+    }
+    #[test] fn one_bad_icon_does_not_take_the_others() {
+        // ajutorul moare de fiecare data la x, dupa ce a scris o bucata din el
+        let n = Cell::new(0);
+        let v = gather(keys("abxcd"), |k| { n.set(n.get() + 1); let mut o = vec![]; for k in k { let p = one(k); if k == "x" { o.extend(&p[..9]); break } o.extend(p) } Some(o) });
+        assert_eq!((seen(v).as_str(), n.get()), ("ab?cd", 4));
+    }
+    #[test] fn no_answer_is_not_an_answer() {
+        assert!(gather(keys("ab"), |_| None).is_empty());
+        let n = Cell::new(0);
+        let v = gather(keys("abc"), |k| { n.set(n.get() + 1); (n.get() == 1).then(|| one(&k[0])) });
+        assert_eq!(seen(v), "a");
+    }
 }

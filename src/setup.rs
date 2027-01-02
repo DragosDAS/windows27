@@ -3,7 +3,7 @@
 use crate::app::{hot_now, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, files, lean, menu, opts, opts::S, prog, screen, screen::How, sound, sys, task, update};
+use crate::{apps, files, lean, menu, opts, opts::S, prog, ram, screen, screen::{How, K}, sound, sys, task, text, update};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// `Line` randul intreg, `Part` o bucata din el (al catelea raspuns).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Page(u8), Line(u16), Part(u16, u8), /** volumul programului al catelea, si sunetul lui oprit */ Vol(u16), Mute(u16), /** aplicatia venita cu Windows, de scos */ Drop(u16), /** programul de dezinstalat */ Gone(u16), /** randul despre ecran sau fundal, si raspunsul la „se vede bine?” */ Set(u16), Keep, Back, Reset, Find, Wipe, Roll, Min, Max, Close }
+pub enum A { Page(u8), Line(u16), Part(u16, u8), /** volumul programului al catelea, si sunetul lui oprit */ Vol(u16), Mute(u16), /** aplicatia venita cu Windows, de scos */ Drop(u16), /** programul de dezinstalat */ Gone(u16), /** randul despre ecran sau fundal, si raspunsul la „se vede bine?” */ Set(u16), /** tragi de bara randului, sau ii dai culoarea alba */ Tug(u16), White(u16), Keep, Back, Reset, Find, Wipe, Roll, Min, Max, Close }
 
 const CLASS: PCWSTR = w!("AburSetari");
 pub const AUMID: &str = "Abur.Setari";
@@ -36,6 +36,7 @@ const A_LEAN: u32 = WM_APP + 5;
 const A_SEEN: u32 = WM_APP + 6;
 const A_LIST: u32 = WM_APP + 7;
 const A_PROG: u32 = WM_APP + 8;
+const A_OWN: u32 = WM_APP + 10;
 #[cfg(feature = "probe")]
 const A_TEST: u32 = WM_APP + 9;
 const RAD: f32 = 26.;
@@ -43,22 +44,28 @@ const T_TIDY: usize = 1;
 const T_SURE: usize = 2;
 const T_HEAR: usize = 3;
 const T_BACK: usize = 4;
+/// luminile de pe pagina lor, in miscare
+const T_GLOW: usize = 5;
 /// Pagina cu volumul programelor. Ele vin si pleaca, deci nu stau in tabel; la taste au numere de la `VOICE` in sus.
 const SOUND: u8 = 7;
 const VOICE: usize = 1000;
 /// Paginile pentru ecrane si pentru fundal. Randurile lor le da Windows; la taste au numere de la `SETS` in sus.
 const SCREEN: u8 = 10;
-const WALL: u8 = 11;
+const TEXT: u8 = 11;
+const WALL: u8 = 12;
+const LIGHTS: u8 = 13;
+/// pagina fiecarui fel de rand din `screen`
+const HOME: [u8; 4] = [SCREEN, WALL, TEXT, LIGHTS];
 const SETS: usize = 3000;
 /// Cat asteapta raspunsul dupa ce s-a schimbat imaginea: pe un ecran negru nu ai cum sa apesi nimic.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// Pagina cu programele instalate; la taste au numere de la `PROGS` in sus.
-const PROG: u8 = 12;
+const PROG: u8 = 14;
 const PROGS: usize = 4000;
 /// randul „Keep it like this?”
 const ASK: usize = 5000;
 /// Pagina cu ce e in plus in Windows; aplicatiile venite cu el au la taste numere de la `EXTRA` in sus.
-const LEAN: u8 = 13;
+const LEAN: u8 = 15;
 const EXTRA: usize = 2000;
 const SIDE: f32 = 224.;
 const FAINT: Col = rgb(0xffffff, 0.66);
@@ -71,7 +78,7 @@ enum O { Auto, Same, List, Info, Hidden, /** de aici in jos, in ordinea din `lea
 const OWN: [O; 14] = [O::Auto, O::Same, O::List, O::Info, O::Hidden, O::Index, O::Report, O::AdId, O::Offers, O::Install, O::Tips, O::Start, O::Lock, O::Record];
 const _: () = assert!(OWN.len() == O::Index as usize + lean::COUNT);
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum D { City, Places, Mixer, Screen, Theme, Apps, Store, Update, Windows, Page, All, Quit }
+enum D { City, Places, Mixer, Screen, Theme, Apps, Store, Update, Windows, Page, All, Quit, Tuner, Rgb }
 #[derive(Clone, Copy)]
 enum Kind {
     Flip(S),
@@ -90,9 +97,9 @@ const fn l(name: &'static str, note: &'static str, kind: Kind) -> Line { Line { 
 const fn n(name: &'static str, note: &'static str, kind: Kind, need: fn() -> bool) -> Line { Line { name, note, kind, need: Some(need) } }
 struct Part { page: u8, head: &'static str, lines: &'static [Line] }
 
-const PAGES: [(char, &str, &str); 15] = [
+const PAGES: [(char, &str, &str); 17] = [
     ('\u{E90E}', "Dock", "dock"), ('\u{E71D}', "Icons and previews", "icons"), ('\u{E721}', "Start and search", "start"), ('\u{E7F4}', "Desktop", "widgets"), ('\u{E823}', "Clock and weather", "clock"),
-    ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard", "keys"), ('\u{E767}', "Sound", "sound"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{E7F8}', "Display", "display"), ('\u{E771}', "Personalize", "personalize"), ('\u{ECAA}', "Installed apps", "apps"), ('\u{EA99}', "Windows Debloat", "windows"), ('\u{E713}', "General", "general"),
+    ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard", "keys"), ('\u{E767}', "Sound", "sound"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{E7F8}', "Display", "display"), ('\u{E8D2}', "Text", "text"), ('\u{E771}', "Personalize", "personalize"), ('\u{EA80}', "Lights", "lights"), ('\u{ECAA}', "Installed apps", "apps"), ('\u{EA99}', "Windows Debloat", "windows"), ('\u{E713}', "General", "general"),
 ];
 fn px(v: i32) -> String { format!("{v} px") }
 fn pct(v: i32) -> String { format!("{v}%") }
@@ -124,6 +131,7 @@ const PARTS: &[Part] = &[
         l("Middle click", "", Pick(S::Middle, &["New window", "Close window", "Nothing"])),
         l("Hop when an app starts", "", Flip(S::Bounce)),
         l("Notification badges", "The mark an app puts on its icon, like how many messages you haven't read.", Pick(S::Badge, &["Top", "Bottom", "None"])),
+        l("Progress on icons", "Downloads, copies and exports fill a small bar.", Flip(S::Run)),
         l("Light up apps that call you", "", Flip(S::Call)),
         l("Drop files on icons", "Opens them with that app.", Flip(S::Drop)),
     ] },
@@ -131,9 +139,13 @@ const PARTS: &[Part] = &[
         l("Show previews", "Rest on an icon to see its windows, live.", Flip(S::Hover)),
         n("Wait before they show", "", Slide(S::HoverWait, 20, ms), || opts::on(S::Hover)),
         n("Preview size", "", Pick(S::HoverSize, &["Small", "Medium", "Large"]), || opts::on(S::Hover)),
+        n("Music buttons", "Play, back and next, on the app that plays.", Flip(S::HoverPlay), || opts::on(S::Hover)),
     ] },
     Part { page: 1, head: "Buttons", lines: &[
-        l("Start", "", Flip(S::BStart)), l("Search", "", Flip(S::BFind)), l("System tray", "", Flip(S::BTray)), l("Volume and connections", "", Flip(S::BSound)), l("Clock", "", Flip(S::BClock)),
+        l("Start", "", Flip(S::BStart)), l("Search", "", Flip(S::BFind)), l("Virtual desktops", "Click a number to switch, right-click to add one.", Flip(S::BDesk)),
+        l("System tray", "", Flip(S::BTray)), l("Tray icons in the dock", "Drag them out of the system tray, next to the clock.", Flip(S::Near)),
+        l("Keyboard language", "Appears when you have more than one.", Flip(S::BLang)), l("Volume and connections", "", Flip(S::BSound)),
+        l("Battery", "Appears on PCs that have one.", Pick(S::BBatt, &["With percent", "Icon only", "None"])), l("Clock", "", Flip(S::BClock)),
         n("Date under the clock", "", Pick(S::Date, &["2 Jan", "Jan 2", "Sat 2", "02.01", "None"]), || opts::on(S::BClock)),
         l("Scroll over the dock for volume", "", Flip(S::Wheel)),
     ] },
@@ -145,6 +157,8 @@ const PARTS: &[Part] = &[
     Part { page: 2, head: "Search", lines: &[
         l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),
         l("Find files", "", Flip(S::InFiles)),
+        n("Look on all drives", "Your own folders come first, then the rest.", Flip(S::InDrives), || opts::on(S::InFiles)),
+        l("Windows settings and commands", "Type bluetooth, dark mode, restart or empty.", Flip(S::InCmds)),
         l("Math and units", "Type 150 + 20% or 5 km in mi.", Flip(S::InCalc)),
         l("Web search", "", Flip(S::InWeb)),
         n("Search with", "", Pick(S::Engine, &["Google", "Bing", "DuckDuckGo"]), || opts::on(S::InWeb)),
@@ -183,6 +197,13 @@ const PARTS: &[Part] = &[
         n("Wait before it opens", "", Slide(S::PanelWait, 20, ms), || opts::on(S::Panel)),
         n("Opens on", "", Pick(S::PanelTab, &["Last used", "Music", "PC", "Create"]), || opts::on(S::Panel)),
     ] },
+    Part { page: 5, head: "Saving videos", lines: &[
+        n("Save them as", "", Pick(S::Vid, &["Highest quality", "1080p video", "Audio only", "Thumbnail"]), || opts::on(S::Panel)),
+        n("Ready for Premiere", "H.264 video and WAV sound, which every editor opens.", Flip(S::VidPrem), || opts::on(S::Panel)),
+        n("Put them in", "", Pick(S::VidTo, &["Videos \\ Abur", "Downloads", "Desktop"]), || opts::on(S::Panel)),
+        n("Pick up copied links", "Copy a video link, open Create and it's already there.", Flip(S::VidClip), || opts::on(S::Panel)),
+        n("Say when a video is ready", "Even if the panel is closed.", Flip(S::VidSay), || opts::on(S::Panel)),
+    ] },
     Part { page: 6, head: "Switching windows", lines: &[
         l("Use Abur's Alt + Tab", "Off: the Windows one.", Flip(S::AltTab)),
         n("Picture size", "", Pick(S::TabSize, &["Small", "Medium", "Large"]), || opts::on(S::AltTab)),
@@ -192,6 +213,7 @@ const PARTS: &[Part] = &[
         l("Win + E opens Abur's files", "", Flip(S::WinE)),
         l("Win + V opens Abur's clipboard history", "The last 50 things you copied, kept only until you quit. Off: the Windows one.", Flip(S::WinV)),
         l("Win + Shift + S takes a picture with Abur", "Pick an area, draw on it, copy or save it. It reads QR codes too. Off: the Windows one.", Flip(S::Snip)),
+        n("Copy text from a picture", "Adds a button that reads the words in the area you picked.", Flip(S::Ocr), || opts::on(S::Snip)),
         l("Print Screen does the same", "Off: what Windows does with it.", Flip(S::PrtSc)),
         l("Win + 1 to 9 opens apps from the dock", "", Flip(S::WinNum)),
         l("Ctrl + Shift + Esc opens Abur's Task Manager", "", Flip(S::TaskKey)),
@@ -199,6 +221,7 @@ const PARTS: &[Part] = &[
     Part { page: SOUND, head: "Volume keys", lines: &[
         l("Volume keys use Abur's indicator", "Off: the Windows one.", Flip(S::VolKeys)),
         l("Change per step", "", Slide(S::VolStep, 1, pct)),
+        l("Brightness slider", "Under the volume, on screens that allow it.", Flip(S::Glow)),
     ] },
     Part { page: SOUND, head: "Windows", lines: &[l("Sound in Windows", "Choose a speaker or a microphone for each app.", Do(D::Mixer))] },
     Part { page: 8, head: "In place of File Explorer", lines: &[
@@ -220,7 +243,13 @@ const PARTS: &[Part] = &[
     ] },
     Part { page: 9, head: "Motion", lines: &[l("Animations", "", Pick(S::Pace, &["Normal", "Fast", "Off"]))] },
     Part { page: SCREEN, head: "Windows", lines: &[l("Display in Windows", "Night light, HDR and how several screens sit together.", Do(D::Screen))] },
+    Part { page: TEXT, head: "From Windows", lines: &[
+        l("Windows text tuner", "Its own steps, with pictures to choose from.", Do(D::Tuner)),
+    ] },
     Part { page: WALL, head: "Windows", lines: &[l("Personalization in Windows", "Themes, accent color, slide show and lock screen.", Do(D::Theme))] },
+    Part { page: LIGHTS, head: "Thanks to", lines: &[
+        l("OpenRGB", "Its authors worked out how to talk to these lights.", Do(D::Rgb)),
+    ] },
     Part { page: PROG, head: "Order", lines: &[l("Sort by", "", Pick(S::AppsBy, &["Name", "Size", "Newest"]))] },
     Part { page: PROG, head: "Windows", lines: &[l("Installed apps in Windows", "Optional features, default apps and repairing an app.", Do(D::Apps))] },
     Part { page: LEAN, head: "Memory and background work", lines: &[
@@ -239,22 +268,30 @@ const PARTS: &[Part] = &[
         l("Facts and tips on the lock screen", "", Own(O::Lock)),
     ] },
     Part { page: LEAN, head: "Changed your mind?", lines: &[l("Get an app back", "Search for its name in the Microsoft Store.", Do(D::Store))] },
-    Part { page: 14, head: "Updates", lines: &[
+    Part { page: 16, head: "Updates", lines: &[
         l("Version", "", Do(D::Update)),
         l("Look for updates", "Twice a day. Nothing installs without you.", Flip(S::Check)),
     ] },
-    Part { page: 14, head: "Windows", lines: &[
+    Part { page: 16, head: "Windows", lines: &[
         l("Start with Windows", "", Own(O::Auto)),
         l("Windows settings", "", Do(D::Windows)),
     ] },
-    Part { page: 14, head: "Abur", lines: &[
+    Part { page: 16, head: "Abur", lines: &[
         l("Project page", "Source code and what's new.", Do(D::Page)),
         l("Reset every setting", "Pinned apps and folders stay.", Do(D::All)),
         l("Quit Abur", "The Windows taskbar comes back.", Do(D::Quit)),
     ] },
 ];
+/// Cu ce alte cuvinte se mai gasesc randurile din Windows, in ordinea din `HOME`.
+const WORDS: [&str; 4] = ["screen monitor display size zoom hz rotate", "wallpaper desktop background theme light dark mode", "font thickness bold thin contrast gamma cleartype oled mactype smooth antialiasing", "rgb led ram memory corsair icue color colour lighting openrgb"];
+/// Curcubeul se opreste putin inainte sa ajunga iar la rosu, ca fiecare culoare sa aiba un singur loc.
+const RAINBOW: f32 = 0.94;
 /// Titlurile celor doua feluri de programe.
 const GROUPS: [&str; 2] = ["Apps and games", "Drivers and parts other apps use"];
+/// Tot ce scrie pe un rand, cu alegerile lui si cu titlul grupului.
+fn says(p: &Part, x: &Line) -> String {
+    format!("{} {} {} {}", x.name, x.note, p.head, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), _ => String::new() })
+}
 /// Fiecare cuvant din `q` e undeva in text.
 fn fits(s: &str, q: &str) -> bool { let s = s.to_lowercase(); q.split_whitespace().all(|w| s.contains(w)) }
 fn line(i: usize) -> &'static Line { let mut i = i; for p in PARTS { if i < p.lines.len() { return &p.lines[i] } i -= p.lines.len() } unreachable!() }
@@ -305,19 +342,23 @@ struct Setup {
     progs: Vec<prog::Prog>, counting: bool, recount: bool, /** le-am cerut si marimile */ weighed: bool, counted: Option<Instant>, busy: Vec<String>, said: Option<(String, &'static str)>, wish: Option<String>,
     /// imaginea schimbata de care nu stim daca se vede, si pana cand asteptam
     back: Option<(screen::Back, Instant)>,
+    /// bara unui rand din Windows, de care tragi acum, si de cand se misca luminile
+    tug: Option<usize>, born: Instant,
 }
 thread_local! { static APP: RefCell<Option<Box<Setup>>> = const { RefCell::new(None) }; }
 fn with<T>(f: impl FnOnce(&mut Setup) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(|a| f(a)))) }
 
+/// Fereastra asta cere sa fie lasata in pace de MacType: pagina de text arata cum scrie Windows, nu el.
+fn apart() -> std::process::Command { let mut c = sys::me(&[]); c.env("MACTYPE_FORCE_EXCLUDE", "1"); c }
 /// Deschide setarile, la pagina `page` daca are nume.
 pub fn open(page: &str) {
     unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
-    let _ = sys::me(&["--setari".into(), page.into()]).spawn();
+    let _ = apart().args(["--setari", page]).spawn();
 }
 /// Pagina cu programele instalate, direct la cel cu numele asta.
 pub fn uninstall(name: &str) {
     unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
-    let _ = sys::me(&["--setari".into(), "apps".into(), name.into()]).spawn();
+    let _ = apart().args(["--setari", "apps", name]).spawn();
 }
 pub fn main(a: &[String]) -> bool {
     if a.get(1).is_none_or(|x| x != "--setari") { return false }
@@ -363,7 +404,7 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
             g, h, gl, shade, page: page.unwrap_or(0) as u8, rows: vec![], tall: 0., ed: Field::default(), want: vec![], vals: vec![], loose: vec![], grab: None, roll: None,
             y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
             voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None, extra: vec![], asked: false, kept: String::new(), going: vec![], sure_of: None,
-            sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None,
+            sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None, tug: None, born: Instant::now(),
             progs: vec![], counting: false, recount: false, weighed: false, counted: None, busy: vec![], said: None, wish: find.cloned(),
         };
         me.look();
@@ -395,6 +436,7 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
 fn meant(m: u32, l: isize) -> bool { m == WM_LBUTTONDOWN || m == WM_KEYDOWN && l >> 30 & 1 == 0 }
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = crate::grow::on(h, m, w, &|f| { with(|t| f(&t.g, &t.gl)); }) { return r }
     match m {
         // toata fereastra e continut; rama o desenam noi
         WM_NCCALCSIZE if w.0 != 0 => {
@@ -457,6 +499,7 @@ impl Setup {
                     self.read_progs();
                     Some(LRESULT(1))
                 }
+                A_OWN => { self.renew(); ok }
                 A_FACE => { self.faces.extend(std::mem::take(&mut *FACES.lock().unwrap())); self.draw(); ok }
                 A_FIT => { self.fit(); ok }
                 A_GO => { self.go(w.0 as u8); ok }
@@ -469,13 +512,13 @@ impl Setup {
                 // pe un ecran mai mic fereastra ramane intreaga, cu butoane cu tot
                 WM_DISPLAYCHANGE => { self.inside_screen(); self.watch(); None }
                 WM_ACTIVATE => { if w.0 & 0xFFFF != 0 { self.look(); self.watch(); if self.page == PROG && self.counted.is_some_and(|t| t.elapsed().as_secs() > 1) { self.read_progs() } } None }
-                WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else if w.0 == T_HEAR { self.hear() } else if w.0 == T_BACK { self.tick() } else { (self.sure, self.sure_of) = (false, None); self.draw() } ok }
+                WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else if w.0 == T_HEAR { self.hear() } else if w.0 == T_BACK { self.tick() } else if w.0 == T_GLOW { if self.glowing() { self.draw() } } else { (self.sure, self.sure_of) = (false, None); self.draw() } ok }
                 // ce n-a apucat sa fie scris nu se pierde
                 WM_CLOSE | WM_ENDSESSION => { self.settle(); self.back = None; if m == WM_CLOSE { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); } None }
                 WM_MOUSEMOVE => {
                     if !std::mem::replace(&mut self.inside, true) { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
                     self.at = p;
-                    if let Some(i) = self.hold { self.loud(i) } else if let Some(i) = self.grab { self.pull(i) } else if let Some(k) = self.roll { let (a, b) = self.thumb(); self.to = ((p.1 - k - self.list().y) / (self.list().h - b.h).max(1.) * a).clamp(0., a); self.y = self.to; self.draw() } else { self.hover() }
+                    if let Some(i) = self.tug { self.tug_to(i) } else if let Some(i) = self.hold { self.loud(i) } else if let Some(i) = self.grab { self.pull(i) } else if let Some(k) = self.roll { let (a, b) = self.thumb(); self.to = ((p.1 - k - self.list().y) / (self.list().h - b.h).max(1.) * a).clamp(0., a); self.y = self.to; self.draw() } else { self.hover() }
                     ok
                 }
                 WM_MOUSELEAVE => { self.inside = false; self.at = (-1., -1.); self.hover(); ok }
@@ -491,7 +534,7 @@ impl Setup {
                     if let Some((_, Act::S(a))) = self.gl.at(p) { if a == A::Find && m == WM_LBUTTONDBLCLK { self.ed.all(); self.draw() } else if meant(m, l.0) || !matches!(a, A::Drop(_) | A::Gone(_)) { self.act(a) } }
                     self.draw(); ok
                 }
-                WM_LBUTTONUP | WM_CAPTURECHANGED => { if self.grab.take().is_some() | self.roll.take().is_some() | self.hold.take().is_some() { let _ = ReleaseCapture(); self.wake(); self.hover(); self.draw() } ok }
+                WM_LBUTTONUP | WM_CAPTURECHANGED => { if let Some(i) = self.tug.take() { let _ = ReleaseCapture(); self.settled(i) } if self.grab.take().is_some() | self.roll.take().is_some() | self.hold.take().is_some() { let _ = ReleaseCapture(); self.wake(); self.hover(); self.draw() } ok }
                 WM_MOUSEWHEEL => { self.to = (self.to - (w.0 >> 16) as i16 as f32 / 120. * 90.).clamp(0., self.most()); self.wake(); ok }
                 WM_KEYDOWN if !meant(m, l.0) && matches!(VIRTUAL_KEY(w.0 as u16), VK_RETURN | VK_SPACE) => ok,
                 WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)).then_some(LRESULT(0)),
@@ -617,7 +660,7 @@ impl Setup {
     }
 
     // ---------- ecranele si fundalul ----------
-    fn watched(&self) -> bool { matches!(self.page, SCREEN | WALL) || !self.ed.s.trim().is_empty() }
+    fn watched(&self) -> bool { HOME.contains(&self.page) || !self.ed.s.trim().is_empty() }
     /// Citeste din nou ce e in Windows, cat se vede pagina.
     fn watch(&mut self) {
         if !self.watched() { return }
@@ -627,6 +670,8 @@ impl Setup {
     }
     fn seen(&mut self, v: Vec<screen::Set>, d: Option<screen::Done>) {
         self.reading = false;
+        // cat tragi de o bara, randurile stau pe loc
+        if self.tug.is_some() && d.is_none() { self.again = true; return }
         if let Some(d) = d {
             self.sent = false;
             match d {
@@ -649,12 +694,13 @@ impl Setup {
         if std::mem::take(&mut self.again) { self.watch() }
     }
     /// Cat asteptam un raspuns despre imagine, celelalte alegeri despre ecran stau.
-    fn free(&self, s: &screen::Set) -> bool { !self.sent && (s.wall || self.back.is_none()) }
+    fn free(&self, s: &screen::Set) -> bool { s.on > 1 || !self.sent && (s.on == 1 || self.back.is_none()) }
     fn press_set(&mut self, i: usize) {
         let Some(s) = self.sets.get(i).filter(|s| self.free(s)) else { return };
         match &s.how {
             How::Flip(on) => { let n = !on as usize; self.send(i, n) }
-            How::Photo(_) => self.send(i, 0),
+            How::Photo(_) | How::Push(_, true) => self.send(i, 0),
+            How::Bar { .. } | How::Tint(_) | How::Push(..) | How::Show | How::Word => {}
             // a doua apasare pe acelasi rand inchide lista, nu o deschide la loc
             How::List(v, _) => if v.len() > 1 && self.open != Some(i) { unsafe { let _ = PostMessageW(Some(self.h), A_LIST, WPARAM(i), LPARAM(0)); } }
         }
@@ -674,12 +720,84 @@ impl Setup {
     /// Trimite alegerea; randul o arata pe loc, iar Windows o face pe alt fir.
     fn send(&mut self, i: usize, n: usize) {
         let Some(s) = self.sets.get(i).filter(|s| self.free(s)).cloned() else { return };
-        match &mut self.sets[i].how { How::List(_, at) if *at == n => return, How::List(_, at) => *at = n, How::Flip(on) => *on = n != 0, How::Photo(_) => {} }
+        match &mut self.sets[i].how { How::List(_, at) if *at == n => return, How::List(_, at) => *at = n, How::Flip(on) => *on = n != 0, _ => {} }
+        if s.on > 1 { return self.settled(i) }
         self.no = Some((s.head.clone(), s.name));
         self.sent = true;
         let h = self.h.0 as isize;
         std::thread::spawn(move || { let d = screen::set(&s, n, HWND(h as _)); *SEEN.lock().unwrap() = Some((screen::read(), Some(d))); ring(A_SEEN) });
         self.draw();
+    }
+    // ---------- scrisul si luminile ----------
+    /// Valoarea care se vede acum pe rand; la liste, cea din spatele raspunsului.
+    fn held(s: &screen::Set) -> i32 { match &s.how { How::List(v, at) => v.get(*at).map_or(0, |o| o.is()), How::Flip(on) => *on as i32, How::Bar { val, .. } => *val, How::Tint(c) => *c as i32, _ => 0 } }
+    /// Cum ar scrie Windows pe ecranul asta cu ce e acum pe pagina.
+    fn print_of(&self, dev: &[u16; 32]) -> Print {
+        let at = |t: text::T, own: bool| self.sets.iter().find(|s| s.what == K::Text(t) && (!own || s.dev == *dev)).map_or(0, Self::held);
+        Print { gamma: at(text::T::Light, true) as f32 / 1000., dark: at(text::T::Dark, true) as f32 / 100., edge: at(text::T::Edge, false) as u8 }
+    }
+    fn fx(&self) -> ram::Fx {
+        let mut f = ram::Fx::saved();
+        for s in &self.sets { if let K::Ram(r) = s.what { ram::with(&mut f, r, Self::held(s)) } }
+        f
+    }
+    /// Bara sau curcubeul, dupa mouse. Se scrie abia cand dai drumul.
+    fn tug_to(&mut self, i: usize) {
+        let b = self.track();
+        let k = ((self.at.0 - b.0) / b.1).clamp(0., 1.);
+        match self.sets.get_mut(i).map(|s| &mut s.how) {
+            Some(How::Bar { range: (lo, hi), step, val, .. }) => *val = (*lo + ((*hi - *lo) as f32 * k / *step as f32).round() as i32 * *step).clamp(*lo, *hi),
+            Some(How::Tint(c)) => *c = ram::hue(k * RAINBOW),
+            _ => {}
+        }
+        self.draw();
+    }
+    /// Un pas din taste.
+    fn nudge(&mut self, i: usize, d: i32) {
+        match self.sets.get_mut(i).map(|s| &mut s.how) {
+            Some(How::Bar { range: (lo, hi), step, val, .. }) => { let n = (*val + d * *step).clamp(*lo, *hi); if n == *val { return } *val = n }
+            Some(How::Tint(c)) => *c = ram::hue((ram::place(*c).unwrap_or(0.) + d as f32 * 0.02).clamp(0., RAINBOW)),
+            _ => return,
+        }
+        self.settled(i)
+    }
+    /// Valoarea de pe randul `i` e cea aleasa: o scriem.
+    fn settled(&mut self, i: usize) {
+        let Some(s) = self.sets.get(i).cloned() else { return };
+        // la liste trimitem numarul raspunsului, in afara de directia luminii, care are numarul ei
+        let v = match &s.how { How::List(_, at) if s.on == 2 => *at as i32, _ => Self::held(&s) };
+        match s.what {
+            K::Text(t) => {
+                let all: Vec<[u16; 32]> = self.sets.iter().filter(|s| s.what == K::Text(text::T::Show)).map(|s| s.dev).collect();
+                // ce spune Windows tuturor ferestrelor dureaza, deci nu pe firul asta
+                std::thread::spawn(move || { text::set(t, &s.dev, v, &all); ring(A_OWN) });
+            }
+            K::Ram(r) => { ram::set(r, v, || ring(A_OWN)); self.renew() }
+            _ => {}
+        }
+        if std::mem::take(&mut self.again) { self.watch() }
+        self.draw();
+    }
+    /// Citeste din nou doar scrisul si luminile.
+    fn renew(&mut self) {
+        if self.tug.is_some() { self.again = true; return }
+        let each: Vec<(String, [u16; 32])> = self.sets.iter().filter(|s| s.what == K::Text(text::T::Show)).map(|s| (s.head.clone(), s.dev)).collect();
+        // abia deschisa, le aduce oricum citirea cea mare
+        if each.is_empty() { return self.watch() }
+        let n = self.sets.len();
+        // randul pe care esti cu tastele ramane el, chiar daca deasupra lui au aparut altele
+        let foc = self.foc.and_then(|f| f.checked_sub(SETS)).and_then(|f| self.sets.get(f)).map(|s| (s.what, s.dev));
+        self.sets.retain(|s| s.on < 2);
+        self.sets.extend(text::rows(&each));
+        self.sets.extend(ram::rows());
+        if let Some(k) = foc { self.foc = self.sets.iter().position(|s| (s.what, s.dev) == k).map(|i| SETS + i) } else if n != self.sets.len() { self.foc = self.foc.filter(|f| *f < SETS) }
+        self.lay();
+    }
+    /// Se misca ceva pe pagina cu lumini?
+    fn glowing(&self) -> bool {
+        let on = self.page == LIGHTS && self.ed.s.trim().is_empty() && self.y < 150. && unsafe { !IsIconic(self.h).as_bool() } && self.fx().moves();
+        if on { unsafe { SetTimer(Some(self.h), T_GLOW, 33, None); } }
+        on
     }
     /// `keep`: se vede bine, ramane asa. Altfel, cum a fost.
     fn answer(&mut self, keep: bool) {
@@ -779,6 +897,8 @@ impl Setup {
             D::Apps => sys::open("ms-settings:appsfeatures"),
             D::Store => sys::open("ms-windows-store://home"),
             D::Page => sys::open(update::HOME),
+            D::Tuner => sys::open("cttune.exe"),
+            D::Rgb => sys::open("https://openrgb.org"),
             D::Quit => { self.settle(); opts::tell(opts::QUIT, 0); unsafe { let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
             D::Update => match self.news {
                 News::Busy => {}
@@ -830,6 +950,8 @@ impl Setup {
                 A::Drop(i) => self.drop_app(i as usize),
                 A::Gone(i) => self.drop_prog(i as usize),
                 A::Set(i) => self.press_set(i as usize),
+                A::Tug(i) => { self.tug = Some(i as usize); SetCapture(self.h); self.tug_to(i as usize) }
+                A::White(i) => { if let Some(How::Tint(c)) = self.sets.get_mut(i as usize).map(|s| &mut s.how) { *c = 0xffffff } self.settled(i as usize) }
                 A::Keep => self.answer(true),
                 A::Back => self.answer(false),
                 A::Reset => self.reset(Some(self.page)),
@@ -848,7 +970,7 @@ impl Setup {
         let (c, s, text) = (held(VK_CONTROL), held(VK_SHIFT), !self.ed.s.is_empty());
         let go = |l, w| if c { w } else { l };
         // randurile care se pot schimba, in ordinea de pe ecran
-        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), What::Extra(i, ..) => Some(EXTRA + i), What::Set(i, ..) => Some(SETS + i), What::Prog(i, ..) => Some(PROGS + i), What::Ask => Some(ASK), _ => None }).collect();
+        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), What::Extra(i, ..) => Some(EXTRA + i), What::Set(i, ..) => (!matches!(self.sets[i].how, How::Show | How::Word | How::Push(_, false))).then_some(SETS + i), What::Prog(i, ..) => Some(PROGS + i), What::Ask => Some(ASK), _ => None }).collect();
         match v {
             VK_TAB if c => { let n = PAGES.len() as u8; self.go((self.page + if s { n - 1 } else { 1 }) % n) }
             VK_TAB | VK_DOWN | VK_UP => {
@@ -861,7 +983,7 @@ impl Setup {
             VK_ESCAPE if self.back.is_some() => self.answer(false),
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc == Some(ASK) => if v == VK_SPACE || v == VK_RETURN { self.answer(true) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= PROGS) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.drop_prog(self.foc.unwrap() - PROGS) },
-            VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= SETS) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.press_set(self.foc.unwrap() - SETS) },
+            VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= SETS) && !(text && v == VK_SPACE) => { let i = self.foc.unwrap() - SETS; if v == VK_SPACE || v == VK_RETURN { self.press_set(i) } else { self.nudge(i, if v == VK_RIGHT { 1 } else { -1 }) } }
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= EXTRA) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.drop_app(self.foc.unwrap() - EXTRA) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= VOICE) && !(text && v == VK_SPACE) => {
                 let i = self.foc.unwrap() - VOICE;
@@ -923,10 +1045,12 @@ impl Setup {
     }
     fn lay(&mut self) {
         let q = self.ed.s.trim().to_lowercase();
-        let (mut v, mut y, mut i, mut last) = (vec![], 2., 0, None);
-        for (n, p) in PARTS.iter().enumerate() {
-            let at = i;
-            i += p.lines.len();
+        let (mut v, mut y, mut last) = (vec![], 2., None);
+        let mut order: Vec<(usize, usize)> = PARTS.iter().enumerate().scan(0, |i, (n, p)| { let at = *i; *i += p.lines.len(); Some((n, at)) }).collect();
+        // grupurile in care chiar scrie ce cauti stau inaintea celor care se potrivesc doar dupa numele paginii
+        if !q.is_empty() { order.sort_by_key(|(n, _)| !PARTS[*n].lines.iter().any(|x| fits(&says(&PARTS[*n], x), &q))) }
+        for (n, at) in order {
+            let p = &PARTS[n];
             if q.is_empty() && p.page != self.page { continue }
             let page = PAGES[p.page as usize].1;
             // programele cu sunet stau inaintea celorlalte randuri de pe pagina lor
@@ -967,30 +1091,31 @@ impl Setup {
                 }
             }
             // ecranele si fundalul, grupate dupa titlu, inaintea trimiterii la Windows
-            if matches!(p.page, SCREEN | WALL) {
+            if HOME.contains(&p.page) {
                 if q.is_empty() && p.page == SCREEN && self.back.is_some() { v.push((What::Ask, y, 64.)); y += 78. }
-                let on: Vec<usize> = (0..self.sets.len()).filter(|i| { let s = &self.sets[*i]; let all = format!("{} {} {} {page} {}", s.name, s.note, s.head, if s.wall { "wallpaper desktop background theme light dark mode" } else { "screen monitor display size zoom hz rotate" }).to_lowercase(); s.wall == (p.page == WALL) && q.split_whitespace().all(|w| all.contains(w)) }).collect();
+                let on: Vec<usize> = (0..self.sets.len()).filter(|i| { let s = &self.sets[*i]; let all = format!("{} {} {} {page} {}", s.name, s.note, s.head, WORDS[s.on as usize]).to_lowercase(); HOME[s.on as usize] == p.page && (q.is_empty() || !matches!(s.how, How::Show | How::Word)) && q.split_whitespace().all(|w| all.contains(w)) }).collect();
                 if !q.is_empty() && !on.is_empty() { last = Some(p.page); v.push((What::Page(p.page), y, 40.)); y += 40. }
                 for (k, i) in on.iter().enumerate() {
                     let same = |j: Option<&usize>| j.is_some_and(|j| self.sets[*j].head == self.sets[*i].head);
                     let (first, end) = (!same(k.checked_sub(1).and_then(|k| on.get(k))), !same(on.get(k + 1)));
                     if first { v.push((What::Group(*i), y, 32.)); y += 32. }
-                    let h = match self.sets[*i].how { How::Photo(_) => 104., _ if self.sets[*i].note.is_empty() => 50., _ => 58. };
+                    let h = match self.sets[*i].how { How::Photo(_) => 104., How::Show => 132., _ if self.sets[*i].note.is_empty() => 50., _ => 58. };
                     v.push((What::Set(*i, first, end), y, h)); y += h;
                     if end { y += 14. }
                 }
             }
             // fiecare cuvant scris trebuie sa se regaseasca undeva pe rand
-            let on: Vec<usize> = (0..p.lines.len()).filter(|n| { let x = &p.lines[*n]; let all = format!("{} {} {} {} {}", x.name, x.note, p.head, page, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), _ => String::new() }).to_lowercase(); q.split_whitespace().all(|w| all.contains(w)) }).collect();
+            let on: Vec<usize> = (0..p.lines.len()).filter(|n| fits(&format!("{} {page}", says(p, &p.lines[*n])), &q)).collect();
             if on.is_empty() { continue }
             if !q.is_empty() && last.replace(p.page) != Some(p.page) { v.push((What::Page(p.page), y, 40.)); y += 40. }
             v.push((What::Head(p.head), y, 32.)); y += 32.;
             for (k, n) in on.iter().enumerate() { let h = self.height(&p.lines[*n]); v.push((What::Line(at + n, k == 0, k + 1 == on.len()), y, h)); y += h }
             y += 14.;
         }
-        if q.is_empty() && !matches!(self.page, PROG | LEAN | SCREEN | WALL) { v.push((What::Reset, y + 4., 36.)); y += 52. }
+        if q.is_empty() && !matches!(self.page, PROG | LEAN) && !HOME.contains(&self.page) { v.push((What::Reset, y + 4., 36.)); y += 52. }
         self.rows = v;
         self.tall = y;
+        self.glowing();
         self.to = self.to.clamp(0., self.most()); self.y = self.y.clamp(0., self.most());
         self.draw();
     }
@@ -1193,13 +1318,14 @@ impl Setup {
     }
     /// Butonul cu raspunsul de acum: in dreapta randului, cat ii trebuie.
     fn pill_of(&self, s: &screen::Set, a: R) -> R {
-        let w = match &s.how { How::List(v, at) => self.g.measure(v.get(*at).map_or("", |o| &o.text), 12.5, 600).ceil() + 50., _ => 112. };
+        let w = match &s.how { How::List(v, at) => self.g.measure(v.get(*at).map_or("", |o| &o.text), 12.5, 600).ceil() + 50., How::Push(s, _) => (self.g.measure(s, 12.5, 600).ceil() + 34.).max(112.), _ => 112. };
         r(a.x + a.w - 18. - w, a.y + (a.h - 32.) / 2., w, 32.)
     }
     fn v_set(&self, c: &Ctx, l: R, i: usize, a: R, first: bool, last: bool) {
         let Some(s) = self.sets.get(i) else { return };
         let all = self.plate(c, a, first, last);
         let (on, id) = (self.free(s), A::Set(i as u16));
+        if matches!(s.how, How::Show) { return if let K::Ram(_) = s.what { self.v_lamps(c, a) } else { self.v_print(c, a, self.print_of(&s.dev)) } }
         if matches!(s.how, How::Flip(_)) && on && self.hit(c, l, a, id) { c.inside(a, || c.fill(all, 16., rgb(0xffffff, 0.05))) }
         if self.foc == Some(SETS + i) { c.line(a.inset(4.), 12., 1.5, acc()) }
         c.ghost(a, if on || self.sent { 1. } else { 0.38 }, || {
@@ -1209,7 +1335,7 @@ impl Setup {
                 match p { Some(p) => c.image(p, f, 9.), None => { c.fill(f, 9., rgb(0xffffff, 0.08)); c.icon('\u{E91B}', f, 20., SOFT) } }
                 f.x + f.w + 16.
             } else { a.x + 18. };
-            let free = b.x - x - 16.;
+            let free = match s.how { How::Bar { .. } | How::Tint(_) => self.track().0 - x - 16., How::Word => a.x + a.w - 18. - x, _ => b.x - x - 16. };
             let refused = !self.sent && self.no.as_ref().is_some_and(|n| n.0 == s.head && n.1 == s.name);
             let note = if refused { "Windows didn't accept it." } else { &s.note };
             if note.is_empty() { c.text(s.name, r(x, a.y, free, a.h - 1.), 13.5, 550, WHITE, Al::L) } else {
@@ -1219,6 +1345,29 @@ impl Setup {
             }
             match &s.how {
                 How::Flip(v) => self.knob(c, a, *v as i32 as f32),
+                How::Show | How::Word => {}
+                How::Push(t, can) => if *can { self.pill(c, l, b, t, id, false) } else { c.ghost(b, 0.4, || { c.fill(b, 16., rgb(0xffffff, 0.11)); c.text(t, b, 12.5, 600, WHITE, Al::C) }) },
+                How::Bar { range: (lo, hi), def, val, say, .. } => {
+                    let ((bx, bw), k) = (self.track(), |v: i32| (v - lo) as f32 / (hi - lo) as f32);
+                    let h = self.hit(c, l, r(bx - 10., a.y + 6., bw + 20., a.h - 12.), A::Tug(i as u16)) || self.tug == Some(i);
+                    self.rail(c, a.y + a.h / 2., k(*val), h, Some(k(*def)), acc());
+                    c.text(&say(*val), r(bx + bw + 12., a.y, a.x + a.w - 18. - bx - bw - 12., a.h - 1.), 12.5, 600, WHITE, Al::R);
+                }
+                How::Tint(t) => {
+                    let ((bx, bw), y) = (self.track(), a.y + a.h / 2.);
+                    let h = self.hit(c, l, r(bx - 10., a.y + 6., bw + 20., a.h - 12.), A::Tug(i as u16)) || self.tug == Some(i);
+                    // sase bucati, cate una intre doua culori pline
+                    c.fill(r(bx - 3., y - 4., 8., 8.), 4., rgb(ram::hue(0.), 1.)); c.fill(r(bx + bw - 5., y - 4., 8., 8.), 4., rgb(ram::hue(RAINBOW), 1.));
+                    let n = 12;
+                    for j in 0..n { let k = |j: usize| j as f32 / n as f32; c.side(r((bx + bw * k(j)).round(), y - 4., (bw / n as f32).ceil(), 8.), 0., rgb(ram::hue(k(j) * RAINBOW), 1.), rgb(ram::hue(k(j + 1) * RAINBOW), 1.)) }
+                    let w = r(a.x + a.w - 18. - 26., y - 13., 26., 26.);
+                    let hw = self.hit(c, l, w.inset(-4.), A::White(i as u16));
+                    c.fill(w.inset(if hw { 0. } else { 1.5 }), 13., WHITE);
+                    match ram::place(*t) {
+                        Some(k) => { let (x, n) = (bx + bw * (k / RAINBOW).min(1.), if h { 10. } else { 9. }); c.fill(r(x - n - 1., y - n, 2. * n + 2., 2. * n + 2.), n + 1., rgb(0x04060f, 0.25)); c.fill(r(x - n, y - n, 2. * n, 2. * n), n, WHITE); c.fill(r(x - n + 2.5, y - n + 2.5, 2. * n - 5., 2. * n - 5.), n - 2.5, rgb(*t, 1.)) }
+                        None => c.line(w.inset(-3.5), 16.5, 2., rgb(0xffffff, 0.95)),
+                    }
+                }
                 How::Photo(_) => if on { self.pill(c, l, b, "Choose", id, false) } else { c.fill(b, 16., rgb(0xffffff, 0.11)); c.text("Choose", b, 12.5, 600, WHITE, Al::C) },
                 How::List(v, at) => {
                     let t = v.get(*at).map_or("", |o| &o.text);
@@ -1229,6 +1378,36 @@ impl Setup {
                 }
             }
         });
+    }
+    /// Acelasi text pe o pagina inchisa si pe una deschisa, scris cum ar scrie Windows cu ce e ales.
+    fn v_print(&self, c: &Ctx, a: R, p: Print) {
+        let w = ((a.w - 36. - 12.) / 2.).floor();
+        for (i, (page, ink)) in [(0x1b1b1d, 0xf4f4f4), (0xffffff, 0x111111)].into_iter().enumerate() {
+            let b = r(a.x + 18. + i as f32 * (w + 12.), a.y + 16., w, a.h - 32.);
+            c.fill(b, 12., rgb(page, 1.));
+            let t = b.inset(6.);
+            c.print(t, p, || for (y, size, s) in [(4., 12., "The quick brown fox jumps over the lazy dog"), (25., 14., "The quick brown fox jumps over the dog"), (51., 19., "Hamburg 0123456789")] { c.text(s, r(t.x + 9., t.y + y, t.w - 18., size + 10.), size, 400, rgb(ink, 1.), Al::L) });
+        }
+    }
+    /// Betele de memorie, cu becurile lor cum s-ar misca acum.
+    fn v_lamps(&self, c: &Ctx, a: R) {
+        let (f, t, (m, n)) = (self.fx(), self.born.elapsed().as_secs_f32(), ram::sticks());
+        let (w, gap) = (34., 26.);
+        let x = a.x + (a.w - m as f32 * w - (m as f32 - 1.) * gap) / 2.;
+        for k in 0..m {
+            let b = r((x + k as f32 * (w + gap)).round(), a.y + 12., w, a.h - 24.);
+            c.fill(b, 8., rgb(0x0b0d12, 0.85)); c.line(b.inset(0.5), 7.5, 1., rgb(0xffffff, 0.10));
+            let (top, each) = (b.y + 6., (b.h - 12.) / n as f32);
+            for i in 0..n {
+                let q = ram::look(&f, t, (k, m), (i, n));
+                let e = r(b.x + 7., top + i as f32 * each + 1., w - 14., each - 2.);
+                // lumina se vede putin si in jurul becului
+                let lit = q.r.max(q.g).max(q.b);
+                c.fill(r(e.x - 4., e.y - 1., e.w + 8., e.h + 2.), 4., Col { a: 0.22 * lit, ..q });
+                c.fill(e, 3., rgb(0xffffff, 0.05));
+                c.fill(e, 3., Col { a: lit.min(1.), r: q.r / lit.max(0.01), g: q.g / lit.max(0.01), b: q.b / lit.max(0.01) });
+            }
+        }
     }
     /// „Se vede bine?”, cu secundele ramase.
     fn v_ask(&self, c: &Ctx, l: R, a: R) {
@@ -1344,7 +1523,7 @@ impl Setup {
             }
             Do(d) => {
                 let (s, strong) = match d {
-                    D::City => (if self.city.is_empty() { "Choose" } else { "Change" }, false), D::Places => ("Put back", false), D::Windows | D::Page | D::Mixer | D::Screen | D::Theme | D::Apps | D::Store => ("Open", false), D::Quit => ("Quit", false),
+                    D::City => (if self.city.is_empty() { "Choose" } else { "Change" }, false), D::Places => ("Put back", false), D::Windows | D::Page | D::Tuner | D::Rgb | D::Mixer | D::Screen | D::Theme | D::Apps | D::Store => ("Open", false), D::Quit => ("Quit", false),
                     D::All => if self.sure { ("Click again", true) } else { ("Reset all", false) },
                     D::Update => match &self.news { News::Busy => ("Checking…", false), News::Here(_) => ("Update now", true), _ => ("Check now", false) },
                 };
@@ -1372,7 +1551,7 @@ impl Setup {
             0 => {
                 let mut s = format!("SETARI pagina={} sus={} cautat=[{}] focus={:?} in_drum={}\n", self.page, self.y, self.ed.s, self.foc, self.loose.len());
                 for (b, a) in &self.gl.hits { if let Act::S(a) = a {
-                    let n = match a { A::Line(i) | A::Part(i, _) => line(*i as usize).name.to_string(), A::Vol(i) | A::Mute(i) => self.voices.get(*i as usize).map_or(String::new(), |v| format!("{} {:.2} {}", v.name, v.vol, v.mute)), A::Drop(i) => self.extra.get(*i as usize).map_or(String::new(), |a| a.name.to_string()), A::Gone(i) => self.progs.get(*i as usize).map_or(String::new(), |a| a.name.clone()), A::Set(i) => self.sets.get(*i as usize).map_or(String::new(), |x| format!("{} {}", x.name, match &x.how { How::List(v, at) => v.iter().enumerate().map(|(i, o)| format!("{}{}{}", if i == *at { ">" } else { "" }, o.text, if o.hint.is_empty() { "" } else { "*" })).collect::<Vec<_>>().join(" | "), How::Flip(v) => v.to_string(), How::Photo(p) => p.is_some().to_string() })), _ => String::new() };
+                    let n = match a { A::Line(i) | A::Part(i, _) => line(*i as usize).name.to_string(), A::Vol(i) | A::Mute(i) => self.voices.get(*i as usize).map_or(String::new(), |v| format!("{} {:.2} {}", v.name, v.vol, v.mute)), A::Drop(i) => self.extra.get(*i as usize).map_or(String::new(), |a| a.name.to_string()), A::Gone(i) => self.progs.get(*i as usize).map_or(String::new(), |a| a.name.clone()), A::Set(i) => self.sets.get(*i as usize).map_or(String::new(), |x| format!("{} {}", x.name, match &x.how { How::List(v, at) => v.iter().enumerate().map(|(i, o)| format!("{}{}{}", if i == *at { ">" } else { "" }, o.text, if o.hint.is_empty() { "" } else { "*" })).collect::<Vec<_>>().join(" | "), How::Flip(v) => v.to_string(), How::Photo(p) => p.is_some().to_string(), _ => Self::held(x).to_string() })), A::Tug(i) | A::White(i) => self.sets.get(*i as usize).map_or(String::new(), |x| format!("{} {}", x.name, Self::held(x))), _ => String::new() };
                     s += &format!("  {a:?} {},{} {n}\n", ((b.x + b.w / 2.) * self.gl.s) as i32, ((b.y + b.h / 2.) * self.gl.s) as i32)
                 } }
                 for i in 0..self.want.len() { let n = if i < opts::COUNT { format!("{:?}", opts::at(i)) } else { format!("O{}", i - opts::COUNT) }; s += &format!("VAL {n} {} {:.2}\n", self.want[i], self.vals[i]) }
@@ -1395,7 +1574,8 @@ mod tests {
     /// Fiecare setare are randul ei, si niciuna nu apare de doua ori.
     #[test] fn every_setting_is_here_once() {
         let v: Vec<usize> = PARTS.iter().flat_map(|p| p.lines).filter_map(|x| set_of(x.kind)).map(|s| s as usize).collect();
-        for i in 0..opts::COUNT { assert_eq!(v.iter().filter(|x| **x == i).count(), 1, "{:?}", opts::at(i)) }
+        // luminile isi fac singure randurile, dupa jocul ales
+        for i in 0..opts::COUNT { let s = opts::at(i); assert_eq!(v.iter().filter(|x| **x == i).count(), !format!("{s:?}").starts_with("Ram") as usize, "{s:?}") }
         for p in PARTS { assert!((p.page as usize) < PAGES.len()) }
     }
     #[test] fn answers_match_the_range() {

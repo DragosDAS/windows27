@@ -4,7 +4,7 @@
 use crate::app::Act;
 use crate::files::pic;
 use crate::gfx::*;
-use crate::{clip, opts, qr, sys};
+use crate::{clip, ocr, opts, qr, sys};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
@@ -27,7 +27,7 @@ use windows::UI::Composition::{ContainerVisual, SpriteVisual};
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Tool(u8), Col(u8), Undo, Save, Copy, Close, /** ce scrie pe cod: deschide, copiaza, ascunde */ Open, Take, Less, /** arata fisierul salvat */ Show }
+pub enum A { Tool(u8), Col(u8), Undo, Save, Copy, /** textul din poza */ Text, Close, /** ce scrie pe cod: deschide, copiaza, ascunde */ Open, Take, Less, /** arata fisierul salvat */ Show }
 type P = (f32, f32);
 const PEN: u8 = 0; const MARKER: u8 = 1; const BOX: u8 = 3; const HIDE: u8 = 4;
 const TOOLS: [(char, &str); 5] = [('\u{E76D}', "Pen"), ('\u{E7E6}', "Marker"), ('\u{E72A}', "Arrow"), ('\u{E739}', "Box"), ('\u{ED1A}', "Hide what's under")];
@@ -37,7 +37,9 @@ const NAME: PCWSTR = w!("Screenshot");
 /// Semnul ca e deschisa o captura.
 static ONE: AtomicIsize = AtomicIsize::new(0);
 const A_CODES: u32 = WM_APP + 1;
-const BAR: (f32, f32) = (560., 50.);
+const BAR: f32 = 50.;
+/// Bara creste cu butonul pentru text.
+fn bar_w() -> f32 { if opts::on(opts::S::Ocr) { 560. + 94. } else { 560. } }
 const CARD: f32 = 320.;
 const PASS: &str = "Password: ";
 static CODES: Mutex<Vec<qr::Code>> = Mutex::new(vec![]);
@@ -217,7 +219,7 @@ impl Shot {
                 g.veil = 0.66; g.set_blur(sys::transparency());
                 Ok(g)
             };
-            let (bar, card, hint) = (glass(1, BAR.0, BAR.1, 25.)?, glass(2, CARD, 120., 18.)?, glass(3, 430., 40., 20.)?);
+            let (bar, card, hint) = (glass(1, bar_w(), BAR, 25.)?, glass(2, CARD, 120., 18.)?, glass(3, 430., 40., 20.)?);
             let of = |a: &RECT| r((a.left - o.0) as f32, (a.top - o.1) as f32, (a.right - a.left) as f32, (a.bottom - a.top) as f32);
             let all = r(0., 0., w, h);
             Ok(Shot {
@@ -306,6 +308,7 @@ impl Shot {
             VK_RETURN => self.finish(false),
             VK_C if ctrl => self.finish(false),
             VK_S if ctrl => self.finish(true),
+            VK_T if ctrl && opts::on(opts::S::Ocr) => self.lift_text(),
             VK_Z if ctrl => self.act(A::Undo),
             VK_A if ctrl => { let a = self.mon(self.at).0; self.choose(a) }
             VK_LEFT => self.nudge(-d, 0.), VK_RIGHT => self.nudge(d, 0.), VK_UP => self.nudge(0., -d), VK_DOWN => self.nudge(0., d),
@@ -385,6 +388,7 @@ impl Shot {
             A::Undo => { if matches!(self.drag, Drag::Draw) { self.drag = Drag::No } self.marks.pop(); self.paint() }
             A::Save => return self.finish(true),
             A::Copy => return self.finish(false),
+            A::Text => return self.lift_text(),
             A::Close => return self.close(),
             A::Less => { self.card_of = None; self.card.show(false) }
             A::Open | A::Take => {
@@ -423,6 +427,18 @@ impl Shot {
         })?;
         for c in p.data.chunks_exact_mut(4) { c[3] = 255 }
         Ok(p)
+    }
+    /// Textul din zona aleasa, in clipboard. Citeste pe alt fir: Windows nu vrea sa astepte pe cel cu ferestre.
+    fn lift_text(&mut self) {
+        let Some(a) = self.sel.or(self.near).filter(|a| a.w >= 1. && a.h >= 1.) else { return };
+        self.hide();
+        let m = self.mon(mid(a));
+        let t = self.result(a).and_then(|p| std::thread::spawn(move || { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } ocr::read(&p) }).join().unwrap_or_else(|_| Err(E_FAIL.into())));
+        match t {
+            Ok(t) if t.is_empty() => self.over_with("No text in that area.", m),
+            Ok(t) => if sys::copy(self.h, &t) { self.over_with(&copied(&t), m) } else { self.over_with("Couldn't copy it: another program is using the clipboard.", m) },
+            Err(e) => { crate::log(&format!("text din captura: {e}")); self.over_with("Windows can't read text yet. Add a language in its settings.", m) }
+        }
     }
     fn finish(&mut self, save: bool) {
         if self.saved.is_some() { return }
@@ -514,7 +530,7 @@ impl Shot {
     fn panels(&mut self) {
         let Some(a) = self.sel.or(self.card_of.and_then(|i| self.codes.get(i)).map(around)) else { self.bar.show(false); self.card.show(false); return self.tell() };
         let (m, s) = self.mon(mid(a));
-        let (w, h, d) = ((BAR.0 * s).ceil(), (BAR.1 * s).ceil(), (12. * s).round());
+        let (w, h, d) = ((bar_w() * s).ceil(), (BAR * s).ceil(), (12. * s).round());
         // sub zona; daca nu incape, deasupra; daca nici acolo, inauntru, jos
         let y = if a.y + a.h + d + h < m.y + m.h { a.y + a.h + d } else if a.y - d - h - 30. * s > m.y { a.y - d - h - 30. * s } else { m.y + m.h - h - d * 2. };
         let b = r((a.x + a.w - w).clamp(m.x + d, (m.x + m.w - w - d).max(m.x + d)).round(), y.round(), w, h);
@@ -624,9 +640,20 @@ fn v_bar(c: &Ctx, tool: Option<u8>, col: u8, undo: bool) {
     }
     rule(341.);
     if undo { c.ibtn(r(348., 8., 34., 34.), '\u{E7A7}', 14., q(A::Undo), false) } else { c.icon('\u{E7A7}', r(348., 8., 34., 34.), 14., rgb(0xffffff, 0.3)) }
-    c.pill(r(388., 9., 58., 32.), "Save", q(A::Save), false);
-    c.pill(r(452., 9., 62., 32.), "Copy", q(A::Copy), true);
-    c.ibtn(r(518., 8., 34., 34.), '\u{E711}', 12., q(A::Close), false);
+    let text = opts::on(opts::S::Ocr);
+    let x = if text { 94. } else { 0. };
+    if text { c.pill(r(388., 9., 88., 32.), "Copy text", q(A::Text), false) }
+    c.pill(r(388. + x, 9., 58., 32.), "Save", q(A::Save), false);
+    c.pill(r(452. + x, 9., 62., 32.), "Copy", q(A::Copy), true);
+    c.ibtn(r(518. + x, 8., 34., 34.), '\u{E711}', 12., q(A::Close), false);
+}
+/// Ce s-a copiat, pe scurt: inceputul textului si cate randuri are.
+fn copied(t: &str) -> String {
+    let n = t.lines().count();
+    let first = t.lines().next().unwrap_or("");
+    let cut: String = first.chars().take(36).collect();
+    let more = if cut.len() < first.len() || n > 1 { "\u{2026}" } else { "" };
+    format!("Copied \u{201C}{}{more}\u{201D}{}", cut.trim_end(), if n > 1 { format!(", {n} lines") } else { String::new() })
 }
 fn v_card(c: &Ctx, t: &(String, String, bool, String)) {
     let (w, h) = (CARD, rows(c.g, &t.1) * 17.);
@@ -646,6 +673,11 @@ fn v_hint(c: &Ctx, s: &str, show: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn copied_text_is_told_briefly() {
+        assert_eq!(copied("Invoice 2048"), "Copied \u{201C}Invoice 2048\u{201D}");
+        assert_eq!(copied("One\r\nTwo"), "Copied \u{201C}One\u{2026}\u{201D}, 2 lines");
+        assert_eq!(copied("A rather long line of text that goes on and on"), "Copied \u{201C}A rather long line of text that goes\u{2026}\u{201D}");
+    }
     #[test] fn a_code_says_what_it_is() {
         let v = |s: &str| { let t = sense(s); (t.0, t.2, t.3) };
         assert_eq!(v("https://example.com/a?b=c"), ("example.com".into(), true, "https://example.com/a?b=c".into()));

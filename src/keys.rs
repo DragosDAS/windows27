@@ -46,6 +46,16 @@ fn send(v: &[(u16, u16, KEYBD_EVENT_FLAGS)]) {
     let v: Vec<INPUT> = v.iter().map(|k| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(k.0), wScan: k.1, dwFlags: k.2, time: 0, dwExtraInfo: MARK } } }).collect();
     unsafe { SendInput(&v, size_of::<INPUT>() as i32); }
 }
+/// O scurtatura a Windows, apasata de noi: pe rand in jos, apoi inapoi in sus.
+pub fn combo(v: &[VIRTUAL_KEY]) {
+    #[cfg(feature = "probe")]
+    if crate::demo() { return crate::log(&format!("APAS {:?}", v.iter().map(|k| k.0).collect::<Vec<_>>())) }
+    let one = |k: &VIRTUAL_KEY, up: bool| {
+        let far = matches!(*k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_LWIN | VK_RWIN | VK_RCONTROL | VK_RMENU);
+        (k.0, unsafe { MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC) as u16 }, KEYBD_EVENT_FLAGS(if up { KEYEVENTF_KEYUP.0 } else { 0 } | if far { KEYEVENTF_EXTENDEDKEY.0 } else { 0 }))
+    };
+    send(&v.iter().map(|k| one(k, false)).chain(v.iter().rev().map(|k| one(k, true))).collect::<Vec<_>>());
+}
 /// Ctrl+V in fereastra din fata. Tastele ramase apasate (Shift de la Shift+Enter) l-ar face alta scurtatura.
 pub fn paste() {
     const TAP: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);

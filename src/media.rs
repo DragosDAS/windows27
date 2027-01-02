@@ -12,7 +12,7 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::WinRT::*;
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Now { pub title: String, pub artist: String, pub playing: bool, pub pos: i64, pub len: i64, pub at: u64 }
+pub struct Now { /** aplicatia din care se aude, asa cum o numeste Windows */ pub src: String, pub title: String, pub artist: String, pub playing: bool, pub pos: i64, pub len: i64, pub at: u64 }
 pub enum Cmd { Changed, Session, Toggle, Next, Prev, Seek(i64) }
 
 pub fn start() -> Sender<Cmd> {
@@ -23,6 +23,18 @@ pub fn start() -> Sender<Cmd> {
 }
 type S = GlobalSystemMediaTransportControlsSession;
 fn run(tx: Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
+    // probele au melodia lor: „aplicatia|titlul|artistul”
+    #[cfg(feature = "probe")]
+    if let Ok(s) = std::env::var("ABUR_CANTA") {
+        let v: Vec<String> = s.split('|').map(Into::into).collect();
+        let mut n = Now { src: v[0].clone(), title: v[1].clone(), artist: v[2].clone(), playing: true, len: 200_000, at: crate::app::tick(), ..Default::default() };
+        post(Ui::Media(Some(n.clone())));
+        for c in rx {
+            crate::log(match c { Cmd::Toggle => "MUZICA pauza", Cmd::Next => "MUZICA urmatoarea", Cmd::Prev => "MUZICA cea dinainte", _ => continue });
+            if matches!(c, Cmd::Toggle) { n.playing = !n.playing; post(Ui::Media(Some(n.clone()))) }
+        }
+        return Ok(())
+    }
     unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
     let m = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
     let t = tx.clone();
@@ -57,6 +69,7 @@ fn run(tx: Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
         let Some((s, _)) = &ses else { song = Default::default(); post(Ui::Media(None)); continue };
         let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) else { continue };
         let mut n = Now { title: p.Title().unwrap_or_default().to_string(), artist: p.Artist().unwrap_or_default().to_string(), ..Default::default() };
+        n.src = s.SourceAppUserModelId().unwrap_or_default().to_string();
         n.playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|x| x == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
         if let Ok(t) = s.GetTimelineProperties() {
             n.pos = t.Position().map_or(0, |x| x.Duration / 10_000);

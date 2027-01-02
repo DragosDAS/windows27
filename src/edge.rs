@@ -151,8 +151,12 @@ impl Bay {
 pub fn panel_low() -> bool { match Side::now() { Side::Top => true, Side::Bottom => false, _ => opts::n(S::PanelEdge) == 1 } }
 
 // ---------- ce e pe dock ----------
-/// Cat ocupa fiecare buton: Start, cautare, iconitele din bara, sunet, ceas.
-pub const BITS: [S; 5] = [S::BStart, S::BFind, S::BTray, S::BSound, S::BClock];
+/// Butoanele, de la un capat la altul; intre desktopuri si iconitele din bara stau aplicatiile. Pictogramele trase langa
+/// ceas vin imediat dupa sageata si nu sunt aici, ca numarul lor se schimba.
+pub const BITS: [S; 8] = [S::BStart, S::BFind, S::BDesk, S::BTray, S::BLang, S::BSound, S::BBatt, S::BClock];
+pub type Bits = [f32; 8];
+/// Primul buton de dupa aplicatii.
+const TAIL: usize = 3;
 /// Randurile ceasului din dock: ce scrie, cat de mare si cat de gros.
 pub fn watch(up: bool) -> Vec<(String, f32, u32)> {
     let t = unsafe { GetLocalTime() };
@@ -167,22 +171,41 @@ pub fn watch(up: bool) -> Vec<(String, f32, u32)> {
 /// In dockul intreg, cat e de la capat pana la primul buton. Coada, de `tail`, sta mereu la celalalt capat; restul sta
 /// la inceput, la mijlocul ecranului sau langa ea. `n`: lungimea dockului; `l`: cat i-ar ajunge.
 fn start(n: f32, l: f32, tail: f32, at: f32) -> f32 { ((n - l + tail) * at).min(n - l).max(0.) }
+fn most(v: &[f32], near: f32) -> f32 { v.iter().copied().fold((near / nook::NEAR).min(1.), f32::max) }
 impl App {
-    fn sizes(&self) -> [f32; 5] { let up = self.side.up(); [42., 42., 30., 30., if up { 10. + 16. * watch(up).len() as f32 } else { 76. }] }
-    /// Cat e pana la prima iconita si de la ultima pana la capat. `v`: cat se vede din fiecare buton.
-    fn ends(&self, v: &[f32; 5]) -> (f32, f32) {
-        let z = self.sizes();
-        // linia dintre ele apare odata cu primul buton de langa ea
-        (8. + v[0] * z[0] + v[1] * z[1] + 9. * v[0].max(v[1]), 9. * v[2].max(v[3]).max(v[4]) + v[2] * z[2] + v[3] * z[3] + v[4] * z[4] + 8.)
+    fn sizes(&self) -> Bits {
+        let up = self.side.up();
+        let batt = match (opts::n(S::BBatt), up) { (0, true) => 42., (0, false) => 62., _ => 30. };
+        [42., 42., 28. * self.desks.names.len().max(1) as f32 + 2., 30., 32., 30., batt, if up { 10. + 16. * watch(up).len() as f32 } else { 76. }]
     }
-    pub fn lead(&self) -> f32 { self.ends(&self.bits).0 + self.off(&self.bays[self.cur], self.dw, &self.bits) }
-    fn off(&self, b: &Bay, l: f32, v: &[f32; 5]) -> f32 { if b.full { start(b.long(l), l, self.ends(v).1, b.at) } else { 0. } }
+    /// Cat ar trebui sa se vada din fiecare: cel pornit din setari, dar numai daca are ce arata.
+    pub fn want(&self) -> Bits { BITS.map(|s| match s { S::BLang => self.langs.len() > 1, S::BBatt => self.batt.is_some(), s => opts::on(s) } as i32 as f32) }
+    /// Cat ocupa pictogramele de langa ceas dupa ce se opreste totul.
+    fn near_want(&self) -> f32 { self.slots().len() as f32 * nook::NEAR }
+    /// Cat e pana la prima iconita si de la ultima pana la capat. `v`: cat se vede din fiecare buton.
+    fn ends(&self, v: &Bits, near: f32) -> (f32, f32) {
+        let z = self.sizes();
+        let sum = |a: usize, b: usize| (a..b).map(|i| v[i] * z[i]).sum::<f32>();
+        // linia dintre ele apare odata cu primul buton de langa ea
+        (8. + sum(0, TAIL) + 9. * most(&v[..TAIL], 0.), 9. * most(&v[TAIL..], near) + sum(TAIL, 8) + near + 8.)
+    }
+    pub fn lead(&self) -> f32 { self.ends(&self.bits, self.near_w).0 + self.off(&self.bays[self.cur], self.dw, &self.bits, self.near_w) }
+    fn off(&self, b: &Bay, l: f32, v: &Bits, near: f32) -> f32 { if b.full { start(b.long(l), l, self.ends(v, near).1, b.at) } else { 0. } }
     /// Lungimea spre care merge dockul.
-    pub fn dock_len(&self) -> f32 { let (a, b) = self.ends(&BITS.map(|s| opts::n(s) as f32)); (a + cell() * self.items.len() as f32 + b).max(64.) }
+    pub fn dock_len(&self) -> f32 { let (a, b) = self.ends(&self.want(), self.near_want()); (a + cell() * self.items.len() as f32 + b).max(64.) }
+    /// De unde incep pictogramele de langa ceas, pe lungul dockului, dupa ce se opreste totul.
+    pub fn near_from(&self, b: &Bay) -> f32 { let (v, n) = (self.want(), self.near_want()); b.long(self.tw) - self.ends(&v, n).1 + 9. * most(&v[TAIL..], n) + v[TAIL] * self.sizes()[TAIL] }
+    /// Miscarea lor; spune daca mai au drum.
+    pub fn near_step(&mut self, k: f32) -> bool {
+        let (want, near) = (self.want(), self.near_want());
+        let mut busy = ease(&mut self.near_w, near, k, 0.3);
+        for (b, w) in self.bits.iter_mut().zip(want) { busy |= ease(b, w, k, 0.01) }
+        busy
+    }
     /// Locul iconitei `i` pe ecran, asa cum va fi dupa ce se opreste totul.
     pub fn icon_at(&self, b: &Bay, i: usize, all: bool) -> RECT {
-        let v = BITS.map(|s| opts::n(s) as f32);
-        let a = self.ends(&v).0 + self.off(b, self.tw, &v) + i as f32 * cell();
+        let (v, n) = (self.want(), self.near_want());
+        let a = self.ends(&v, n).0 + self.off(b, self.tw, &v, n) + i as f32 * cell();
         if all { b.bit(self.tw, a, 0., cell(), DOCK_H + gap()) } else { b.bit(self.tw, a + (cell() - 32.) / 2., 8., 32., 32.) }
     }
     /// `here`: mouse-ul e pe dockul asta, deci aici se vad lumina si apasarea.
@@ -199,14 +222,21 @@ impl App {
         };
         let bar = |x: f32, k: f32| if k > 0.02 { c.fill(at(x, 15., 1., 22.), 0., wh(0.18 * k)) };
         let v = &self.bits;
-        let off = self.off(b, self.dw, v);
+        let near = self.near_w;
+        let off = self.off(b, self.dw, v, near);
         let mut x = 8. + off;
         but(x, z[0], v[0], Act::Start, &|b| for (i, j) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] { c.fill(r(b.x + 12.5 + i * 9., b.y + 12.5 + j * 9., 8., 8.), 1.8, acc()) });
         x += z[0] * v[0];
         but(x, z[1], v[1], Act::Find, &|b| c.icon('\u{E721}', b, 17., WHITE));
         x += z[1] * v[1];
-        bar(x + 4., v[0].max(v[1]));
-        x = self.ends(v).0 + off;
+        // desktopurile virtuale, cu numarul lor
+        if v[2] > 0.02 { for i in 0..self.desks.names.len() {
+            let on = i == self.desks.now;
+            but(x + 1. + i as f32 * 28. * v[2], 28., v[2], Act::Desk(i), &|b| { let n = r(b.x + (b.w - 24.) / 2., b.y + (b.h - 24.) / 2., 24., 24.); if on { c.fill(n, 8., wh(0.2)) } c.text(&format!("{}", i + 1), r(n.x, n.y, n.w, n.h - 1.), 13., 600, if on { WHITE } else { SOFT }, Al::C) });
+        } }
+        x += z[2] * v[2];
+        bar(x + 4., most(&v[..TAIL], 0.));
+        x = self.ends(v, near).0 + off;
         let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
         let one = |it: &Item, m: &Mv, on: bool, up: bool| {
             let (up, lit, p) = if here { (up, m.lit, m.p) } else { (false, 0., 1.) };
@@ -222,6 +252,15 @@ impl App {
                     Some(None) => { c.fill(ic.inset(2. + 16. * (1. - q)), 8., wh(0.18 * al)); c.text(&it.name.chars().take(1).collect::<String>().to_uppercase(), ic, 14., 600, wh(0.96 * al), Al::C) }
                     None => {}
                 }
+            }
+            // cat e gata, ca in bara Windows: verde la ea, culoarea ta aici
+            let w = m.rk * al;
+            if w > 0.02 {
+                let (y, k) = (ic.y + ic.h - 6., match m.how { badge::How::Failed => rgb(0xff6b6b, 1.), badge::How::Paused => rgb(0xffc07a, 1.), badge::How::Busy => Col { a: 0.5, ..acc() }, _ => acc() });
+                let part = if m.how == badge::How::Busy { 1. } else { m.run.clamp(0., 1.) };
+                c.fill(r(ic.x + 1., y, 30., 7.), 3.5, rgb(0x0b0d12, 0.82 * w));
+                c.fill(r(ic.x + 3., y + 2., 26., 3.), 1.5, wh(0.2 * w));
+                if part > 0. { c.fill(r(ic.x + 3., y + 2., (26. * part).max(3.), 3.), 1.5, Col { a: k.a * w, ..k }) }
             }
             if let (Some(t), true) = (&m.tag, m.ts > 0.02) {
                 // pe coltul iconitei, ca in bara Windows; se misca odata cu ea
@@ -241,14 +280,39 @@ impl App {
         // cea trasa se deseneaza ultima, ca sa treaca peste celelalte
         for i in (0..self.items.len()).filter(|i| Some(*i) != held).chain(held) { one(&self.items[i], &self.mv[i], self.items[i].wins.contains(&self.active), Some(i) == held) }
         // partea de la coada tine de marginea sticlei, deci merge odata cu ea
-        x = b.long(self.dw) - self.ends(v).1;
-        bar(x + 4., v[2].max(v[3]).max(v[4]));
-        x += 9. * v[2].max(v[3]).max(v[4]);
-        but(x, z[2], v[2], Act::Tray, &|b| c.icon(match side { Side::Bottom => '\u{E70E}', Side::Top => '\u{E70D}', Side::Left => '\u{E76C}', Side::Right => '\u{E76B}' }, b, 11., WHITE));
-        x += z[2] * v[2];
-        but(x, z[3], v[3], Act::Quick, &|b| c.icon('\u{E767}', b, 15., WHITE));
+        x = b.long(self.dw) - self.ends(v, near).1;
+        bar(x + 4., most(&v[TAIL..], near));
+        x += 9. * most(&v[TAIL..], near);
+        but(x, z[3], v[3], Act::Tray, &|b| c.icon(match side { Side::Bottom => '\u{E70E}', Side::Top => '\u{E70D}', Side::Left => '\u{E76C}', Side::Right => '\u{E76B}' }, b, 11., WHITE));
         x += z[3] * v[3];
-        but(x, z[4], v[4], Act::Clock, &|b| {
+        // pictogramele trase langa ceas; cele care n-au inca loc raman ascunse pana se intinde dockul
+        let ds = b.dock.s;
+        for (i, s) in self.slots().into_iter().enumerate() {
+            let k = (near / nook::NEAR - i as f32).clamp(0., 1.);
+            let x = x + i as f32 * nook::NEAR;
+            let Some(n) = s else { if k > 0.02 { let b = at(x + 2., 13., nook::NEAR - 4., 26.); c.fill(b, 8., wh(0.14 * k)) } continue };
+            but(x, nook::NEAR, k, Act::Near(n), &|b| if let Some(p) = &self.near[n].1.pix {
+                let d = (p.w as f32 / ds).clamp(16., 20.);
+                let even = |v: f32| (v * ds).round() / ds;
+                c.image(p, r(even(b.x + (b.w - d) / 2.), even(b.y + (b.h - d) / 2.), d, d), 0.)
+            });
+        }
+        x += near;
+        but(x, z[4], v[4], Act::Lang, &|b| if let Some(l) = self.lang_now() { c.text(&l.short, r(b.x, b.y, b.w, b.h - 1.), 12.5, 600, WHITE, Al::C) });
+        x += z[4] * v[4];
+        but(x, z[5], v[5], Act::Quick, &|b| c.icon('\u{E767}', b, 15., WHITE));
+        x += z[5] * v[5];
+        but(x, z[6], v[6], Act::Batt, &|b| if let Some(t) = &self.batt {
+            let k = if t.low() { rgb(0xff8f87, 1.) } else { WHITE };
+            let p = format!("{}%", t.pct);
+            match (opts::n(S::BBatt), side.up()) {
+                (0, true) => { c.icon(t.icon(), r(b.x, b.y + 2., b.w, 20.), 17., k); c.text(&p, r(b.x - 4., b.y + b.h - 20., b.w + 8., 16.), 11., 600, k, Al::C) }
+                (0, false) => { c.icon(t.icon(), r(b.x + 3., b.y, 24., b.h), 17., k); c.text(&p, r(b.x + 27., b.y, b.w - 27., b.h - 1.), 12., 600, k, Al::L) }
+                _ => c.icon(t.icon(), b, 17., k),
+            }
+        });
+        x += z[6] * v[6];
+        but(x, z[7], v[7], Act::Clock, &|b| {
             let t = watch(side.up());
             let mut y = b.y + (b.h - 2. - 16. * t.len() as f32) / 2.;
             for (i, (s, n, g)) in t.iter().enumerate() { c.text(s, r(b.x - 4., y, b.w + 8., 18.), *n, *g, if i == 0 { WHITE } else { SOFT }, Al::C); y += 16. }

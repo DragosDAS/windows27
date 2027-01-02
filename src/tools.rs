@@ -1,48 +1,16 @@
-//! Unelte: descarcat video cu yt-dlp, curatat fisiere temporare, cautat fisiere.
+//! Unelte: curatat fisiere temporare, cautat fisiere.
 use crate::app::{post, Ui};
-use crate::sys;
-use std::io::{BufRead, BufReader};
-use std::os::windows::process::CommandExt;
+use crate::{opts, sys};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::time::{Duration, SystemTime};
+use windows::core::PCWSTR;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::Shell::*;
 
-pub fn out_dir() -> PathBuf { sys::folder(&FOLDERID_Videos).join("Abur") }
 fn bg(f: impl FnOnce() + Send + 'static) { std::thread::Builder::new().stack_size(512 << 10).spawn(f).ok(); }
-
-/// fmt: 0 = 1080p, 1 = 4K, 2 = doar sunet
-pub fn download(url: String, fmt: u8, premiere: bool) {
-    bg(move || {
-        let dir = out_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let mut c = Command::new("yt-dlp");
-        c.args(["--no-playlist", "--js-runtimes", "node", "--newline", "--no-colors", "--progress-template", "download:@%(progress._percent_str)s|%(progress._speed_str)s", "-P"]).arg(&dir).args(["-o", "%(title).120B [%(id)s].%(ext)s"]);
-        match (fmt, premiere) {
-            (2, true) => { c.args(["-x", "--audio-format", "wav"]); }
-            (2, false) => { c.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]); }
-            (0, true) => { c.args(["-S", "vcodec:h264,res:1080,acodec:m4a", "--merge-output-format", "mp4"]); }
-            // peste 1080p YouTube nu da h264, asa ca il convertim pe placa video
-            (_, true) => { c.args(["-S", "res:2160", "--recode-video", "mov", "--postprocessor-args", "VideoConvertor:-c:v h264_nvenc -preset p5 -cq 19 -c:a aac -b:a 320k"]); }
-            (0, _) => { c.args(["-S", "res:1080", "--merge-output-format", "mp4"]); }
-            _ => { c.args(["-S", "res:2160", "--merge-output-format", "mp4"]); }
-        }
-        let p = c.arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null()).creation_flags(0x0800_0000 | 0x4000).spawn();
-        let Ok(mut p) = p else { post(Ui::Dl(-1., "yt-dlp isn't installed on this PC".into())); return };
-        let err = p.stderr.take().map(|e| std::thread::spawn(move || BufReader::new(e).lines().map_while(|l| l.ok()).filter(|l| l.starts_with("ERROR")).last()));
-        let mut last = -1.;
-        for l in BufReader::new(p.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
-            if let Some((a, b)) = l.strip_prefix('@').and_then(|x| x.split_once('|')) {
-                let v: f32 = a.trim().trim_end_matches('%').parse().unwrap_or(0.);
-                if (v - last).abs() >= 1. { last = v; post(Ui::Dl(v / 100., format!("{}%  {}", v as i32, b.trim()))) }
-            } else if l.starts_with("[VideoConvertor]") || l.starts_with("[Merger]") || l.starts_with("[ExtractAudio]") { post(Ui::Dl(1., "Preparing the file…".into())) }
-        }
-        let ok = p.wait().is_ok_and(|s| s.success());
-        let e = err.and_then(|h| h.join().ok()).flatten();
-        post(Ui::Dl(-1., if ok { "Done. Saved in Videos\\Abur".into() } else { e.map_or("Didn't work".into(), |e| e.trim_start_matches("ERROR: ").chars().take(90).collect()) }));
-    });
-}
 
 /// Doar fisiere din %TEMP% neatinse de cel putin doua zile.
 fn temp(dir: &Path, del: bool, depth: u32) -> u64 {
@@ -59,6 +27,9 @@ fn temp(dir: &Path, del: bool, depth: u32) -> u64 {
 }
 pub fn clean(del: bool) { bg(move || post(Ui::Temp(temp(&std::env::temp_dir(), del, 0), del))) }
 
+/// Felul discului, asa cum il spune GetDriveTypeW.
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
 pub static GEN: AtomicU32 = AtomicU32::new(0);
 /// Cauta direct pe disc, fara index tinut in memorie. O cautare noua o opreste pe cea veche.
 pub fn find(q: String) {
@@ -67,18 +38,102 @@ pub fn find(q: String) {
         std::thread::sleep(Duration::from_millis(140));
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
         let mut out = vec![];
-        for f in [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Videos, &FOLDERID_Music] { walk(&sys::folder(f), &words, &mut out, my, 0) }
-        if GEN.load(SeqCst) == my { post(Ui::Files(my, out)) }
+        let own = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Videos, &FOLDERID_Music].map(sys::folder);
+        for f in &own { walk(f, &words, &mut out, my, 0) }
+        if GEN.load(SeqCst) != my { return }
+        // restul discurilor: doar cand te-ai oprit din scris si mai e loc pentru rezultate
+        let more = opts::on(opts::S::InDrives) && out.len() < MOST && q.chars().count() >= 3;
+        post(Ui::Files(my, out.clone(), more));
+        if !more { return }
+        std::thread::sleep(Duration::from_millis(350));
+        if GEN.load(SeqCst) != my { return }
+        unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+        far(drives(), &own, &words, &mut out, my);
+        if GEN.load(SeqCst) == my { post(Ui::Files(my, out, false)) }
     });
 }
-fn walk(d: &Path, words: &[String], out: &mut Vec<PathBuf>, my: u32, depth: u32) {
-    let mut subs = vec![];
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-        if out.len() >= 6 || GEN.load(Relaxed) != my { return }
-        let n = e.file_name().to_string_lossy().to_lowercase();
-        if n.starts_with(['.', '$']) || n == "desktop.ini" { continue }
-        if words.iter().all(|w| n.contains(w.as_str())) { out.push(e.path()) }
-        if e.file_type().is_ok_and(|t| t.is_dir()) && !matches!(n.as_str(), "node_modules" | "target" | "__pycache__") { subs.push(e.path()) }
+/// Cate fisiere ajung, cu totul.
+const MOST: usize = 6;
+/// Discurile din calculator; cele din retea si CD-urile raspund prea greu.
+fn drives() -> Vec<PathBuf> {
+    #[cfg(feature = "probe")]
+    if let Some(p) = std::env::var_os("ABUR_DISCURI") { return std::env::split_paths(&p).collect() }
+    let all = unsafe { GetLogicalDrives() };
+    (0..26).filter(|i| all & 1 << i != 0).map(|i| format!("{}:\\", (b'A' + i as u8) as char)).filter(|d| matches!(unsafe { GetDriveTypeW(PCWSTR(sys::wide(d).as_ptr())) }, DRIVE_FIXED | DRIVE_REMOVABLE)).map(PathBuf::from).collect()
+}
+/// Ce e intr-un folder: numele cu litere mici (scrise in `low`, mereu acelasi loc), numele adevarat si daca e folder.
+/// Windows le da in calupuri mari. Scurtaturile spre alte foldere nu se pun ca foldere, ca ne-ar plimba in cerc.
+fn each(d: &Path, low: &mut String, mut f: impl FnMut(&str, &[u16], bool) -> bool) {
+    let p = d.join("*");
+    let s = p.to_string_lossy();
+    // asa merg si caile lungi
+    let w = sys::wide(&if s.as_bytes().get(1) == Some(&b':') { format!("\\\\?\\{s}") } else { s.into() });
+    let mut x = WIN32_FIND_DATAW::default();
+    unsafe {
+        let Ok(h) = FindFirstFileExW(PCWSTR(w.as_ptr()), FindExInfoBasic, &mut x as *mut _ as _, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) else { return };
+        loop {
+            let n = &x.cFileName[..x.cFileName.iter().position(|c| *c == 0).unwrap_or(0)];
+            if !matches!(n, [] | [46] | [46, 46]) {
+                low.clear();
+                for c in char::decode_utf16(n.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')) { if c.is_ascii() { low.push(c.to_ascii_lowercase()) } else { low.extend(c.to_lowercase()) } }
+                let link = x.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && x.dwReserved0 & 0x2000_0000 != 0;
+                if !f(low, n, x.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && !link) { break }
+            }
+            if FindNextFileW(h, &mut x).is_err() { break }
+        }
+        let _ = FindClose(h);
     }
-    if depth < 5 { for s in subs { walk(&s, words, out, my, depth + 1) } }
+}
+/// Foldere in care nu ai pus tu nimic, sau in care sunt zeci de mii de bucati fara nume.
+fn dull(name: &str, top: bool) -> bool {
+    name.starts_with(['.', '$']) || matches!(name, "node_modules" | "target" | "__pycache__" | "appdata" | "system volume information") || top && matches!(name, "windows" | "windows.old" | "programdata" | "recovery" | "perflogs")
+}
+/// Pe toate discurile, de sus in jos: ce e mai la suprafata vine primul. Ce s-a gasit se arata pe loc.
+fn far(tops: Vec<PathBuf>, own: &[PathBuf], words: &[String], out: &mut Vec<PathBuf>, my: u32) {
+    let mut line: std::collections::VecDeque<(PathBuf, u32)> = tops.into_iter().map(|d| (d, 0)).collect();
+    let (mut told, mut low) = (std::time::Instant::now(), String::new());
+    while let Some((d, depth)) = line.pop_front() {
+        let had = out.len();
+        each(&d, &mut low, |n, name, dir| {
+            if GEN.load(Relaxed) != my { return false }
+            let hit = words.iter().all(|w| n.contains(w.as_str()));
+            // calea se scrie doar pentru cele de care e nevoie, ca sunt milioane
+            if !hit && !dir || dull(n, depth == 0) { return true }
+            let p = d.join(std::ffi::OsString::from_wide(name));
+            if hit && !out.contains(&p) { out.push(p.clone()) }
+            // folderele tale au fost deja cautate
+            if dir && depth < 12 && !own.contains(&p) { line.push_back((p, depth + 1)) }
+            out.len() < MOST
+        });
+        if out.len() >= MOST || GEN.load(Relaxed) != my { return }
+        if out.len() != had && told.elapsed() > Duration::from_millis(120) { told = std::time::Instant::now(); post(Ui::Files(my, out.clone(), true)) }
+    }
+}
+fn walk(d: &Path, words: &[String], out: &mut Vec<PathBuf>, my: u32, depth: u32) {
+    let (mut subs, mut low) = (vec![], String::new());
+    each(d, &mut low, |n, name, dir| {
+        if out.len() >= MOST || GEN.load(Relaxed) != my { return false }
+        if n.starts_with(['.', '$']) || n == "desktop.ini" { return true }
+        let p = || d.join(std::ffi::OsString::from_wide(name));
+        if words.iter().all(|w| n.contains(w.as_str())) { out.push(p()) }
+        if dir && !matches!(n, "node_modules" | "target" | "__pycache__") { subs.push(p()) }
+        true
+    });
+    if depth < 5 && out.len() < MOST && GEN.load(Relaxed) == my { for s in subs { walk(&s, words, out, my, depth + 1) } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn drives_are_searched_from_the_top() {
+        let d = std::env::temp_dir().join(format!("abur_discuri_{}", std::process::id()));
+        let mk = |p: &str| { let p = d.join(p); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap() };
+        for p in ["Games/Deep/Deeper/needle deep.txt", "Needle top.txt", "Windows/needle system.txt", "Games/node_modules/needle junk.js", "Mine/needle mine.txt", "Games/Windows/needle game.txt"] { mk(p) }
+        let (my, mut out) = (GEN.load(SeqCst), vec![]);
+        far(vec![d.clone()], &[d.join("Mine")], &["needle".into(), "e".into()], &mut out, my);
+        let v: Vec<String> = out.iter().map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        // cele de deasupra intai; fara Windows de pe disc, fara gunoi si fara folderul deja cautat
+        assert_eq!(v, ["Needle top.txt", "Games/Windows/needle game.txt", "Games/Deep/Deeper/needle deep.txt"]);
+    }
 }

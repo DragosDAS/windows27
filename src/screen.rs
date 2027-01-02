@@ -1,7 +1,7 @@
 //! Ecranele si fundalul Windows-ului: ce se poate alege pentru fiecare si alegerea ta. Totul merge pe alt fir, fiindca
 //! Windows raspunde uneori abia dupa o secunda, cat se stinge si se aprinde ecranul.
 use crate::gfx::Pix;
-use crate::{files, lean, sys};
+use crate::{files, lean, ram, sys, text};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
@@ -15,16 +15,22 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum K { Size, Rate, Scale, Turn, Photo, Fit, Apps, Bar, Clear }
+pub enum K { Size, Rate, Scale, Turn, Photo, Fit, Apps, Bar, Clear, Text(text::T), Ram(ram::R) }
 /// Latime, inaltime, de cate ori pe secunda, cum e intors. La scara si la poza conteaza doar primul numar.
 type Val = [i32; 4];
 #[derive(Clone)]
 pub struct One { pub text: String, pub hint: &'static str, v: Val }
+impl One { pub fn new(text: &str, hint: &'static str, v: i32) -> One { One { text: text.into(), hint, v: [v, 0, 0, 0] } } pub fn is(&self) -> i32 { self.v[0] } }
 #[derive(Clone)]
-pub enum How { /** raspunsurile si cel de acum */ List(Vec<One>, usize), Flip(bool), Photo(Option<Pix>) }
-/// Un rand din pagina. `wall`: e al fundalului, nu al ecranului.
+pub enum How {
+    /** raspunsurile si cel de acum */ List(Vec<One>, usize), Flip(bool), Photo(Option<Pix>),
+    Bar { range: (i32, i32), step: i32, def: i32, val: i32, say: fn(i32) -> String },
+    /** o culoare, aleasa de pe curcubeu */ Tint(u32), /** butonul si daca se poate apasa */ Push(&'static str, bool),
+    /** desenul care arata ce ai ales */ Show, /** doar o vorba */ Word,
+}
+/// Un rand din pagina. `on`: 0 e al ecranului, 1 al fundalului, 2 al scrisului, 3 al luminilor.
 #[derive(Clone)]
-pub struct Set { pub wall: bool, pub head: String, pub name: &'static str, pub note: String, pub how: How, pub what: K, dev: [u16; 32] }
+pub struct Set { pub on: u8, pub head: String, pub name: &'static str, pub note: String, pub how: How, pub what: K, pub dev: [u16; 32] }
 /// Ce era inainte si ce e acum: cat nu ai spus ca vezi bine, Windows nu tine minte schimbarea.
 #[derive(Clone)]
 pub struct Back { dev: [u16; 32], was: Val, now: Val }
@@ -40,12 +46,17 @@ const FACE: (u32, u32) = (256, 144);
 pub fn read() -> Vec<Set> {
     unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
     let mut v = displays();
+    // scrisul are un grup pentru fiecare ecran, cu aceleasi titluri
+    let mut each: Vec<(String, [u16; 32])> = vec![];
+    for s in &v { if each.last().is_none_or(|e| e.1 != s.dev) { each.push((s.head.clone(), s.dev)) } }
     v.extend(wall());
+    v.extend(text::rows(&each));
+    v.extend(ram::rows());
     v
 }
 
 // ---------- ecranele ----------
-struct Scr { dev: [u16; 32], name: String, at: (LUID, u32), /** marimea pentru care e facut */ best: (i32, i32) }
+struct Scr { inner: bool, dev: [u16; 32], name: String, at: (LUID, u32), /** marimea pentru care e facut */ best: (i32, i32) }
 unsafe fn ask<T: Default>(t: i32, at: (LUID, u32)) -> Option<T> {
     // fiecare intrebare incepe cu acelasi antet
     let mut q = T::default();
@@ -53,6 +64,8 @@ unsafe fn ask<T: Default>(t: i32, at: (LUID, u32)) -> Option<T> {
     *h = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(t), size: size_of::<T>() as u32, adapterId: at.0, id: at.1 };
     (DisplayConfigGetDeviceInfo(h) == 0).then_some(q)
 }
+/// E ecranul laptopului, nu unul legat cu cablu?
+pub fn built_in(dev: &[u16; 32]) -> bool { screens().iter().any(|s| s.inner && s.dev == *dev) }
 fn screens() -> Vec<Scr> {
     unsafe {
         let (mut p, mut m) = (0, 0);
@@ -70,7 +83,10 @@ fn screens() -> Vec<Scr> {
             let n = String::from_utf16_lossy(&t.monitorFriendlyDeviceName);
             let n = n.trim_end_matches('\0').trim();
             let n = if t.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL { "Built-in screen" } else if n.is_empty() { "Screen" } else { n };
-            v.push(Scr { dev: s.viewGdiDeviceName, name: n.into(), at, best: (b.width as i32, b.height as i32) });
+            // in poze nu apar monitoarele de pe calculatorul pe care au fost facute
+            let n = if crate::demo() { ["Side screen", "Studio OLED"][v.len() % 2] } else { n };
+            let inner = matches!(t.outputTechnology, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS);
+            v.push(Scr { inner, dev: s.viewGdiDeviceName, name: n.into(), at, best: (b.width as i32, b.height as i32) });
         }
         v
     }
@@ -130,7 +146,7 @@ fn displays() -> Vec<Set> {
             // imaginile intretesute si cele cu putine culori sunt pentru televizoare vechi
             if m.dmBitsPerPel == 32 && unsafe { m.Anonymous2.dmDisplayFlags } & 2 == 0 { modes.push(val(&m)) }
         }
-        let mut add = |name, note: &str, what, (l, at): (Vec<One>, usize)| v.push(Set { wall: false, head: head.clone(), name, note: note.into(), how: How::List(l, at), what, dev: s.dev });
+        let mut add = |name, note: &str, what, (l, at): (Vec<One>, usize)| v.push(Set { on: 0, head: head.clone(), name, note: note.into(), how: How::List(l, at), what, dev: s.dev });
         let best = if now[3] & 1 == 1 { (s.best.1, s.best.0) } else { s.best };
         let here = |v: &[Val], k: usize| v.iter().position(|x| x[..=k] == now[..=k]).unwrap_or(0);
         let l = sizes(&modes, now);
@@ -180,7 +196,7 @@ unsafe fn photo(d: &IDesktopWallpaper) -> PathBuf {
 }
 fn wall() -> Vec<Set> {
     let mut v = vec![];
-    let mut add = |head: &str, name, note: String, what, how| v.push(Set { wall: true, head: head.into(), name, note, how, what, dev: [0; 32] });
+    let mut add = |head: &str, name, note: String, what, how| v.push(Set { on: 1, head: head.into(), name, note, how, what, dev: [0; 32] });
     match desk() {
         Ok(d) => unsafe {
             let p = photo(&d);
@@ -239,6 +255,8 @@ pub fn set(s: &Set, n: usize, own: HWND) -> Done {
         K::Apps => flip("AppsUseLightTheme", n == 0),
         K::Bar => flip("SystemUsesLightTheme", n == 0),
         K::Clear => flip("EnableTransparency", n != 0),
+        // astea se schimba pe loc, din fereastra
+        K::Text(_) | K::Ram(_) => Done::No,
     }
 }
 

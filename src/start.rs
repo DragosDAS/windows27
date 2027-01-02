@@ -56,7 +56,7 @@ impl App {
         self.menu = Menu { on: true, back: unsafe { GetForegroundWindow() }, me, ..Default::default() };
         self.start_fill();
         // ce s-a instalat intre timp apare singur, fara sa asteptam dupa lista
-        if tick() - self.listed > 60_000 { self.listed = tick(); std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), vec![]))); }
+        if tick() - self.listed > 60_000 { self.listed = tick(); self.icons_again(); std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), vec![]))); }
         // dock-ul vine si el, chiar daca o aplicatie e pe tot ecranul
         self.pop = self.here();
         self.bays[self.pop].peek = true;

@@ -56,7 +56,7 @@ impl App {
             self.away_to = Some(edge::Side::now());
             self.recheck();
             timer(self.ctl, T::Move, opts::ms(250) as u32 + 10);
-        } else if any(&[Size, Gap, Space, Round, Mons, BStart, BFind, BTray, BSound, BClock, Date, H12]) {
+        } else if any(&[Size, Gap, Space, Round, Mons, BStart, BFind, BDesk, BTray, BLang, BSound, BBatt, BClock, Date, H12]) {
             if any(&[Size, Gap, Space]) { self.hover_close(); self.fly_close() }
             self.dock_fit();
             self.homes();
@@ -67,14 +67,19 @@ impl App {
             if any(&[Size, Mons]) { timer(self.ctl, T::Sharp, 250) }
         }
         if any(&[Badge]) { self.tags_up() }
+        if any(&[Run]) { self.runs_up() }
+        if any(&[BDesk]) { self.desks_on() }
+        if any(&[BBatt, BLang]) { self.gear_up() }
+        if any(&[Near]) { self.near_up(); if self.fly == Some(K::Icons) { self.icons_fill() } }
+        if any(&[Glow]) { if opts::on(Glow) { self.glow_ask() } if self.fly == Some(K::Sound) { self.sound_fit() } }
         if any(&[Mark, Call]) { if !opts::on(Call) { self.calls.clear() } self.dirty = true; self.go() }
         if any(&[PanelEdge, Panel]) { self.panel_close(); let low = panel_low(); for b in &self.bays { b.strips(low) } }
         if any(&[Tuck]) { timer(self.ctl, T::Room, 250) }
         if any(&[Desk]) { self.recheck() }
         if any(&[Hide, Tuck, Over, PanelEdge, Panel]) { for b in &mut self.bays { b.peek = false } self.recheck() }
         // cat umbli la el, dockul se arata, oricat de ascuns ar fi de obicei
-        if !moved && any(&[Size, Gap, Space, Round, BStart, BFind, BTray, BSound, BClock, Date, Mark, Badge, Dark, Accent, Blur, Running]) { self.glance() }
-        if any(&[Hover, HoverSize]) { self.hover_close() }
+        if !moved && any(&[Size, Gap, Space, Round, BStart, BFind, BDesk, BTray, BLang, BSound, BBatt, BClock, Near, Date, Mark, Badge, Dark, Accent, Blur, Running]) { self.glance() }
+        if any(&[Hover, HoverSize, HoverPlay]) { self.hover_close() }
         if any(&[Clock, Stats, Music]) { self.widgets(); self.stat_arm(); self.draw(K::Clock); self.stat_tick() }
         if any(&[Clock, Sky]) && self.sky.is_none() { self.weather() }
         if any(&[H12, Fahr, Sky, Week]) { self.draw(K::Clock); if self.open { self.draw(K::Panel) } for k in [K::Cal, K::Wx] { if self.fly == Some(k) { self.draw(k) } } }
@@ -156,14 +161,18 @@ impl App {
         if want != self.dpx {
             // cele vechi raman pana vin altele, daca erau tot mari
             if want == 0 { self.icons.retain(|k, _| !k.starts_with(BIG)) }
-            self.asked.retain(|k| !k.starts_with(BIG));
+            self.asked.retain(|k| !k.starts_with(BIG)); self.lost.retain(|k, _| !k.starts_with(BIG));
             self.dpx = want;
             self.dirty = true; self.go(); self.draw(K::Dock);
         }
         if want == 0 { return }
         let keys: Vec<String> = self.items.iter().map(|i| i.key.clone()).filter(|k| self.asked.insert(crisp(k))).collect();
         if keys.is_empty() { return }
-        std::thread::spawn(move || post(Ui::Icons(apps::ask_icons(keys, want).into_iter().filter(|x| x.1.is_some()).map(|x| (crisp(&x.0), x.1)).collect())));
+        std::thread::spawn(move || {
+            let mut v = apps::ask_icons(keys.clone(), want);
+            for k in keys { if !v.iter().any(|x| x.0 == k) { v.push((k, None)) } }
+            post(Ui::Icons(v.into_iter().map(|x| (crisp(&x.0), x.1)).collect()))
+        });
     }
 
     // ---------- widgeturile ----------
@@ -240,7 +249,7 @@ fn grown(p: (i32, i32), size: (f32, f32), was: f32, now: f32, m: RECT) -> (i32, 
     };
     (axis(p.0, size.0, m.left, m.right), axis(p.1, size.1, m.top, m.bottom))
 }
-const BIG: &str = "\u{2}";
+pub(super) const BIG: &str = "\u{2}";
 fn crisp(key: &str) -> String { format!("{BIG}{key}") }
 
 #[cfg(test)]
