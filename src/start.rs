@@ -9,8 +9,14 @@ pub struct Menu {
     pub on: bool, rows: Vec<Row>, y: f32, to: f32, pub live: bool, mv: Vec<(f32, f32)>, pub hold: Option<Hold>,
     /// butoanele de oprire sunt la vedere
     pow: bool, /// ales din sageti: (fixate sau lista, al catelea)
-    cur: Option<(bool, usize)>, bar: Option<f32>, back: HWND, who: String,
+    cur: Option<(bool, usize)>, bar: Option<f32>, back: HWND, me: Me,
 }
+/// Contul din coltul de jos: numele, poza, si fisierul din care vine poza, la cati pixeli.
+#[derive(Default)]
+struct Me { name: String, from: Option<(PathBuf, u32)>, pic: Face }
+/// Cat poza e pe drum nu punem litera, ca sa nu se schimbe sub ochii tai.
+#[derive(Default)]
+enum Face { #[default] None, Soon, Here(Pix) }
 
 pub const MW: f32 = 720.;
 const MH: f32 = 584.;
@@ -23,6 +29,8 @@ const GX: f32 = 284.;
 const CW: f32 = 105.;
 const CH: f32 = 85.;
 const MAX: usize = 16;
+/// poza contului
+const FACE: f32 = 34.;
 const DIRS: [(char, &str); 5] = [('\u{E896}', "Downloads"), ('\u{E8A5}', "Documents"), ('\u{E8B9}', "Pictures"), ('\u{E714}', "Videos"), ('\u{E977}', "This PC")];
 const POWER: [(&str, f32); 4] = [("Lock", 74.), ("Sleep", 78.), ("Restart", 86.), ("Shut down", 104.)];
 
@@ -43,8 +51,9 @@ impl App {
         self.host = K::Start;
         self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
         self.off = 0.; self.lit = true; self.idle = 0; self.blink();
-        let who = if self.menu.who.is_empty() { sys::user() } else { std::mem::take(&mut self.menu.who) };
-        self.menu = Menu { on: true, back: unsafe { GetForegroundWindow() }, who, ..Default::default() };
+        let mut me = std::mem::take(&mut self.menu.me);
+        if me.name.is_empty() { me.name = sys::user() }
+        self.menu = Menu { on: true, back: unsafe { GetForegroundWindow() }, me, ..Default::default() };
         self.start_fill();
         // ce s-a instalat intre timp apare singur, fara sa asteptam dupa lista
         if tick() - self.listed > 60_000 { self.listed = tick(); std::thread::spawn(|| post(Ui::Apps(apps::ask_list(), vec![]))); }
@@ -55,6 +64,7 @@ impl App {
         timer(self.ctl, T::Peek, 900);
         let (m, s) = self.spot();
         self.start.scale(s);
+        self.face_ask((FACE * s).round() as u32);
         let _ = self.start.size(MW, MH);
         let (w, h) = self.start.px();
         self.start.hover = None;
@@ -69,6 +79,25 @@ impl App {
         sys::front(self.start.hwnd);
         #[cfg(feature = "probe")]
         crate::log(&format!("start: deschis in {:?}, {} aplicatii", t.elapsed(), self.apps.len()));
+    }
+    /// Poza se citeste o singura data; apoi doar daca ti-ai schimbat-o sau Start s-a mutat pe un monitor cu alta marire.
+    fn face_ask(&mut self, px: u32) {
+        let from = if opts::on(S::Face) { sys::face(px).map(|p| (p, px)) } else { None };
+        if from == self.menu.me.from { return }
+        self.menu.me.pic = if from.is_some() { Face::Soon } else { Face::None };
+        if let Some((p, n)) = from.clone() {
+            std::thread::spawn(move || {
+                unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+                let x = crate::files::pic::open(&p, (n, n)).ok().map(|x| x.0);
+                post(Ui::Face(p, n, x));
+            });
+        }
+        self.menu.me.from = from;
+    }
+    pub fn face_came(&mut self, p: PathBuf, n: u32, x: Option<Pix>) {
+        if self.menu.me.from.as_ref().is_none_or(|f| f.0 != p || f.1 != n) { return }
+        self.menu.me.pic = x.map_or(Face::None, Face::Here);
+        if self.menu.on { self.draw(K::Start) }
     }
     /// `back`: fereastra de dinainte redevine activa.
     pub fn start_close(&mut self, back: bool) {
@@ -371,14 +400,16 @@ impl App {
     fn v_foot(&self, c: &Ctx) {
         let y = MH - 58.;
         c.fill(r(16., y, MW - 32., 1.), 0., rgb(0xffffff, 0.12));
-        let w = (self.g.measure(&self.menu.who, 13.5, 550) + 65.).ceil().min(256.);
+        let me = &self.menu.me;
+        let w = (self.g.measure(&me.name, 13.5, 550) + 65.).ceil().min(256.);
         let b = r(14., y + 7., w, 44.);
         let over = c.hit(b, Act::Me);
         self.mark(c, b, 14., over, false);
-        let b = r(20., y + 12., 34., 34.);
-        c.fill(b, 17., Col { a: 0.34, ..acc() });
-        c.text(&self.menu.who.chars().take(1).collect::<String>().to_uppercase(), r(b.x, b.y - 1., b.w, b.h), 15., 650, WHITE, Al::C);
-        c.text(&self.menu.who, r(64., y + 12., w - 58., 33.), 13.5, 550, WHITE, Al::L);
+        let b = r(20., y + 12., FACE, FACE);
+        if let Face::Here(p) = &me.pic { c.cover(p, b, b.w / 2., 1.); c.line(b.inset(0.5), b.w / 2. - 0.5, 1., rgb(0xffffff, 0.16)) }
+        else { c.fill(b, b.w / 2., Col { a: 0.34, ..acc() }) }
+        if let Face::None = me.pic { c.text(&me.name.chars().take(1).collect::<String>().to_uppercase(), r(b.x, b.y - 1., b.w, b.h), 15., 650, WHITE, Al::C) }
+        c.text(&me.name, r(64., y + 12., w - 58., 33.), 13.5, 550, WHITE, Al::L);
         let x = MW - 20. - 36.;
         c.ibtn(r(x, y + 11., 36., 36.), if self.menu.pow { '\u{E711}' } else { '\u{E7E8}' }, if self.menu.pow { 12. } else { 16. }, Act::Power(9), self.menu.pow);
         if self.menu.pow {

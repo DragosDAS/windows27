@@ -139,6 +139,7 @@ const PARTS: &[Part] = &[
     Part { page: 2, head: "Start", lines: &[
         l("Windows key opens Abur's Start", "Off: it opens the Windows one.", Flip(S::Win)),
         l("Folder shortcuts", "Downloads, Documents, Pictures, Videos and This PC.", Flip(S::Dirs)),
+        l("Account picture", "The one from Windows, next to your name.", Flip(S::Face)),
     ] },
     Part { page: 2, head: "Search", lines: &[
         l("Shortcut", "Opens the search bar from anywhere.", Pick(S::Hot, &["Alt + Space", "Ctrl + Space", "Alt + Shift + Space", "None"])),

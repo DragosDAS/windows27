@@ -1,7 +1,7 @@
 //! Fereastra de fisiere. Are procesul ei: cat e inchisa nu ocupa nimic, iar ce incarca Windows pentru
 //! miniaturi si meniuri (extensii ale altor programe) nu ajunge niciodata in dock.
 mod ask;
-mod bin;
+pub mod bin;
 pub mod desk;
 mod load;
 pub mod pic;

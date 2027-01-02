@@ -35,7 +35,7 @@ sets! {
     // desktop
     Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Desk = 1, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
     // Start si cautare
-    Win = 1, 0, 1; Dirs = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Calc = 1, 0, 1; CalcLog = 1, 0, 1; Rates = 1, 0, 1; Engine = 0, 0, 2;
+    Win = 1, 0, 1; Dirs = 1, 0, 1; Face = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Calc = 1, 0, 1; CalcLog = 1, 0, 1; Rates = 1, 0, 1; Engine = 0, 0, 2;
     // panoul ascuns
     Panel = 1, 0, 1; PanelWait = 160, 0, 1000; PanelEdge = 0, 0, 1; PanelTab = 0, 0, 3;
     // taste si sunet

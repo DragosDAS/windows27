@@ -68,7 +68,7 @@ pub enum Ui {
     Media(Option<media::Now>), Art(Option<Pix>), Lyrics(String, net::Lyrics), Weather(net::Weather), Place(Option<(String, f64, f64)>),
     Found(std::result::Result<Option<update::New>, ()>), Step(update::Step), New(std::result::Result<(), &'static str>),
     Apps(Vec<apps::App>, Vec<String>), Icons(Vec<(String, Option<Pix>)>), Files(u32, Vec<PathBuf>), Dl(f32, String), Temp(u64, bool), Tray, Sound(Vec<sound::Dev>), Radio(sound::Radios),
-    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates,
+    /** s-a copiat ceva */ Clips, /** poza din istoric, micsorata */ Shot(u32, Pix), /** a venit cursul valutelor */ Rates, /** poza contului, din fisierul acela, la marimea aceea */ Face(PathBuf, u32, Option<Pix>),
 }
 static BOX: Mutex<Vec<Ui>> = Mutex::new(vec![]);
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -855,6 +855,7 @@ impl App {
             Ui::Icons(v) => { for (k, p) in v { self.icons.insert(k, p); } crate::mem("iconite"); self.dirty = true; self.go(); if self.search.shown.get() { self.draw(K::Search) } if self.menu.on { self.draw(K::Start) } if self.switch_w.shown.get() { self.draw(K::Switch) } if self.hov.on { self.draw(K::Hover) } if self.clips.on { self.draw(K::Clips) } }
             Ui::Clips => self.clips_fill(),
             Ui::Shot(id, p) => self.clips_face(id, p),
+            Ui::Face(f, n, p) => self.face_came(f, n, p),
             Ui::Files(g, f) => if g == tools::GEN.load(SeqCst) && self.field().shown.get() { self.files = f; self.results() },
             Ui::Tray => if self.fly == Some(K::Icons) { self.icons_fill() },
             Ui::Found(r) => self.news_found(r),

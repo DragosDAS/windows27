@@ -280,6 +280,21 @@ pub fn user() -> String {
     let ok = unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) };
     if ok && n > 0 { String::from_utf16_lossy(&b[..n as usize]).trim_end_matches('\0').to_string() } else { std::env::var("USERNAME").unwrap_or_default() }
 }
+/// Poza contului. Windows o tine gata facuta in mai multe marimi; o luam pe cea mai mica din care `px` pixeli ies clar.
+pub fn face(px: u32) -> Option<PathBuf> {
+    #[cfg(feature = "probe")]
+    if let Some(p) = std::env::var_os("ABUR_FATA") { return Some(p.into()) }
+    if crate::demo() { return None }
+    let k = wide(&format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\{}", crate::files::bin::sid()?));
+    let get = |n: u32| {
+        let (v, mut b) = (wide(&format!("Image{n}")), [0u16; 520]);
+        let mut z = size_of_val(&b) as u32;
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut z)) }.ok().ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&b[..(z as usize / 2).saturating_sub(1)]))).filter(|p| p.is_file())
+    };
+    const ALL: [u32; 7] = [64, 96, 192, 240, 448, 48, 40];
+    ALL.into_iter().filter(|n| *n >= 2 * px).chain(ALL.into_iter().rev().filter(|n| *n < 2 * px)).find_map(get)
+}
 /// 0 blocheaza, 1 repaus, 2 reporneste, 3 opreste, 4 iese din cont. Programele cu lucruri nesalvate sunt intrebate, nu inchise cu forta.
 pub fn power(n: u8) {
     use std::os::windows::process::CommandExt;

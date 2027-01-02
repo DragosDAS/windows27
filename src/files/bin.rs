@@ -31,7 +31,7 @@ pub fn place(p: &Path) -> String {
 }
 
 /// Fiecare om are Cosul lui pe fiecare disc, intr-un folder numit dupa contul lui.
-fn sid() -> Option<&'static str> {
+pub fn sid() -> Option<&'static str> {
     static S: OnceLock<Option<String>> = OnceLock::new();
     S.get_or_init(|| unsafe {
         let (mut t, mut n, mut b) = (HANDLE::default(), 0, [0u64; 32]);
