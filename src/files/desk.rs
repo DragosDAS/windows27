@@ -155,6 +155,8 @@ fn run(at: POINT) -> Result<()> {
         let i = hit(at);
         let v = match (i, i.and_then(|_| d.as_ref())) {
             (Some(i), Some(d)) => { d.pick(i); d.meant(i) }
+            // in poze meniul nu atinge desktopul
+            _ if crate::demo() => vec![],
             _ => {
                 std::thread::spawn(|| {
                     let _ = windows::Win32::System::Ole::OleInitialize(None);

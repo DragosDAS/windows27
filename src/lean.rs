@@ -77,10 +77,13 @@ fn service(n: &str, late: bool, on: bool) -> bool {
     true
 }
 pub fn on(i: usize) -> bool {
+    // in poze toate sunt cum vin cu Windows, iar clicurile nu schimba nimic
+    if crate::demo() { return true }
     match &ALL[i] { Service(n, _) => starts(n) == Some(true), Keys(v) => !v.iter().all(|(k, n, off)| read(k, n) == Some(*off)) }
 }
 /// Serviciile cer acordul de administrator: le schimba o copie a noastra, iar `done` vine dupa ce termina.
 pub fn set(i: usize, on: bool, done: fn()) {
+    if crate::demo() { return done() }
     match &ALL[i] {
         Keys(v) => for (k, n, off) in *v { write(k, n, (!on).then_some(*off)) },
         Service(..) => { std::thread::spawn(move || { ask(&format!("--lean {i} {}", on as u8)); done() }); }
@@ -116,6 +119,7 @@ const APPS: &[(&str, &str, &str)] = &[
 pub struct App { pub full: String, pub id: String, pub name: &'static str, pub note: &'static str }
 /// Cele de pe calculatorul asta, in ordinea din tabel. Dureaza, deci se cheama de pe alt fir.
 pub fn apps() -> Vec<App> {
+    if crate::demo() { return [0, 1, 5, 9, 10, 26].iter().filter_map(|i| APPS.get(*i)).map(|a| App { full: a.0.into(), id: format!("{}_8wekyb3d8bbwe!App", a.0), name: a.1, note: a.2 }).collect() }
     sys::com();
     let go = || -> Result<Vec<(usize, App)>> {
         let mut v = vec![];
@@ -133,6 +137,7 @@ pub fn apps() -> Vec<App> {
 }
 /// O scoate doar din contul tau; se poate pune la loc din Microsoft Store.
 pub fn remove(full: &str) -> bool {
+    if crate::demo() { return false }
     sys::com();
     (|| PackageManager::new()?.RemovePackageAsync(&HSTRING::from(full))?.join()?.ExtendedErrorCode()?.ok())().is_ok()
 }

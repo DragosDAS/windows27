@@ -132,11 +132,28 @@ pub fn start() {
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("AburCopiate"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(me.into()), None) else { return WND.store(0, SeqCst) };
         WND.store(h.0 as isize, SeqCst);
         *BOOK.lock().unwrap() = std::fs::read(file()).ok().and_then(|b| lock(&b, false)).map(|b| unpack(&b)).unwrap_or_default();
-        let _ = AddClipboardFormatListener(h);
-        take(h);
+        #[cfg(feature = "probe")]
+        let made_up = sample();
+        #[cfg(not(feature = "probe"))]
+        let made_up = false;
+        if !made_up { let _ = AddClipboardFormatListener(h); take(h) }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); }
     });
+}
+/// Un istoric inventat, pentru poze; ce ai copiat tu nu se citeste.
+#[cfg(feature = "probe")]
+fn sample() -> bool {
+    let Some(p) = std::env::var_os("ABUR_COPIATE") else { return false };
+    let c = |what, text: &str, png: Vec<u8>, pin| Clip { id: NEXT.fetch_add(1, SeqCst), pin, what, text: text.into(), html: vec![], rtf: vec![], png };
+    *BOOK.lock().unwrap() = vec![
+        c(What::Text, "Thanks for your message! I'll get back to you tomorrow.", vec![], true),
+        c(What::Text, "https://github.com/DragosDAS/windows27", vec![], false),
+        c(What::Pic, "", std::fs::read(p).unwrap_or_default(), false),
+        c(What::Files, "C:\\Users\\Public\\Summer trip\\Golden lake.jpg\nC:\\Users\\Public\\Summer trip\\Pine valley.jpg", vec![], false),
+        c(What::Text, "Meeting moved to Thursday, 10:30", vec![], false),
+    ];
+    true
 }
 /// Oprit din setari: uitam tot ce s-a copiat; cele fixate raman pe disc.
 pub fn stop() {
