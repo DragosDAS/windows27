@@ -2,7 +2,7 @@
 
 # windows27
 
-**A better UI & UX for Windows 11, in a 2 MB program.**
+**A better UI & UX for Windows 11, in a 2.5 MB program.**
 
 The app inside is called **Abur** (Romanian for *steam*): a glass dock, Start menu, Alt+Tab,
 widgets and file window, written in Rust and made to use as little of your PC as possible.
@@ -15,9 +15,9 @@ widgets and file window, written in Rust and made to use as little of your PC as
 
 | | |
 |---|---|
-| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them and pin apps. Rest the mouse on an icon to see its windows live, then pick one or close it from there. An icon turns amber when its app wants your attention. It hides behind maximized and full-screen apps and comes back when you reach for it, or stays visible if you prefer. Put it on any edge of the screen, in any size. Click the clock for a small calendar. |
+| **Dock** | Replaces the taskbar while Abur runs. Drag icons to reorder them and pin apps. Rest the mouse on an icon to see its windows live, then pick one or close it from there. Unread counts from apps like Discord show on their icons, and an icon turns amber when its app wants your attention. It hides behind maximized and full-screen apps and comes back when you reach for it, or stays visible if you prefer. Put it on any edge of the screen, in any size. Click the clock for a small calendar. |
 | **Several monitors** | Every monitor gets its own dock and top panel. Plug one in or take it out and Abur follows. |
-| **Start menu** | All your apps, the pinned ones, your folders and the power buttons in one view. Just start typing to search apps and files, or type a calculation like `150 + 20%`. |
+| **Start menu** | All your apps, the pinned ones, your folders, your Windows account picture and the power buttons in one view. Just start typing to search apps and files, or type a calculation like `150 + 20%`. |
 | **Alt+Tab** | Live previews of your windows, in the order you last used them. |
 | **File window** | Tabs that are still there next time, a big preview with <kbd>Space</kbd>, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats and tools for creators. |
@@ -25,6 +25,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
 | **Clipboard history** | <kbd>Win</kbd>+<kbd>V</kbd> shows the last 50 texts, pictures and files you copied, right where you type. Search them, pin the ones you need often, and press <kbd>Enter</kbd> to paste. |
 | **Screenshots** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>: pick an area or click a window, draw on it, hide what others shouldn't see, then copy or save. QR codes on the screen are found by themselves: one click opens the link or copies the text. |
+| **Calculator** | Standard, scientific and programmer modes, units and currencies, and dates. Type a whole line like `250 + 20%` and see the answer as you go. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
 | **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. The screen (resolution, scale, refresh rate) and the desktop background are there too. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
@@ -34,6 +35,10 @@ widgets and file window, written in Rust and made to use as little of your PC as
 <img src="docs/dock.jpg" alt="Live previews above the dock, and the dock on the left edge with the weather open" width="100%">
 
 **See before you click.** Rest the mouse on an icon and every window of that app shows up live. Click one to bring it forward, or close it from there.
+
+<img src="docs/badges.jpg" alt="The dock with a red 3 on the Discord icon" width="100%">
+
+**Unread at a glance.** When an app puts a number on its taskbar button, like Discord does for new messages, you see it on its icon here, even with the app closed to the tray. Top corner, bottom corner or off in the settings.
 
 **Any edge, any size.** The dock can sit at the bottom, at the top, on the left or on the right, and Start, the calendar and the other panels open next to it.
 
@@ -124,6 +129,20 @@ Click a tile at the top to open its page:
 
 CPU temperature is missing on purpose: Windows gives it only to drivers, and Abur installs none.
 
+### The calculator
+
+<img src="docs/calculator.jpg" alt="Three calculators: standard with its history, programmer with the bits, and a unit converter" width="100%">
+
+It opens with the calculator key, from Start, from search or from the dock, in place of the Windows one.
+
+- **Write the whole line**: `(20 - 4) / 2 + 2^10`, with the answer already there before you press <kbd>Enter</kbd>.
+- **History** stays next to it when the window is wide enough. Click a line to go on from there.
+- **Programmer**: the same number in four bases, and its bits, which you can click.
+- **Convert**: length, weight, temperature and more, and currencies at the day's rate.
+- **Dates**: how long between two days, or which day it will be.
+
+Prefer the Windows one? Turn **Use Abur's calculator** off on the **Start and search** page of the settings.
+
 ### The top panel
 
 <img src="docs/panel.jpg" alt="The Music and PC tabs of the top panel" width="100%">
@@ -159,7 +178,7 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 
 | | |
 |---|---|
-| Program size | 2 MB, one file |
+| Program size | 2.5 MB, one file |
 | Memory: dock, panel, widgets, Start, Alt+Tab | about 25 MB |
 | Memory: the settings window | about 15 MB, only while it is open |
 | Memory: one file window | about 28 MB, only while it is open |
@@ -222,13 +241,14 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 
 ## Your data stays with you
 
-No account, no tracking, no ads. Settings are saved in three small files next to the program.
+No account, no tracking, no ads. Settings, your last calculations and the unread badges are saved in small files next to the program.
 What you copy stays in memory and is gone when you quit; only what you pin is saved, encrypted for your Windows account. What password managers
 mark as private is never kept. Abur goes online only for:
 
 - **lyrics**, by sending the song's title, artist and length to [lrclib.net](https://lrclib.net);
 - **new versions**, by asking GitHub twice a day which one is the latest. It downloads only after you click **Update**, checks the file before using it, and you can turn the asking off in the settings;
 - **weather**, by sending the city you typed, then its coordinates, to [open-meteo.com](https://open-meteo.com);
+- **currency rates**, from [frankfurter.dev](https://frankfurter.dev), when you convert money. Nothing about you or the amount is sent, and you can turn it off in the settings;
 - **downloads** you start yourself, through yt-dlp.
 
 ## How it evolved
