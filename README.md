@@ -28,11 +28,11 @@ Don't like it? Quit Abur and your normal taskbar is back. There is no installer:
 
 **Every day**
 
-- **Dock**: live previews of your windows, unread badges, download progress and music buttons. Drag tray icons next to the clock. On any edge, in any size, on every monitor.
-- **Start and search**: just type. It finds apps, files and Windows settings, and does the math too.
+- **Dock**: live previews of your windows, unread badges, download progress and music buttons. Drag a shortcut onto it to keep an app there, or a tray icon next to the clock. On any edge, in any size, on every monitor.
+- **Start and search**: just type. It finds apps, files and Windows settings, and does the math too. Start can show all your apps, only the pinned ones, or both.
 - **Alt+Tab** with live previews.
 - **Sound, tray and calendar** in the same glass as everything else.
-- **Widgets**: clock, weather, PC stats and music, anywhere on the desktop.
+- **Widgets**: clock, weather, PC stats and music, anywhere on the desktop. You pick which stats and drives show.
 
 **Files**
 
@@ -52,6 +52,7 @@ Don't like it? Quit Abur and your normal taskbar is back. There is no installer:
 **Make it yours**
 
 - **Settings** for nearly everything above, and each change shows right away.
+- **Brightness** for each monitor, without reaching for its buttons.
 - **Clearer text**, made for OLED screens too, without touching your fonts.
 - **Lights** for Corsair memory on AMD motherboards. Needs [PawnIO](https://pawnio.eu).
 - **Windows Debloat**: turn off ads, tracking and apps you never asked for. Nothing changes until you click.
@@ -66,6 +67,18 @@ Don't like it? Quit Abur and your normal taskbar is back. There is no installer:
 
 **Settings**
 <img src="docs/settings.jpg" alt="The settings window on its Dock page and on its Icons and previews page" width="100%">
+
+**Keeping an app in the dock**
+<img src="docs/pin.jpg" alt="An app dragged onto the dock, which opens a free spot for it under the words Keep in dock" width="100%">
+
+**Start, with only the pinned apps**
+<img src="docs/start.jpg" alt="The Start page of the settings, next to a small Start menu with twelve pinned apps" width="100%">
+
+**Choosing what PC stats shows**
+<img src="docs/stats.jpg" alt="The Desktop page of the settings, next to three versions of the PC stats widget" width="100%">
+
+**Brightness**
+<img src="docs/display.jpg" alt="The Display page with a brightness slider for each of two monitors" width="80%">
 
 **Two monitors, each with its own dock**
 <img src="docs/monitors.jpg" alt="Two monitors, each with its own dock; the top panel is open on the left one" width="100%">
