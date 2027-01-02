@@ -3,7 +3,7 @@
 use crate::app::{hot_now, Act};
 use crate::edit::{Field, To};
 use crate::gfx::*;
-use crate::{apps, files, opts, opts::S, sound, sys, task, update};
+use crate::{apps, files, lean, opts, opts::S, sound, sys, task, update};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// `Line` randul intreg, `Part` o bucata din el (al catelea raspuns).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Page(u8), Line(u16), Part(u16, u8), /** volumul programului al catelea, si sunetul lui oprit */ Vol(u16), Mute(u16), Reset, Find, Wipe, Roll, Min, Max, Close }
+pub enum A { Page(u8), Line(u16), Part(u16, u8), /** volumul programului al catelea, si sunetul lui oprit */ Vol(u16), Mute(u16), /** aplicatia venita cu Windows, de scos */ Drop(u16), Reset, Find, Wipe, Roll, Min, Max, Close }
 
 const CLASS: PCWSTR = w!("AburSetari");
 pub const AUMID: &str = "Abur.Setari";
@@ -31,6 +31,7 @@ const A_NEWS: u32 = WM_APP + 1;
 const A_FIT: u32 = WM_APP + 2;
 const A_GO: u32 = WM_APP + 3;
 const A_FACE: u32 = WM_APP + 4;
+const A_LEAN: u32 = WM_APP + 5;
 #[cfg(feature = "probe")]
 const A_TEST: u32 = WM_APP + 9;
 const RAD: f32 = 26.;
@@ -40,6 +41,9 @@ const T_HEAR: usize = 3;
 /// Pagina cu volumul programelor. Ele vin si pleaca, deci nu stau in tabel; la taste au numere de la `VOICE` in sus.
 const SOUND: u8 = 7;
 const VOICE: usize = 1000;
+/// Pagina cu ce e in plus in Windows; aplicatiile venite cu el au la taste numere de la `EXTRA` in sus.
+const LEAN: u8 = 10;
+const EXTRA: usize = 2000;
 const SIDE: f32 = 224.;
 const FAINT: Col = rgb(0xffffff, 0.66);
 
@@ -47,9 +51,11 @@ const FAINT: Col = rgb(0xffffff, 0.66);
 /// Ce nu sta in fisierul nostru: pornirea cu Windows si alegerile ferestrei de fisiere.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(usize)]
-enum O { Auto, Same, List, Info, Hidden }
+enum O { Auto, Same, List, Info, Hidden, /** de aici in jos, in ordinea din `lean` */ Index, Report, AdId, Offers, Install, Tips, Start, Lock, Record }
+const OWN: [O; 14] = [O::Auto, O::Same, O::List, O::Info, O::Hidden, O::Index, O::Report, O::AdId, O::Offers, O::Install, O::Tips, O::Start, O::Lock, O::Record];
+const _: () = assert!(OWN.len() == O::Index as usize + lean::COUNT);
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum D { City, Places, Mixer, Update, Windows, Page, All, Quit }
+enum D { City, Places, Mixer, Store, Update, Windows, Page, All, Quit }
 #[derive(Clone, Copy)]
 enum Kind {
     Flip(S),
@@ -68,9 +74,9 @@ const fn l(name: &'static str, note: &'static str, kind: Kind) -> Line { Line { 
 const fn n(name: &'static str, note: &'static str, kind: Kind, need: fn() -> bool) -> Line { Line { name, note, kind, need: Some(need) } }
 struct Part { page: u8, head: &'static str, lines: &'static [Line] }
 
-const PAGES: [(char, &str, &str); 11] = [
+const PAGES: [(char, &str, &str); 12] = [
     ('\u{E90E}', "Dock", "dock"), ('\u{E71D}', "Icons and previews", "icons"), ('\u{E721}', "Start and search", "start"), ('\u{E7F4}', "Desktop", "widgets"), ('\u{E823}', "Clock and weather", "clock"),
-    ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard", "keys"), ('\u{E767}', "Sound", "sound"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{E713}', "General", "general"),
+    ('\u{E8D6}', "Hidden panel", "panel"), ('\u{E765}', "Keyboard", "keys"), ('\u{E767}', "Sound", "sound"), ('\u{E8B7}', "Files", "files"), ('\u{E790}', "Look", "look"), ('\u{EA99}', "Windows Debloat", "windows"), ('\u{E713}', "General", "general"),
 ];
 fn px(v: i32) -> String { format!("{v} px") }
 fn pct(v: i32) -> String { format!("{v}%") }
@@ -184,15 +190,31 @@ const PARTS: &[Part] = &[
         l("Darkness", "", Slide(S::Dark, 5, pct)),
     ] },
     Part { page: 9, head: "Motion", lines: &[l("Animations", "", Pick(S::Pace, &["Normal", "Fast", "Off"]))] },
-    Part { page: 10, head: "Updates", lines: &[
+    Part { page: LEAN, head: "Memory and background work", lines: &[
+        l("Search index", "Off frees memory. Abur's search doesn't use it. Asks for permission.", Own(O::Index)),
+        l("Background game recording", "The last seconds of play, kept ready by the Game Bar.", Own(O::Record)),
+    ] },
+    Part { page: LEAN, head: "Privacy", lines: &[
+        l("Diagnostic data service", "Sends Microsoft how the PC is doing. Insider builds need it. Asks for permission.", Own(O::Report)),
+        l("Advertising ID", "Lets apps show ads picked for you.", Own(O::AdId)),
+        l("Offers based on diagnostic data", "", Own(O::Offers)),
+    ] },
+    Part { page: LEAN, head: "Ads and suggestions", lines: &[
+        l("Suggested apps install themselves", "", Own(O::Install)),
+        l("Tips and \"finish setting up\" screens", "", Own(O::Tips)),
+        l("Suggestions in Start and File Explorer", "In the Windows ones.", Own(O::Start)),
+        l("Facts and tips on the lock screen", "", Own(O::Lock)),
+    ] },
+    Part { page: LEAN, head: "Changed your mind?", lines: &[l("Get an app back", "Search for its name in the Microsoft Store.", Do(D::Store))] },
+    Part { page: 11, head: "Updates", lines: &[
         l("Version", "", Do(D::Update)),
         l("Look for updates", "Twice a day. Nothing installs without you.", Flip(S::Check)),
     ] },
-    Part { page: 10, head: "Windows", lines: &[
+    Part { page: 11, head: "Windows", lines: &[
         l("Start with Windows", "", Own(O::Auto)),
         l("Windows settings", "", Do(D::Windows)),
     ] },
-    Part { page: 10, head: "Abur", lines: &[
+    Part { page: 11, head: "Abur", lines: &[
         l("Project page", "Source code and what's new.", Do(D::Page)),
         l("Reset every setting", "Pinned apps and folders stay.", Do(D::All)),
         l("Quit Abur", "The Windows taskbar comes back.", Do(D::Quit)),
@@ -205,22 +227,26 @@ fn set_of(k: Kind) -> Option<S> { match k { Flip(s) | Slide(s, ..) | Pick(s, _) 
 /// Unde se tine valoarea care se vede: setarile noastre, apoi celelalte.
 fn slot(k: Kind) -> Option<usize> { match k { Own(o) | OwnPick(o, _) => Some(opts::COUNT + o as usize), k => set_of(k).map(|s| s as usize) } }
 fn choices(k: Kind) -> usize { match k { Pick(_, v) => v.len(), OwnPick(..) => 2, Side => 4, Align => 3, Hue => opts::HUES.len() + 1, _ => 0 } }
-fn own(o: O) -> i32 { (match o { O::Auto => sys::autostart(), O::Same => files::pref(0), O::List => files::pref(1), O::Info => files::pref(2), O::Hidden => files::hidden() }) as i32 }
+fn own(o: O) -> i32 { (match o { O::Auto => sys::autostart(), O::Same => files::pref(0), O::List => files::pref(1), O::Info => files::pref(2), O::Hidden => files::hidden(), o => lean::on(o as usize - O::Index as usize) }) as i32 }
 fn own_set(o: O, on: bool) {
-    match o { O::Auto => sys::autostart_set(on), O::Same => files::pref_set(0, on), O::List => files::pref_set(1, on), O::Info => files::pref_set(2, on), O::Hidden => files::hidden_set(on) }
+    match o { O::Auto => sys::autostart_set(on), O::Same => files::pref_set(0, on), O::List => files::pref_set(1, on), O::Info => files::pref_set(2, on), O::Hidden => files::hidden_set(on), o => return lean::set(o as usize - O::Index as usize, on, || ring(A_LEAN)) }
     if o != O::Auto { opts::tell(0, 0) }
 }
 
 // ---------- fereastra ----------
+/// De pe alt fir: anunta fereastra ca e ceva nou.
+fn ring(m: u32) { unsafe { let _ = PostMessageW(Some(HWND(WND.load(SeqCst) as _)), m, WPARAM(0), LPARAM(0)); } }
 #[derive(Clone, PartialEq)]
 enum News { Idle, Busy, Latest, Here(String), Fail }
 static NEWS: Mutex<News> = Mutex::new(News::Idle);
 /// Iconitele venite de la procesul ajutator, pana le ia fereastra.
 static FACES: Mutex<Vec<(String, Option<Pix>)>> = Mutex::new(vec![]);
+/// Aplicatiile venite cu Windows, gasite pe alt fir, si cea pe care Windows n-a lasat-o sa plece.
+static FOUND: Mutex<Option<(Vec<lean::App>, String)>> = Mutex::new(None);
 static WND: AtomicIsize = AtomicIsize::new(0);
 /// Ce e pe pagina: un titlu sau un rand, de unde incepe si cat e de inalt.
 #[derive(Clone, Copy)]
-enum What { Page(u8), Head(&'static str), Line(usize, /** primul si ultimul din grupul lui */ bool, bool), /** la fel, pentru un program cu sunet */ Voice(usize, bool, bool), Quiet, Reset }
+enum What { Page(u8), Head(&'static str), Line(usize, /** primul si ultimul din grupul lui */ bool, bool), /** la fel, pentru un program cu sunet */ Voice(usize, bool, bool), /** o aplicatie venita cu Windows */ Extra(usize, bool, bool), Quiet, Reset }
 struct Setup {
     g: Gfx, h: HWND, gl: Glass, shade: Shade,
     page: u8, rows: Vec<(What, f32, f32)>, tall: f32, ed: Field,
@@ -230,6 +256,8 @@ struct Setup {
     y: f32, to: f32, live: bool, then: Instant, turn: f32, at: (f32, f32), inside: bool, stale: bool, foc: Option<usize>, sure: bool,
     news: News, city: String, hot: Option<&'static str>, clear: bool,
     voices: Vec<sound::Voice>, names: HashMap<String, String>, faces: HashMap<String, Option<Pix>>, /** programul de al carui volum tragi */ hold: Option<usize>,
+    /// aplicatiile venite cu Windows: le-am cautat deja?, cele in curs de scos, cea pe care ai apasat o data, cea ramasa
+    extra: Vec<lean::App>, asked: bool, going: Vec<String>, sure_of: Option<String>, kept: String,
 }
 thread_local! { static APP: RefCell<Option<Box<Setup>>> = const { RefCell::new(None) }; }
 fn with<T>(f: impl FnOnce(&mut Setup) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(|a| f(a)))) }
@@ -281,7 +309,7 @@ fn run(page: Option<usize>) -> Result<()> {
         let mut me = Setup {
             g, h, gl, shade, page: page.unwrap_or(0) as u8, rows: vec![], tall: 0., ed: Field::default(), want: vec![], vals: vec![], loose: vec![], grab: None, roll: None,
             y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
-            voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None,
+            voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None, extra: vec![], asked: false, kept: String::new(), going: vec![], sure_of: None,
         };
         me.look();
         me.vals = me.want.iter().map(|v| *v as f32).collect();
@@ -350,6 +378,7 @@ impl Setup {
             match m {
                 _ if m == opts::msg() => { opts::load(); self.look(); ok }
                 A_NEWS => { self.news = NEWS.lock().unwrap().clone(); self.draw(); ok }
+                A_LEAN => { if let Some((v, no)) = FOUND.lock().unwrap().take() { self.found(v, no) } self.look(); self.lay(); ok }
                 A_FACE => { self.faces.extend(std::mem::take(&mut *FACES.lock().unwrap())); self.draw(); ok }
                 A_FIT => { self.fit(); ok }
                 A_GO => { self.go(w.0 as u8); ok }
@@ -360,7 +389,7 @@ impl Setup {
                 WM_DPICHANGED => { let q = &*(l.0 as *const RECT); self.gl.s = (w.0 & 0xFFFF) as f32 / 96.; (self.gl.w, self.gl.h) = (0., 0.); let _ = SetWindowPos(self.h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE); self.fit(); ok }
                 WM_SETTINGCHANGE => { self.look(); None }
                 WM_ACTIVATE => { if w.0 & 0xFFFF != 0 { self.look() } None }
-                WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else if w.0 == T_HEAR { self.hear() } else { self.sure = false; self.draw() } ok }
+                WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else if w.0 == T_HEAR { self.hear() } else { (self.sure, self.sure_of) = (false, None); self.draw() } ok }
                 // ce n-a apucat sa fie scris nu se pierde
                 WM_CLOSE | WM_ENDSESSION => { self.settle(); if m == WM_CLOSE { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); } None }
                 WM_MOUSEMOVE => {
@@ -418,7 +447,7 @@ impl Setup {
     // ---------- valorile ----------
     /// Citeste tot ce se poate schimba si din alta parte. Ce tragi acum ramane la tine.
     fn look(&mut self) {
-        let new: Vec<i32> = (0..opts::COUNT).map(|i| if self.loose.contains(&i) { self.want[i] } else { opts::n(opts::at(i)) }).chain([O::Auto, O::Same, O::List, O::Info, O::Hidden].map(own)).collect();
+        let new: Vec<i32> = (0..opts::COUNT).map(|i| if self.loose.contains(&i) { self.want[i] } else { opts::n(opts::at(i)) }).chain(OWN.map(own)).collect();
         self.want = new;
         self.city = crate::app::city();
         self.hot = opts::dock().and_then(hot_now);
@@ -426,6 +455,43 @@ impl Setup {
         self.gl.set_blur(self.clear);
         self.hear();
         self.wake(); self.draw();
+    }
+
+    // ---------- aplicatiile venite cu Windows ----------
+    /// Le cauta o singura data, cand deschizi pagina sau cauti ceva.
+    fn seek_extra(&mut self) {
+        if self.asked || self.page != LEAN && self.ed.s.trim().is_empty() { return }
+        self.asked = true;
+        std::thread::spawn(|| { *FOUND.lock().unwrap() = Some((lean::apps(), String::new())); ring(A_LEAN) });
+    }
+    fn found(&mut self, v: Vec<lean::App>, kept: String) {
+        (self.extra, self.kept, self.sure_of) = (v, kept, None);
+        self.going.retain(|g| self.extra.iter().any(|a| a.full == *g) && *g != self.kept);
+        self.foc = self.foc.filter(|f| *f < EXTRA);
+        let ids = self.extra.iter().map(|a| a.id.clone()).filter(|i| !i.is_empty()).collect();
+        self.ask_faces(ids);
+    }
+    /// Primul clic intreaba, al doilea o scoate.
+    fn drop_app(&mut self, i: usize) {
+        let Some(a) = self.extra.get(i).filter(|a| !self.going.contains(&a.full)) else { return };
+        if self.sure_of.as_ref() != Some(&a.full) { self.sure_of = Some(a.full.clone()); unsafe { SetTimer(Some(self.h), T_SURE, 4000, None); } return self.draw() }
+        let full = a.full.clone();
+        self.sure_of = None;
+        self.going.push(full.clone());
+        std::thread::spawn(move || {
+            let ok = lean::remove(&full);
+            let left = lean::apps();
+            *FOUND.lock().unwrap() = Some((left, if ok { String::new() } else { full }));
+            ring(A_LEAN)
+        });
+        self.draw();
+    }
+    fn ask_faces(&mut self, v: Vec<String>) {
+        let miss: Vec<String> = v.into_iter().filter(|e| !self.faces.contains_key(e)).collect();
+        if miss.is_empty() { return }
+        for e in &miss { self.faces.insert(e.clone(), None); }
+        let px = (28. * self.gl.s).ceil() as i32;
+        std::thread::spawn(move || { FACES.lock().unwrap().extend(apps::ask_icons(miss, px)); ring(A_FACE) });
     }
 
     // ---------- sunetul programelor ----------
@@ -441,14 +507,8 @@ impl Setup {
         let (old, new) = (look(&self.voices), look(&v));
         self.voices = v;
         if old.iter().map(|x| &x.0).ne(new.iter().map(|x| &x.0)) { self.foc = self.foc.filter(|f| *f < VOICE); self.lay() } else if old != new { self.draw() }
-        let miss: Vec<String> = self.voices.iter().map(|x| &x.exe).filter(|e| e.contains('\\') && !self.faces.contains_key(*e)).cloned().collect();
-        if miss.is_empty() { return }
-        for e in &miss { self.faces.insert(e.clone(), None); }
-        let px = (28. * self.gl.s).ceil() as i32;
-        std::thread::spawn(move || {
-            FACES.lock().unwrap().extend(apps::ask_icons(miss, px));
-            unsafe { let _ = PostMessageW(Some(HWND(WND.load(SeqCst) as _)), A_FACE, WPARAM(0), LPARAM(0)); }
-        });
+        let v = self.voices.iter().map(|x| &x.exe).filter(|e| e.contains('\\')).cloned().collect();
+        self.ask_faces(v);
     }
     /// Volumul programului `i`, dupa mouse.
     fn loud(&mut self, i: usize) {
@@ -502,6 +562,7 @@ impl Setup {
             D::Places => opts::tell(opts::PLACES, 0),
             D::Windows => sys::open("ms-settings:"),
             D::Mixer => sys::open("ms-settings:apps-volume"),
+            D::Store => sys::open("ms-windows-store://home"),
             D::Page => sys::open(update::HOME),
             D::Quit => { self.settle(); opts::tell(opts::QUIT, 0); unsafe { let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
             D::Update => match self.news {
@@ -540,8 +601,8 @@ impl Setup {
         if p as usize >= PAGES.len() { return }
         self.ed.clear();
         if self.page != p || self.turn < 1. { self.turn = 0. }
-        (self.page, self.to, self.y, self.foc, self.sure) = (p, 0., 0., None, false);
-        self.hear(); self.lay(); self.wake();
+        (self.page, self.to, self.y, self.foc, self.sure, self.sure_of) = (p, 0., 0., None, false, None);
+        self.hear(); self.seek_extra(); self.lay(); self.wake();
     }
     fn act(&mut self, a: A) {
         unsafe {
@@ -551,6 +612,7 @@ impl Setup {
                 A::Part(i, v) => if live(line(i as usize)) { self.choose(i as usize, v as i32) },
                 A::Vol(i) => { self.hold = Some(i as usize); SetCapture(self.h); self.loud(i as usize) }
                 A::Mute(i) => self.hush(i as usize),
+                A::Drop(i) => self.drop_app(i as usize),
                 A::Reset => self.reset(Some(self.page)),
                 A::Find => { let i = self.g.index(&self.ed.s, self.at.0 - self.find().x - 34., 13., 500); let i = self.ed.snap(i); self.ed.set(i, held(VK_SHIFT)) }
                 A::Wipe => { self.ed.clear(); self.sought() }
@@ -562,12 +624,12 @@ impl Setup {
         }
         self.draw();
     }
-    fn sought(&mut self) { (self.to, self.y, self.foc) = (0., 0., None); self.hear(); self.lay() }
+    fn sought(&mut self) { (self.to, self.y, self.foc) = (0., 0., None); self.hear(); self.seek_extra(); self.lay() }
     fn key(&mut self, v: VIRTUAL_KEY) -> bool {
         let (c, s, text) = (held(VK_CONTROL), held(VK_SHIFT), !self.ed.s.is_empty());
         let go = |l, w| if c { w } else { l };
         // randurile care se pot schimba, in ordinea de pe ecran
-        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), _ => None }).collect();
+        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), What::Extra(i, ..) => Some(EXTRA + i), _ => None }).collect();
         match v {
             VK_TAB if c => { let n = PAGES.len() as u8; self.go((self.page + if s { n - 1 } else { 1 }) % n) }
             VK_TAB | VK_DOWN | VK_UP => {
@@ -577,6 +639,7 @@ impl Setup {
                 if let Some(n) = n { self.foc = Some(lines[n]); self.reveal(lines[n]) } else if v == VK_TAB { self.foc = None }
                 self.draw()
             }
+            VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= EXTRA) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.drop_app(self.foc.unwrap() - EXTRA) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= VOICE) && !(text && v == VK_SPACE) => {
                 let i = self.foc.unwrap() - VOICE;
                 let d = opts::n(S::VolStep) as f32 / 100.;
@@ -614,7 +677,7 @@ impl Setup {
         }
     }
     fn reveal(&mut self, i: usize) {
-        let Some(x) = self.rows.iter().find(|x| matches!(x.0, What::Line(j, ..) if j == i) || matches!(x.0, What::Voice(j, ..) if VOICE + j == i)) else { return };
+        let Some(x) = self.rows.iter().find(|x| matches!(x.0, What::Line(j, ..) if j == i) || matches!(x.0, What::Voice(j, ..) if VOICE + j == i) || matches!(x.0, What::Extra(j, ..) if EXTRA + j == i)) else { return };
         let (y, h, all) = (x.1, x.2, self.list().h);
         self.to = self.to.clamp((y + h + 16. - all).max(0.).min(self.most()), (y - 40.).max(0.).min(self.most()).max((y + h + 16. - all).max(0.).min(self.most())));
         self.wake();
@@ -656,6 +719,16 @@ impl Setup {
                     y += 14.;
                 }
             }
+            // si aplicatiile venite cu Windows, inaintea ultimului grup
+            if p.page == LEAN && PARTS[n + 1].page != LEAN {
+                let on: Vec<usize> = (0..self.extra.len()).filter(|i| { let a = &self.extra[*i]; let all = format!("{} {} remove uninstall debloat bloatware apps {page}", a.name, a.note).to_lowercase(); q.split_whitespace().all(|w| all.contains(w)) }).collect();
+                if !q.is_empty() && !on.is_empty() && last.replace(LEAN) != Some(LEAN) { v.push((What::Page(LEAN), y, 40.)); y += 40. }
+                if !on.is_empty() {
+                    v.push((What::Head("Apps that came with Windows"), y, 32.)); y += 32.;
+                    for (k, i) in on.iter().enumerate() { v.push((What::Extra(*i, k == 0, k + 1 == on.len()), y, 54.)); y += 54. }
+                    y += 14.;
+                }
+            }
             // fiecare cuvant scris trebuie sa se regaseasca undeva pe rand
             let on: Vec<usize> = (0..p.lines.len()).filter(|n| { let x = &p.lines[*n]; let all = format!("{} {} {} {} {}", x.name, x.note, p.head, page, match &x.kind { Pick(_, v) => v.join(" "), Side => "bottom top left right position location".into(), Align => "left center right start end".into(), Hue => "colour color theme".into(), _ => String::new() }).to_lowercase(); q.split_whitespace().all(|w| all.contains(w)) }).collect();
             if on.is_empty() { continue }
@@ -664,7 +737,7 @@ impl Setup {
             for (k, n) in on.iter().enumerate() { let h = self.height(&p.lines[*n]); v.push((What::Line(at + n, k == 0, k + 1 == on.len()), y, h)); y += h }
             y += 14.;
         }
-        if q.is_empty() { v.push((What::Reset, y + 4., 36.)); y += 52. }
+        if q.is_empty() && self.page != LEAN { v.push((What::Reset, y + 4., 36.)); y += 52. }
         self.rows = v;
         self.tall = y;
         self.to = self.to.clamp(0., self.most()); self.y = self.y.clamp(0., self.most());
@@ -777,6 +850,7 @@ impl Setup {
                 What::Head(s) => c.text(s, r(a.x + 4., a.y + 4., 400., 24.), 12.5, 600, FAINT, Al::L),
                 What::Line(i, first, last) => self.v_line(c, l, i, a, first, last),
                 What::Voice(i, first, last) => self.v_voice(c, l, i, a, first, last),
+                What::Extra(i, first, last) => self.v_extra(c, l, i, a, first, last),
                 What::Quiet => { self.plate(c, a, true, true); c.text("No app has sound right now. Each one shows up here as soon as it plays something.", r(a.x + 18., a.y, a.w - 36., a.h - 1.), 12.5, 400, FAINT, Al::L) }
                 What::Reset => {
                     let on = self.changed(self.page);
@@ -827,6 +901,21 @@ impl Setup {
         let h = self.hit(c, l, r(bx - 10., a.y + 6., bw + 20., a.h - 12.), A::Vol(i as u16)) || self.hold == Some(i);
         self.rail(c, a.y + a.h / 2., x.vol, h, None, if x.mute { SOFT } else { acc() });
         c.text(&if x.mute { "Muted".into() } else { format!("{:.0}%", x.vol * 100.) }, r(bx + bw + 12., a.y, a.x + a.w - 18. - bx - bw - 12., a.h - 1.), 12.5, 600, if x.mute { SOFT } else { WHITE }, Al::R);
+    }
+    fn v_extra(&self, c: &Ctx, l: R, i: usize, a: R, first: bool, last: bool) {
+        let Some(x) = self.extra.get(i) else { return };
+        self.plate(c, a, first, last);
+        if self.foc == Some(EXTRA + i) { c.line(a.inset(4.), 12., 1.5, acc()) }
+        let ic = r(a.x + 16., a.y + (a.h - 28.) / 2., 28., 28.);
+        match self.faces.get(&x.id).and_then(|f| f.as_ref()) { Some(p) => c.image(p, ic, 0.), None => c.icon('\u{E71D}', ic, 17., SOFT) }
+        let note = if self.kept == x.full { "Windows didn't let it go." } else { x.note };
+        let (tx, tw) = (a.x + 56., a.w - 56. - 142.);
+        if note.is_empty() { c.text(x.name, r(tx, a.y, tw, a.h - 1.), 13.5, 550, WHITE, Al::L) } else {
+            c.text(x.name, r(tx, a.y + 8., tw, 20.), 13.5, 550, WHITE, Al::L);
+            c.text(note, r(tx, a.y + 27., tw, 18.), 12., 400, FAINT, Al::L);
+        }
+        let b = r(a.x + a.w - 130., a.y + (a.h - 32.) / 2., 112., 32.);
+        if self.going.contains(&x.full) { c.text("Removing…", b, 12.5, 600, SOFT, Al::C) } else { let sure = self.sure_of.as_ref() == Some(&x.full); self.pill(c, l, b, if sure { "Click again" } else { "Remove" }, A::Drop(i as u16), sure) }
     }
     fn v_line(&self, c: &Ctx, l: R, i: usize, a: R, first: bool, last: bool) {
         let x = line(i);
@@ -927,7 +1016,7 @@ impl Setup {
             }
             Do(d) => {
                 let (s, strong) = match d {
-                    D::City => (if self.city.is_empty() { "Choose" } else { "Change" }, false), D::Places => ("Put back", false), D::Windows | D::Page | D::Mixer => ("Open", false), D::Quit => ("Quit", false),
+                    D::City => (if self.city.is_empty() { "Choose" } else { "Change" }, false), D::Places => ("Put back", false), D::Windows | D::Page | D::Mixer | D::Store => ("Open", false), D::Quit => ("Quit", false),
                     D::All => if self.sure { ("Click again", true) } else { ("Reset all", false) },
                     D::Update => match &self.news { News::Busy => ("Checking…", false), News::Here(_) => ("Update now", true), _ => ("Check now", false) },
                 };
@@ -955,7 +1044,7 @@ impl Setup {
             0 => {
                 let mut s = format!("SETARI pagina={} sus={} cautat=[{}] focus={:?} in_drum={}\n", self.page, self.y, self.ed.s, self.foc, self.loose.len());
                 for (b, a) in &self.gl.hits { if let Act::S(a) = a {
-                    let n = match a { A::Line(i) | A::Part(i, _) => line(*i as usize).name.to_string(), A::Vol(i) | A::Mute(i) => self.voices.get(*i as usize).map_or(String::new(), |v| format!("{} {:.2} {}", v.name, v.vol, v.mute)), _ => String::new() };
+                    let n = match a { A::Line(i) | A::Part(i, _) => line(*i as usize).name.to_string(), A::Vol(i) | A::Mute(i) => self.voices.get(*i as usize).map_or(String::new(), |v| format!("{} {:.2} {}", v.name, v.vol, v.mute)), A::Drop(i) => self.extra.get(*i as usize).map_or(String::new(), |a| a.name.to_string()), _ => String::new() };
                     s += &format!("  {a:?} {},{} {n}\n", ((b.x + b.w / 2.) * self.gl.s) as i32, ((b.y + b.h / 2.) * self.gl.s) as i32)
                 } }
                 for i in 0..self.want.len() { let n = if i < opts::COUNT { format!("{:?}", opts::at(i)) } else { format!("O{}", i - opts::COUNT) }; s += &format!("VAL {n} {} {:.2}\n", self.want[i], self.vals[i]) }
