@@ -97,7 +97,7 @@ it opens the Windows one again.
 ### Screenshots
 
 Press <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>, then drag over an area or click a window. Draw on it with a pen, a marker, an arrow or a box.
-The crossed-out eye hides what others shouldn't see: it shuffles the colors, so what was under it can't be worked out.
+The crossed-out eye hides what others shouldn't see: it puts a fog there that borrows only the color of its edge, so nobody can work out what was under it.
 
 <img src="docs/shot.png" alt="A screenshot with a marked line, an arrow and a hidden door code, and the tools below it" width="80%">
 

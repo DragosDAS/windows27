@@ -55,6 +55,8 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// Pagina cu programele instalate; la taste au numere de la `PROGS` in sus.
 const PROG: u8 = 12;
 const PROGS: usize = 4000;
+/// randul „Keep it like this?”
+const ASK: usize = 5000;
 /// Pagina cu ce e in plus in Windows; aplicatiile venite cu el au la taste numere de la `EXTRA` in sus.
 const LEAN: u8 = 13;
 const EXTRA: usize = 2000;
@@ -293,7 +295,7 @@ struct Setup {
     /// ecranele si fundalul: le citim chiar acum?, mai e ceva nou de citit?, alegerea pe drum, cea refuzata, lista deschisa
     sets: Vec<screen::Set>, reading: bool, again: bool, sent: bool, no: Option<(String, &'static str)>, open: Option<usize>,
     /// programele instalate: le citim chiar acum?, mai trebuie o data?, de cand le stim, cele in curs de scos, ce n-a mers, cel cautat din Start
-    progs: Vec<prog::Prog>, counting: bool, recount: bool, counted: Option<Instant>, busy: Vec<String>, said: Option<(String, &'static str)>, wish: Option<String>,
+    progs: Vec<prog::Prog>, counting: bool, recount: bool, /** le-am cerut si marimile */ weighed: bool, counted: Option<Instant>, busy: Vec<String>, said: Option<(String, &'static str)>, wish: Option<String>,
     /// imaginea schimbata de care nu stim daca se vede, si pana cand asteptam
     back: Option<(screen::Back, Instant)>,
 }
@@ -312,7 +314,7 @@ pub fn uninstall(name: &str) {
 }
 pub fn main(a: &[String]) -> bool {
     if a.get(1).is_none_or(|x| x != "--setari") { return false }
-    std::panic::set_hook(Box::new(|i| crate::log(&format!("setari, panica: {i}"))));
+    std::panic::set_hook(Box::new(|i| { screen::fall(); crate::log(&format!("setari, panica: {i}")) }));
     let page = a.get(2).and_then(|n| PAGES.iter().position(|p| p.2 == n));
     if let Err(e) = run(page, a.get(3)) { crate::log(&format!("setari: {e}")) }
     true
@@ -355,7 +357,7 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
             y: 0., to: 0., live: false, then: Instant::now(), turn: 1., at: (-1., -1.), inside: false, stale: true, foc: None, sure: false, news: News::Idle, city: String::new(), hot: None, clear: true,
             voices: vec![], names: HashMap::new(), faces: HashMap::new(), hold: None, extra: vec![], asked: false, kept: String::new(), going: vec![], sure_of: None,
             sets: vec![], reading: false, again: false, sent: false, no: None, open: None, back: None,
-            progs: vec![], counting: false, recount: false, counted: None, busy: vec![], said: None, wish: find.cloned(),
+            progs: vec![], counting: false, recount: false, weighed: false, counted: None, busy: vec![], said: None, wish: find.cloned(),
         };
         me.look();
         me.vals = me.want.iter().map(|v| *v as f32).collect();
@@ -378,9 +380,12 @@ fn run(page: Option<usize>, find: Option<&String>) -> Result<()> {
         }
         menu::gone_all();
         APP.with(|a| { if let Ok(mut a) = a.try_borrow_mut() { a.take(); } });
+        screen::leave();
         Ok(())
     }
 }
+/// Un raspuns la „Click again” e o apasare de sine statatoare: nu al doilea clic dintr-un dublu clic, nu o tasta tinuta.
+fn meant(m: u32, l: isize) -> bool { m == WM_LBUTTONDOWN || m == WM_KEYDOWN && l >> 30 & 1 == 0 }
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -459,7 +464,7 @@ impl Setup {
                 WM_ACTIVATE => { if w.0 & 0xFFFF != 0 { self.look(); self.watch(); if self.page == PROG && self.counted.is_some_and(|t| t.elapsed().as_secs() > 1) { self.read_progs() } } None }
                 WM_TIMER => { let _ = KillTimer(Some(self.h), w.0); if w.0 == T_TIDY { self.g.tidy() } else if w.0 == T_HEAR { self.hear() } else if w.0 == T_BACK { self.tick() } else { (self.sure, self.sure_of) = (false, None); self.draw() } ok }
                 // ce n-a apucat sa fie scris nu se pierde
-                WM_CLOSE | WM_ENDSESSION => { self.settle(); if let Some((b, _)) = self.back.take() { screen::undo(&b) } if m == WM_CLOSE { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); } None }
+                WM_CLOSE | WM_ENDSESSION => { self.settle(); self.back = None; if m == WM_CLOSE { let _ = ShowWindow(self.shade.hwnd, SW_HIDE); } None }
                 WM_MOUSEMOVE => {
                     if !std::mem::replace(&mut self.inside, true) { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
                     self.at = p;
@@ -476,11 +481,12 @@ impl Setup {
                 WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => { self.act(A::Max); ok }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     self.at = p; self.foc = None;
-                    if let Some((_, Act::S(a))) = self.gl.at(p) { if a == A::Find && m == WM_LBUTTONDBLCLK { self.ed.all(); self.draw() } else { self.act(a) } }
+                    if let Some((_, Act::S(a))) = self.gl.at(p) { if a == A::Find && m == WM_LBUTTONDBLCLK { self.ed.all(); self.draw() } else if meant(m, l.0) || !matches!(a, A::Drop(_) | A::Gone(_)) { self.act(a) } }
                     self.draw(); ok
                 }
                 WM_LBUTTONUP | WM_CAPTURECHANGED => { if self.grab.take().is_some() | self.roll.take().is_some() | self.hold.take().is_some() { let _ = ReleaseCapture(); self.wake(); self.hover(); self.draw() } ok }
                 WM_MOUSEWHEEL => { self.to = (self.to - (w.0 >> 16) as i16 as f32 / 120. * 90.).clamp(0., self.most()); self.wake(); ok }
+                WM_KEYDOWN if !meant(m, l.0) && matches!(VIRTUAL_KEY(w.0 as u16), VK_RETURN | VK_SPACE) => ok,
                 WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)).then_some(LRESULT(0)),
                 WM_CHAR => { if !held(VK_CONTROL) && !(w.0 == 32 && self.ed.s.is_empty()) && self.ed.typed(w.0 as u16) { self.sought() } ok }
                 _ => None,
@@ -555,13 +561,19 @@ impl Setup {
         self.draw();
     }
     // ---------- programele instalate ----------
-    /// Si ele se citesc abia cand deschizi pagina sau cauti ceva.
-    fn seek_progs(&mut self) { if self.counted.is_none() && (self.page == PROG || !self.ed.s.trim().is_empty()) && !self.counting { self.read_progs() } }
+    /// Si ele se citesc abia cand deschizi pagina sau cauti ceva. Cat ocupa se masoara numai pentru pagina lor: inseamna
+    /// de citit foldere intregi.
+    fn seek_progs(&mut self) {
+        let here = self.page == PROG;
+        if !self.counting && if here { !self.weighed } else { self.counted.is_none() && !self.ed.s.trim().is_empty() } { self.read_progs() }
+    }
     fn read_progs(&mut self) {
         if std::mem::replace(&mut self.counting, true) { self.recount = true; return }
         let old = self.progs.iter().filter(|p| p.size > 0).map(|p| (p.key.clone(), p.size)).collect();
         let say = |t| { TOLD.lock().unwrap().push(t); ring(A_PROG) };
-        std::thread::spawn(move || { prog::read(old, say); say(prog::Tell::Done) });
+        let deep = self.page == PROG;
+        self.weighed |= deep;
+        std::thread::spawn(move || { prog::read(old, deep, say); say(prog::Tell::Done) });
     }
     fn told(&mut self, t: prog::Tell) {
         match t {
@@ -574,7 +586,7 @@ impl Setup {
                 self.lay();
             }
             prog::Tell::Size(k, n) => { if let Some(p) = self.progs.iter_mut().find(|p| p.key == k) { p.size = n } if opts::n(S::AppsBy) == 1 { self.lay() } else { self.draw() } }
-            prog::Tell::Done => { self.counting = false; if std::mem::take(&mut self.recount) { self.read_progs() } }
+            prog::Tell::Done => { self.counting = false; if std::mem::take(&mut self.recount) { self.read_progs() } else { self.seek_progs() } }
             prog::Tell::End(k, why) => { self.busy.retain(|b| *b != k); if !why.is_empty() { self.said = Some((k, why)) } self.read_progs(); self.draw() }
         }
     }
@@ -666,6 +678,7 @@ impl Setup {
     fn answer(&mut self, keep: bool) {
         let Some((b, _)) = self.back.take() else { return };
         self.sent = true;
+        self.foc = self.foc.filter(|f| *f != ASK);
         std::thread::spawn(move || { if !keep || !screen::keep(&b) { screen::undo(&b) } *SEEN.lock().unwrap() = Some((screen::read(), Some(screen::Done::Ok))); ring(A_SEEN) });
         self.lay();
     }
@@ -690,7 +703,8 @@ impl Setup {
     /// Ce programe au sunet acum. Se intreaba din nou in fiecare secunda, cat se vede pagina.
     fn hear(&mut self) {
         if !self.heard() || unsafe { IsIconic(self.h).as_bool() } { return }
-        unsafe { SetTimer(Some(self.h), T_HEAR, 1000, None); }
+        // la o cautare, o data ajunge: abia daca se vad randurile lui il intrebam din nou
+        if self.page == SOUND || self.rows.iter().any(|x| matches!(x.0, What::Voice(..))) { unsafe { SetTimer(Some(self.h), T_HEAR, 1000, None); } }
         if self.hold.is_some() { return }
         let names = &mut self.names;
         let v = sound::voices(|e| names.entry(e.to_string()).or_insert_with(|| task::title(e).unwrap_or_else(|| apps::exe_name(e))).clone());
@@ -827,7 +841,7 @@ impl Setup {
         let (c, s, text) = (held(VK_CONTROL), held(VK_SHIFT), !self.ed.s.is_empty());
         let go = |l, w| if c { w } else { l };
         // randurile care se pot schimba, in ordinea de pe ecran
-        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), What::Extra(i, ..) => Some(EXTRA + i), What::Set(i, ..) => Some(SETS + i), What::Prog(i, ..) => Some(PROGS + i), _ => None }).collect();
+        let lines: Vec<usize> = self.rows.iter().filter_map(|x| match x.0 { What::Line(i, ..) => live(line(i)).then_some(i), What::Voice(i, ..) => Some(VOICE + i), What::Extra(i, ..) => Some(EXTRA + i), What::Set(i, ..) => Some(SETS + i), What::Prog(i, ..) => Some(PROGS + i), What::Ask => Some(ASK), _ => None }).collect();
         match v {
             VK_TAB if c => { let n = PAGES.len() as u8; self.go((self.page + if s { n - 1 } else { 1 }) % n) }
             VK_TAB | VK_DOWN | VK_UP => {
@@ -837,6 +851,8 @@ impl Setup {
                 if let Some(n) = n { self.foc = Some(lines[n]); self.reveal(lines[n]) } else if v == VK_TAB { self.foc = None }
                 self.draw()
             }
+            VK_ESCAPE if self.back.is_some() => self.answer(false),
+            VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc == Some(ASK) => if v == VK_SPACE || v == VK_RETURN { self.answer(true) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= PROGS) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.drop_prog(self.foc.unwrap() - PROGS) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= SETS) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.press_set(self.foc.unwrap() - SETS) },
             VK_SPACE | VK_RETURN | VK_LEFT | VK_RIGHT if self.foc.is_some_and(|f| f >= EXTRA) && !(text && v == VK_SPACE) => if v == VK_SPACE || v == VK_RETURN { self.drop_app(self.foc.unwrap() - EXTRA) },
@@ -877,7 +893,7 @@ impl Setup {
         }
     }
     fn reveal(&mut self, i: usize) {
-        let Some(x) = self.rows.iter().find(|x| matches!(x.0, What::Line(j, ..) if j == i) || matches!(x.0, What::Voice(j, ..) if VOICE + j == i) || matches!(x.0, What::Extra(j, ..) if EXTRA + j == i) || matches!(x.0, What::Set(j, ..) if SETS + j == i) || matches!(x.0, What::Prog(j, ..) if PROGS + j == i)) else { return };
+        let Some(x) = self.rows.iter().find(|x| matches!(x.0, What::Line(j, ..) if j == i) || matches!(x.0, What::Voice(j, ..) if VOICE + j == i) || matches!(x.0, What::Extra(j, ..) if EXTRA + j == i) || matches!(x.0, What::Set(j, ..) if SETS + j == i) || matches!(x.0, What::Prog(j, ..) if PROGS + j == i) || matches!(x.0, What::Ask) && i == ASK) else { return };
         let (y, h, all) = (x.1, x.2, self.list().h);
         self.to = self.to.clamp((y + h + 16. - all).max(0.).min(self.most()), (y - 40.).max(0.).min(self.most()).max((y + h + 16. - all).max(0.).min(self.most())));
         self.wake();
@@ -1216,7 +1232,9 @@ impl Setup {
         c.text("Keep it like this?", r(a.x + 18., a.y + 12., a.w - 270., 21.), 13.5, 550, WHITE, Al::L);
         c.text(&format!("It goes back by itself in {n} s."), r(a.x + 18., a.y + 32., a.w - 270., 18.), 12., 400, FAINT, Al::L);
         self.pill(c, l, r(a.x + a.w - 242., a.y + 16., 108., 32.), "Go back", A::Back, false);
-        self.pill(c, l, r(a.x + a.w - 126., a.y + 16., 108., 32.), "Keep", A::Keep, true);
+        let k = r(a.x + a.w - 126., a.y + 16., 108., 32.);
+        self.pill(c, l, k, "Keep", A::Keep, true);
+        if self.foc == Some(ASK) { c.line(k.inset(-4.), 20., 1.5, acc()) }
     }
     /// Comutatorul din dreapta randului; `val` merge de la 0 la 1.
     fn knob(&self, c: &Ctx, a: R, val: f32) {
@@ -1363,6 +1381,10 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn only_a_second_press_says_yes() {
+        assert!(meant(WM_LBUTTONDOWN, 0) && !meant(WM_LBUTTONDBLCLK, 0));
+        assert!(meant(WM_KEYDOWN, 0x001C_0001) && !meant(WM_KEYDOWN, 0x401C_0001));
+    }
     /// Fiecare setare are randul ei, si niciuna nu apare de doua ori.
     #[test] fn every_setting_is_here_once() {
         let v: Vec<usize> = PARTS.iter().flat_map(|p| p.lines).filter_map(|x| set_of(x.kind)).map(|s| s as usize).collect();

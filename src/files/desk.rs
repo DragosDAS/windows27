@@ -43,6 +43,12 @@ impl Desk {
         let Ok(a) = self.v.Items::<IShellItemArray>(_SVGIO(SVGIO_SELECTION.0 | SVGIO_FLAG_VIEWORDER.0)) else { return vec![] };
         (0..a.GetCount().unwrap_or(0)).filter_map(|i| path(&a.GetItemAt(i).ok()?)).collect()
     }
+    /// Cele alese, daca e printre ele cea pe care ai apasat; altfel doar ea. Meniul poate si sterge.
+    unsafe fn meant(&self, i: i32) -> Vec<PathBuf> {
+        let Some(me) = self.v.GetItem::<IShellItem>(i).ok().and_then(|x| path(&x)) else { return vec![] };
+        let v = self.chosen();
+        if v.contains(&me) { v } else { vec![me] }
+    }
     unsafe fn front(&self) { let _ = SetForegroundWindow(GetAncestor(self.h, GA_ROOT)); }
     unsafe fn rename(&self, i: i32) { self.front(); let _ = self.v.SelectItem(i, (SVSI_EDIT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32); }
     /// Ce tocmai a aparut pe desktop primeste nume pe loc, cum face si Windows.
@@ -98,6 +104,8 @@ pub unsafe fn site() -> Result<IDispatch> {
 }
 /// A cata iconita e sub mouse.
 unsafe fn hit(at: POINT) -> Option<i32> {
+    // pana am pornit, peste desktop putea sa apara altceva
+    if sys::class_of(WindowFromPoint(at)) != "SysListView32" { return None }
     let (mut a, mut c) = (None, VARIANT::default());
     AccessibleObjectFromPoint(at, &mut a, &mut c).ok()?;
     i32::try_from(&c).ok().filter(|i| *i > 0).map(|i| i - 1)
@@ -145,8 +153,8 @@ fn run(at: POINT) -> Result<()> {
         // Explorer raspunde uneori abia dupa o jumatate de secunda: pe fundal meniul apare fara sa-l astepte
         let d: Lazy = std::cell::LazyCell::new(|| Desk::find().inspect_err(|e| crate::log(&format!("desktop: {e}"))).ok());
         let i = hit(at);
-        let v = match (i, i.and(d.as_ref())) {
-            (Some(i), Some(d)) => { d.pick(i); d.chosen() }
+        let v = match (i, i.and_then(|_| d.as_ref())) {
+            (Some(i), Some(d)) => { d.pick(i); d.meant(i) }
             _ => {
                 std::thread::spawn(|| {
                     let _ = windows::Win32::System::Ole::OleInitialize(None);
@@ -222,14 +230,17 @@ unsafe fn linger(live: &std::sync::atomic::AtomicI32) {
         if p == std::process::id() && IsWindowVisible(h).as_bool() { *(l.0 as *mut bool) = true; }
         BOOL(1)
     }
-    let (mut last, mut m) = (Instant::now(), MSG::default());
+    let (mut last, mut seen, mut m) = (Instant::now(), Instant::now(), MSG::default());
     SetTimer(None, 0, 200, None);
     while GetMessageW(&mut m, None, 0, 0).as_bool() {
         let _ = TranslateMessage(&m);
         DispatchMessageW(&m);
-        let mut up = live.load(SeqCst) > 1 || ops::BUSY.load(SeqCst) > 0;
-        if !up { let _ = EnumWindows(Some(any), LPARAM(&mut up as *mut _ as isize)); }
-        if up { last = Instant::now() }
+        let mut up = false;
+        let _ = EnumWindows(Some(any), LPARAM(&mut up as *mut _ as isize));
+        if up { seen = Instant::now() }
+        if up || live.load(SeqCst) > 1 || ops::BUSY.load(SeqCst) > 0 { last = Instant::now() }
         if last.elapsed() > Duration::from_secs(2) { break }
+        // cineva tine de noi fara sa arate nimic: nu ramanem pornit la nesfarsit
+        if seen.elapsed() > Duration::from_secs(1800) { break }
     }
 }

@@ -3,6 +3,8 @@
 use crate::gfx::Pix;
 use crate::{files, lean, sys};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
@@ -148,8 +150,24 @@ fn show(dev: &[u16; 32], v: Val, how: CDS_TYPE) -> bool {
     m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION;
     unsafe { ChangeDisplaySettingsExW(PCWSTR(dev.as_ptr()), Some(&m), None, how, None) == DISP_CHANGE_SUCCESSFUL }
 }
-pub fn undo(b: &Back) { show(&b.dev, b.was, CDS_TYPE(0)); }
-pub fn keep(b: &Back) -> bool { show(&b.dev, b.now, CDS_UPDATEREGISTRY) }
+/// Schimbarea la care inca nu ai raspuns. E scrisa inainte sa fie facuta: oricum s-ar inchide fereastra, stim ce dam inapoi.
+static OPEN: Mutex<Option<Back>> = Mutex::new(None);
+static SHUT: AtomicBool = AtomicBool::new(false);
+pub fn undo(b: &Back) {
+    // intai tot ce stie Windows, ca si celelalte ecrane sa se intoarca la locul lor; apoi ecranul asta, daca fusese schimbat de altcineva
+    unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None); }
+    if mode(&b.dev, ENUM_CURRENT_SETTINGS).is_none_or(|m| val(&m) != b.was) { show(&b.dev, b.was, CDS_TYPE(0)); }
+    *OPEN.lock().unwrap() = None;
+}
+pub fn keep(b: &Back) -> bool { let mut o = OPEN.lock().unwrap(); let ok = show(&b.dev, b.now, CDS_UPDATEREGISTRY); if ok { *o = None } ok }
+/// La inchidere: fara raspuns, ecranul e iar cum a fost, iar o schimbare abia ceruta nu se mai face.
+pub fn leave() {
+    SHUT.store(true, SeqCst);
+    let b = OPEN.lock().unwrap().clone();
+    if let Some(b) = b { undo(&b) }
+}
+/// La fel, dintr-o cadere: daca lacatul e luat, nu asteptam dupa el.
+pub fn fall() { SHUT.store(true, SeqCst); if let Ok(Some(b)) = OPEN.try_lock().map(|mut b| b.take()) { unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None); } show(&b.dev, b.was, CDS_TYPE(0)); } }
 
 // ---------- fundalul si culorile ----------
 fn desk() -> Result<IDesktopWallpaper> { unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) } }
@@ -203,7 +221,13 @@ pub fn set(s: &Set, n: usize, own: HWND) -> Done {
         K::Size | K::Rate | K::Turn => {
             let Some(was) = mode(&s.dev, ENUM_CURRENT_SETTINGS).map(|m| val(&m)) else { return Done::No };
             if was == v { return Done::Ok }
-            if show(&s.dev, v, CDS_TEST) && show(&s.dev, v, CDS_TYPE(0)) { Done::Wait(Back { dev: s.dev, was, now: v }) } else { Done::No }
+            if !show(&s.dev, v, CDS_TEST) { return Done::No }
+            let b = Back { dev: s.dev, was, now: v };
+            // lacatul sta inchis cat se schimba ecranul, ca inchiderea ferestrei sa vina ori inainte, ori dupa
+            let mut o = OPEN.lock().unwrap();
+            if SHUT.load(SeqCst) { return Done::No }
+            *o = Some(b.clone());
+            if show(&s.dev, v, CDS_TYPE(0)) { Done::Wait(b) } else { *o = None; Done::No }
         }
         K::Scale => {
             let Some(x) = screens().into_iter().find(|x| x.dev == s.dev) else { return Done::No };

@@ -68,7 +68,12 @@ fn brief(s: &str) -> (String, String) {
     let most = a.char_indices().nth(COLS + 1).map_or(a.len(), |c| c.0);
     a[..most].rfind(' ').map_or((a.clone(), b), |i| (a[..i].into(), a[i + 1..].into()))
 }
-pub fn link(s: &str) -> bool { let s = s.trim(); (s.starts_with("https://") || s.starts_with("http://")) && s.len() < 2048 && !s.contains(char::is_whitespace) }
+pub fn link(s: &str) -> bool {
+    let s = s.trim();
+    let web = ["https://", "http://"].iter().any(|p| s.get(..p.len()).is_some_and(|a| a.eq_ignore_ascii_case(p)));
+    // semnele care nu se vad sau intorc scrisul pe dos ar arata alt loc decat cel in care duce
+    web && s.len() < 2048 && !s.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+}
 /// Latimea si inaltimea stau la inceputul oricarui PNG.
 fn dims(p: &[u8]) -> (u32, u32) { let n = |i: usize| p.get(i..i + 4).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap())); (n(16), n(20)) }
 
@@ -143,15 +148,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         // unele programe il umplu din mai multe miscari; il citim cand s-au linistit
         WM_CLIPBOARDUPDATE => { SetTimer(Some(h), 1, 80, None); }
         WM_TIMER => { let _ = KillTimer(Some(h), 1); take(h) }
-        A_JOB => for j in std::mem::take(&mut *JOBS.lock().unwrap()) {
-            match j {
-                Job::Paste(id, plain, to) => {
-                    let Some(c) = BOOK.lock().unwrap().iter().find(|c| c.id == id).cloned() else { continue };
-                    if write(h, &c, plain) && to != 0 { press(HWND(to as _)) }
+        A_JOB => {
+            // luate intai: cat asteptam fereastra in care se lipeste, restul aplicatiei poate pune altele
+            let v = std::mem::take(&mut *JOBS.lock().unwrap());
+            for j in v {
+                match j {
+                    Job::Paste(id, plain, to) => {
+                        let Some(c) = BOOK.lock().unwrap().iter().find(|c| c.id == id).cloned() else { continue };
+                        if write(h, &c, plain) && to != 0 { press(HWND(to as _)) }
+                    }
+                    Job::Keep => save(),
                 }
-                Job::Keep => save(),
             }
-        },
+        }
         A_STOP => { let _ = RemoveClipboardFormatListener(h); if WND.load(SeqCst) == 0 { BOOK.lock().unwrap().clear() } let _ = DestroyWindow(h); PostQuitMessage(0) }
         _ => return DefWindowProcW(h, m, w, l),
     }
@@ -185,8 +194,16 @@ unsafe fn bytes(f: u32, most: usize) -> Option<Vec<u8>> {
 }
 /// Managerele de parole spun asa ca nu vor sa fie tinut minte ce au pus.
 unsafe fn secret() -> bool {
-    has(named(w!("ExcludeClipboardContentFromMonitorProcessing"))) || has(named(w!("Clipboard Viewer Ignore")))
-        || bytes(named(w!("CanIncludeInClipboardHistory")), 64).is_some_and(|v| v.iter().take(4).all(|b| *b == 0))
+    let may = named(MAY);
+    // daca nu se poate citi raspunsul, e nu
+    has(named(NEVER)) || has(named(w!("Clipboard Viewer Ignore"))) || has(may) && bytes(may, 64).is_none_or(|v| v.iter().take(4).all(|b| *b == 0))
+}
+const NEVER: PCWSTR = w!("ExcludeClipboardContentFromMonitorProcessing");
+const MAY: PCWSTR = w!("CanIncludeInClipboardHistory");
+/// Pune textul fara sa ramana in vreun istoric, nici in al nostru, nici in cel din Windows.
+pub fn quiet(h: HWND, s: &str) -> bool {
+    let (t, no) = (s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect(), vec![0u8; 4]);
+    unsafe { fill(h, &[(CF_UNICODETEXT.0 as u32, t), (named(NEVER), no.clone()), (named(MAY), no.clone()), (named(w!("CanUploadToCloudClipboard")), no)]) }
 }
 unsafe fn take(h: HWND) {
     let Some((own, c)) = read(h) else { return };

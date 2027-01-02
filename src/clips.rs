@@ -3,7 +3,7 @@ use super::*;
 use crate::clip::{self, Look, What};
 
 #[derive(Default)]
-pub struct Clips { pub on: bool, v: Vec<Look>, y: f32, to: f32, pub live: bool, sel: usize, pics: HashMap<u32, Pix>, back: HWND, /** coltul care sta pe loc cand lista se scurteaza; `true`: cel de jos */ at: (POINT, bool) }
+pub struct Clips { pub on: bool, v: Vec<Look>, y: f32, to: f32, pub live: bool, sel: usize, pics: HashMap<u32, Pix>, /** pozele cerute deja */ asked: HashSet<u32>, back: HWND, /** coltul care sta pe loc cand lista se scurteaza; `true`: cel de jos */ at: (POINT, bool) }
 
 pub const LW: f32 = 380.;
 const TOP: f32 = 66.;
@@ -140,7 +140,7 @@ impl App {
         if !self.clips.on { return }
         let v = clip::list(&self.q.s);
         let s = self.clips_w.s;
-        let want: Vec<u32> = v.iter().filter(|l| l.what == What::Pic && !self.clips.pics.contains_key(&l.id)).map(|l| l.id).collect();
+        let want: Vec<u32> = v.iter().filter(|l| l.what == What::Pic).map(|l| l.id).filter(|i| self.clips.asked.insert(*i)).collect();
         if !want.is_empty() { clip::faces(want, ((PIC.0 * s) as u32, (PIC.1 * s) as u32)) }
         let f: Vec<String> = v.iter().filter(|l| l.what == What::Files).filter_map(|l| clip::text(l.id)?.lines().next().map(|s| s.to_string())).collect();
         for k in &f { if !self.faces.contains(k) { self.faces.push(k.clone()) } }

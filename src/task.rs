@@ -850,13 +850,21 @@ mod tests {
         assert!(v.len() > 20 && me.mem > 100_000 && me.born > 0 && me.image.ends_with(".exe"));
     }
     #[test] fn counts_cpu() {
+        // celelalte teste merg in acelasi proces, deci comparam cu ce spune Windows ca a mancat tot procesul
+        let used = || unsafe {
+            let (mut a, mut b, mut k, mut u) = Default::default();
+            windows::Win32::System::Threading::GetProcessTimes(windows::Win32::System::Threading::GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap();
+            [k, u].iter().map(|f| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64).sum::<u64>() as f32 / 1e7
+        };
         let mut w = Watch::default();
         w.look(&mut Stats::default());
+        let (was, from) = (used(), std::time::Instant::now());
         let t = tick(); let mut k = 0u64; while tick() - t < 400 { k = std::hint::black_box(k + 1) }
         let (gs, _) = w.look(&mut Stats::default());
         let n = std::thread::available_parallelism().unwrap().get() as f32;
         let c = gs.iter().flat_map(|g| &g.ps).find(|p| p.pid == std::process::id()).unwrap().cpu * n;
-        assert!(c > 0.5 && c < 2.5, "{c}");
+        let real = (used() - was) / from.elapsed().as_secs_f32();
+        assert!(c > 0.5 && (c / real - 1.).abs() < 0.35, "{c} {real}");
     }
     #[test] fn windows_processes_are_apart() {
         let (gs, _) = Watch::default().look(&mut Stats::default());

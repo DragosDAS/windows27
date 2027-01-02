@@ -12,6 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static TID: AtomicU32 = AtomicU32::new(0);
 /// Unde ai apasat, cat tii butonul; `NONE` cand nu tii nimic.
 static AT: AtomicI64 = AtomicI64::new(NONE);
+/// Cand ai apasat. Daca intre timp s-a blocat ecranul, ridicarea butonului nu mai ajunge la noi.
+static WHEN: AtomicU32 = AtomicU32::new(0);
 const NONE: i64 = i64::MIN;
 /// Semnul pe apasarile trimise de noi, ca sa nu le prindem tot noi.
 const MARK: usize = 0x4162_7573;
@@ -40,14 +42,15 @@ pub fn watch(on: bool) {
 
 unsafe extern "system" fn hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     let m = &*(l.0 as *const MSLLHOOKSTRUCT);
-    if n == 0 && m.dwExtraInfo != MARK && take(w.0 as u32, m.pt) { LRESULT(1) } else { CallNextHookEx(None, n, w, l) }
+    if n == 0 && m.dwExtraInfo != MARK && take(w.0 as u32, m.pt, m.time) { LRESULT(1) } else { CallNextHookEx(None, n, w, l) }
 }
 /// Spune daca miscarea ramane la noi.
-unsafe fn take(m: u32, p: POINT) -> bool {
+unsafe fn take(m: u32, p: POINT, t: u32) -> bool {
     match m {
         WM_MOUSEMOVE => {
             let a = AT.load(SeqCst);
             if a == NONE { return false }
+            if t.wrapping_sub(WHEN.load(SeqCst)) > 5000 { AT.store(NONE, SeqCst); return false }
             let a = open(a);
             // incepi sa tragi: apasarea i se da inapoi Windows-ului, care stie ce sa faca cu ea
             if (p.x - a.x).abs() > GetSystemMetrics(SM_CXDRAG) || (p.y - a.y).abs() > GetSystemMetrics(SM_CYDRAG) {
@@ -58,7 +61,7 @@ unsafe fn take(m: u32, p: POINT) -> bool {
             false
         }
         // cu Shift vine meniul Windows
-        WM_RBUTTONDOWN if !keys::down(VK_SHIFT) && desktop(p) && !IsHungAppWindow(app::ctl()).as_bool() => { AT.store(pack(p), SeqCst); true }
+        WM_RBUTTONDOWN if !keys::down(VK_SHIFT) && desktop(p) && !IsHungAppWindow(app::ctl()).as_bool() => { WHEN.store(t, SeqCst); AT.store(pack(p), SeqCst); true }
         WM_RBUTTONUP => {
             if AT.swap(NONE, SeqCst) == NONE { return false }
             let _ = PostMessageW(Some(app::ctl()), app::A_DESK, WPARAM(0), LPARAM(pack(p) as isize));

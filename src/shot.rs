@@ -7,6 +7,7 @@ use crate::gfx::*;
 use crate::{clip, opts, qr, sys};
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -15,6 +16,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,9 +33,13 @@ const PEN: u8 = 0; const MARKER: u8 = 1; const BOX: u8 = 3; const HIDE: u8 = 4;
 const TOOLS: [(char, &str); 5] = [('\u{E76D}', "Pen"), ('\u{E7E6}', "Marker"), ('\u{E72A}', "Arrow"), ('\u{E739}', "Box"), ('\u{ED1A}', "Hide what's under")];
 const COLS: [u32; 5] = [0xf0454b, 0xffb224, 0x35b36b, 0x3e8bff, 0xffffff];
 const CLASS: PCWSTR = w!("AburCaptura");
+const NAME: PCWSTR = w!("Screenshot");
+/// Semnul ca e deschisa o captura.
+static ONE: AtomicIsize = AtomicIsize::new(0);
 const A_CODES: u32 = WM_APP + 1;
 const BAR: (f32, f32) = (560., 50.);
 const CARD: f32 = 320.;
+const PASS: &str = "Password: ";
 static CODES: Mutex<Vec<qr::Code>> = Mutex::new(vec![]);
 
 /// Un desen: unealta, culoarea, grosimea si punctele. `fog`: ce acopera unealta de ascuns.
@@ -102,19 +108,34 @@ fn both(a: R, b: R) -> R { let (x, y) = (a.x.max(b.x), a.y.max(b.y)); r(x, y, ((
 fn mid(a: R) -> P { (a.x + a.w / 2., a.y + a.h / 2.) }
 fn around(c: &qr::Code) -> R { let f = |g: fn(f32, f32) -> f32, i: f32| c.at.iter().fold((i, i), |m, p| (g(m.0, p.0), g(m.1, p.1))); span(f(f32::min, f32::MAX), f(f32::max, f32::MIN)) }
 
+/// Cat incape din numele unui loc; daca e mai lung, se vede capatul lui, ca acolo scrie al cui e.
+const HOST: usize = 32;
+/// Numele, asa cum il cauta calculatorul: „apple.com” scris cu un „а” chirilic se vede ca e altceva.
+fn plain(host: &str) -> String {
+    use windows::Win32::Globalization::{IdnToAscii, IDN_ALLOW_UNASSIGNED};
+    if host.is_ascii() { return host.to_ascii_lowercase() }
+    let (u, mut o) = (host.encode_utf16().collect::<Vec<_>>(), [0u16; 512]);
+    let n = unsafe { IdnToAscii(IDN_ALLOW_UNASSIGNED, &u, Some(&mut o)) };
+    if n > 0 { String::from_utf16_lossy(&o[..n as usize]) } else { host.escape_unicode().to_string() }
+}
+/// Cate randuri ocupa pe cartonas.
+fn rows(g: &Gfx, s: &str) -> f32 { s.lines().map(|l| (g.measure(l, 12.5, 450) / (CARD - 44.)).ceil().max(1.)).sum::<f32>().clamp(1., 4.) }
 /// Ce arata cartonasul unui cod: titlul, restul, daca se poate deschide si ce se copiaza.
 fn sense(s: &str) -> (String, String, bool, String) {
     if clip::link(s) {
         // locul unde duce cu adevarat: ce e inainte de @ e doar de ochii lumii
         let host = s.trim().split_once("://").map_or("", |x| x.1).split(['/', '?', '#', '\\']).next().unwrap_or("");
-        return (host.rsplit('@').next().unwrap_or(host).into(), s.trim().into(), true, s.trim().into());
+        let host = plain(host.rsplit('@').next().unwrap_or(host));
+        let n = host.chars().count();
+        let host = if n > HOST { format!("\u{2026}{}", host.chars().skip(n - HOST + 1).collect::<String>()) } else { host };
+        return (host, s.trim().into(), true, s.trim().into());
     }
     if let Some(w) = s.strip_prefix("WIFI:") {
         let (mut v, mut esc) = (vec![String::new()], false);
         for c in w.chars() { if esc { v.last_mut().unwrap().push(c); esc = false } else if c == '\\' { esc = true } else if c == ';' { v.push(String::new()) } else { v.last_mut().unwrap().push(c) } }
         let get = |k: &str| v.iter().find_map(|f| f.strip_prefix(k)).unwrap_or("").to_string();
         let (name, pass) = (get("S:"), get("P:"));
-        if !name.is_empty() { return (format!("Wi-Fi: {name}"), if pass.is_empty() { "No password".into() } else { format!("Password: {pass}") }, false, if pass.is_empty() { name } else { pass }) }
+        if !name.is_empty() { return (format!("Wi-Fi: {name}"), if pass.is_empty() { "No password".into() } else { format!("{PASS}{pass}") }, false, if pass.is_empty() { name } else { pass }) }
     }
     ("QR code".into(), s.trim().into(), false, s.into())
 }
@@ -131,7 +152,10 @@ fn with<T>(f: impl FnOnce(&mut Shot) -> T) -> Option<T> { APP.with(|a| a.try_bor
 
 fn run() -> Result<()> {
     unsafe {
-        if let Ok(h) = FindWindowW(CLASS, None) { sys::front(h); return Ok(()) }
+        // una singura deodata, si cand tasta e apasata de doua ori; cea care doar mai spune „Saved” nu se pune
+        let one = CreateMutexW(None, false, w!("Local\\AburCaptura"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS { if let Ok(h) = FindWindowW(CLASS, NAME) { sys::front(h) } let _ = CloseHandle(one); return Ok(()) }
+        ONE.store(one.0 as isize, SeqCst);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // intai poza: un meniu deschis dispare cand aparem noi
         let v = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|i| GetSystemMetrics(i));
@@ -170,7 +194,7 @@ impl Shot {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: me, lpszClassName: w!("AburCapturaSticla"), ..Default::default() });
             let (w, h) = (pic.w as f32, pic.h as f32);
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-            let hw = CreateWindowExW(ex, CLASS, w!("Screenshot"), WS_POPUP, o.0, o.1, w as i32, h as i32, None, None, Some(me), None)?;
+            let hw = CreateWindowExW(ex, CLASS, NAME, WS_POPUP, o.0, o.1, w as i32, h as i32, None, None, Some(me), None)?;
             let g = Gfx::new()?;
             let t = { use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop; g.comp.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hw, false)? };
             let root = g.comp.CreateContainerVisual()?;
@@ -253,6 +277,8 @@ impl Shot {
             WM_CAPTURECHANGED => self.drag = Drag::No,
             WM_KEYDOWN => return self.key(VIRTUAL_KEY(w.0 as u16)),
             WM_TIMER => { unsafe { let _ = KillTimer(Some(self.h), w.0); } self.close() }
+            WM_ACTIVATE => { self.esc(w.0 & 0xFFFF == 0); return false }
+            WM_HOTKEY => self.close(),
             WM_CLOSE => self.close(),
             _ => return false,
         }
@@ -355,15 +381,17 @@ impl Shot {
             A::Tool(t) => { self.tool = (self.tool != Some(t)).then_some(t); self.card_of = None; self.card.show(false); self.lay() }
             // culoarea cere si o unealta
             A::Col(i) => { self.col = i; if self.tool.is_none_or(|t| t == HIDE) { self.act(A::Tool(PEN)) } }
-            A::Undo => { self.marks.pop(); self.paint() }
+            // desenul de sub mouse pleaca cu totul, nu se lipeste de cel dinaintea lui
+            A::Undo => { if matches!(self.drag, Drag::Draw) { self.drag = Drag::No } self.marks.pop(); self.paint() }
             A::Save => return self.finish(true),
             A::Copy => return self.finish(false),
             A::Close => return self.close(),
             A::Less => { self.card_of = None; self.card.show(false) }
             A::Open | A::Take => {
                 let Some(c) = self.card_of.and_then(|i| self.codes.get(i)) else { return };
-                let (_, _, link, copy) = sense(&c.text);
-                if a == A::Open && link { sys::open(&copy) } else { sys::copy(self.h, &copy); }
+                let (_, body, link, copy) = sense(&c.text);
+                // o parola nu ramane in istoricul clipboardului
+                if a == A::Open && link { sys::open(&copy) } else if body.starts_with(PASS) { clip::quiet(self.h, &copy); } else { sys::copy(self.h, &copy); }
                 return self.close();
             }
             A::Show => { if let Some(p) = &self.saved { let _ = sys::me(&["--arata".into(), p.to_string_lossy().into_owned()]).spawn(); } return self.close() }
@@ -376,9 +404,16 @@ impl Shot {
         unsafe {
             // cat suntem in fata putem da randul inapoi; ascunsi, Windows ar alege el pe altcineva
             if GetForegroundWindow() == self.h && IsWindowVisible(self.back).as_bool() { let _ = SetForegroundWindow(self.back); }
+            let _ = UnregisterHotKey(Some(self.h), 1);
             let _ = ShowWindow(self.h, SW_HIDE);
+            let _ = SetWindowTextW(self.h, w!(""));
+            let one = ONE.swap(0, SeqCst);
+            if one != 0 { let _ = CloseHandle(HANDLE(one as _)); }
         }
     }
+    /// Un program care ne ia tastatura nu trebuie sa te lase cu foaia peste tot ecranul: Esc merge oricum.
+    fn esc(&self, on: bool) { unsafe { let _ = if on && self.drawn() { RegisterHotKey(Some(self.h), 1, MOD_NOREPEAT, VK_ESCAPE.0 as u32) } else { UnregisterHotKey(Some(self.h), 1) }; } }
+    fn drawn(&self) -> bool { unsafe { IsWindowVisible(self.h).as_bool() } }
     /// Zona aleasa, cu tot ce s-a desenat pe ea.
     fn result(&self, a: R) -> Result<Pix> {
         let mut p = self.g.paint(a.w as u32, a.h as u32, |c| {
@@ -402,7 +437,9 @@ impl Shot {
             return self.over_with("Couldn't copy it: another program is using the clipboard.", m);
         }
         let t = unsafe { GetLocalTime() };
-        let dir = sys::folder(&FOLDERID_Screenshots);
+        // folderul nu exista pana la prima captura
+        let dir = sys::folder_made(&FOLDERID_Screenshots);
+        if dir.as_os_str().is_empty() { return self.over_with("Couldn't find the Screenshots folder.", m) }
         let _ = std::fs::create_dir_all(&dir);
         match pic::keep(&dir, &format!("Screenshot {}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond), &png) {
             Ok(p) => { self.saved = Some(p); self.over_with("Saved in Screenshots", m) }
@@ -489,8 +526,7 @@ impl Shot {
         let code = self.card_of.and_then(|i| self.codes.get(i)).map(|c| (around(c), sense(&c.text).1));
         if let Some((q, body)) = &code {
             self.card.scale(s);
-            let lines = (self.g.measure(body, 12.5, 450) / (CARD - 40.)).ceil().clamp(1., 4.);
-            let _ = self.card.size(CARD, 100. + lines * 17.);
+            let _ = self.card.size(CARD, 100. + rows(&self.g, body) * 17.);
             let (cw, ch) = ((CARD * s).ceil(), (self.card.h * s).ceil());
             let free = |p: &R| p.x >= m.x + 4. && p.y >= m.y + 4. && p.x + p.w <= m.x + m.w - 4. && p.y + p.h <= m.y + m.h - 4. && (self.sel.is_none() || both(*p, b).w <= 0. || both(*p, b).h <= 0.);
             let up = (q.y + q.h / 2. - ch / 2.).clamp(m.y + d, (m.y + m.h - ch - d).max(m.y + d));
@@ -556,22 +592,21 @@ impl Mark {
         }
     }
 }
-/// Ceata peste ce nu trebuie vazut: culorile din zona, dar amestecate intre ele. Nu se mai poate ghici ce era dedesubt,
-/// cum se poate la patratelele obisnuite.
+/// Ceata peste ce nu trebuie vazut. Din zona ia o singura culoare, rotunjita, si numai de pe marginea ei; petele sunt
+/// aceleasi pentru orice poza. Patratele facute din ce e dedesubt, chiar si amestecate, s-ar putea aseza la loc.
 fn fog(p: &Pix, a: R, k: usize) -> Option<Pix> {
     let (x0, y0, w, h) = (a.x as usize, a.y as usize, a.w as usize, a.h as usize);
     if w < 2 || h < 2 { return None }
     let (nx, ny) = (w.div_ceil(k.max(4)), h.div_ceil(k.max(4)));
-    let mut v: Vec<[u8; 4]> = (0..nx * ny).map(|i| {
-        let (bx, by) = (i % nx, i / nx);
-        let (mut s, mut n) = ([0u32; 3], 0);
-        for y in (by * h / ny..(by + 1) * h / ny).step_by(2) { for x in (bx * w / nx..(bx + 1) * w / nx).step_by(2) { let o = ((y0 + y) * p.w as usize + x0 + x) * 4; for (s, c) in s.iter_mut().zip(&p.data[o..o + 3]) { *s += *c as u32 } n += 1 } }
-        let c = s.map(|s| (s / n.max(1)) as u8);
-        [c[0], c[1], c[2], 255]
-    }).collect();
+    let (mut s, mut n) = ([0u32; 3], 0);
+    let mut add = |x: usize, y: usize| { let o = ((y0 + y) * p.w as usize + x0 + x) * 4; for (s, c) in s.iter_mut().zip(&p.data[o..o + 3]) { *s += *c as u32 } n += 1 };
+    for x in 0..w { add(x, 0); add(x, h - 1) }
+    for y in 1..h - 1 { add(0, y); add(w - 1, y) }
+    // aproape de alb si de negru petele n-ar mai avea loc
+    let c = s.map(|s| ((s / n) as i32 / 16 * 16 + 8).clamp(40, 216));
     let mut z = 0x9E37_79B9u32;
-    for i in (1..v.len()).rev() { z ^= z << 13; z ^= z >> 17; z ^= z << 5; v.swap(i, z as usize % (i + 1)) }
-    Some(Pix { w: nx as u32, h: ny as u32, data: v.concat() })
+    let data = (0..nx * ny).flat_map(|_| { z ^= z << 13; z ^= z >> 17; z ^= z << 5; let d = (z >> 8) as i32 % 57 - 28; [(c[0] + d) as u8, (c[1] + d) as u8, (c[2] + d) as u8, 255] }).collect();
+    Some(Pix { w: nx as u32, h: ny as u32, data })
 }
 fn gray(p: &Pix) -> Vec<u8> { p.data.chunks_exact(4).map(|c| ((c[0] as u32 * 29 + c[1] as u32 * 150 + c[2] as u32 * 77) >> 8) as u8).collect() }
 
@@ -594,14 +629,13 @@ fn v_bar(c: &Ctx, tool: Option<u8>, col: u8, undo: bool) {
     c.ibtn(r(518., 8., 34., 34.), '\u{E711}', 12., q(A::Close), false);
 }
 fn v_card(c: &Ctx, t: &(String, String, bool, String)) {
-    let (w, h) = (CARD, c.g.measure(&t.1, 12.5, 450));
-    let h = (h / (CARD - 40.)).ceil().clamp(1., 4.) * 17.;
+    let (w, h) = (CARD, rows(c.g, &t.1) * 17.);
     c.text(&t.0, r(20., 14., w - 66., 22.), 14.5, 650, WHITE, Al::L);
     c.ibtn(r(w - 42., 10., 30., 30.), '\u{E711}', 10., Act::Q(A::Less), false);
     c.wrap(&t.1, r(20., 39., w - 40., h + 2.), 12.5, 450, SOFT, Al::L);
     let y = 39. + h + 14.;
     if t.2 { c.pill(r(20., y, 92., 32.), "Open link", Act::Q(A::Open), true) }
-    let name = if t.1.starts_with("Password: ") { "Copy password" } else { "Copy" };
+    let name = if t.1.starts_with(PASS) { "Copy password" } else { "Copy" };
     c.pill(r(if t.2 { 120. } else { 20. }, y, if name.len() > 4 { 120. } else { 70. }, 32.), name, Act::Q(A::Take), !t.2);
 }
 fn v_hint(c: &Ctx, s: &str, show: bool) {
@@ -667,13 +701,26 @@ mod tests {
         }).join().unwrap();
     }
     #[test] fn what_is_hidden_stays_hidden() {
-        // doua poze cu acelasi amestec de culori, asezate altfel: ceata lor nu spune care e care
-        let p = |f: fn(usize) -> bool| Pix { w: 120, h: 60, data: (0..120 * 60).flat_map(|i| [if f(i % 120 / 12) { 255 } else { 0 }; 4]).collect() };
-        let (a, b) = (fog(&p(|x| x < 5), r(0., 0., 120., 60.), 12).unwrap(), p(|x| x < 5));
+        // orice ar fi scris inauntru, pe acelasi fundal ceata e aceeasi, pana la ultimul pixel
+        let p = |f: fn(usize, usize) -> bool| Pix { w: 120, h: 60, data: (0..120 * 60).flat_map(|i| [if f(i % 120, i / 120) { 255 } else { 90 }; 4]).collect() };
+        let all = |p: &Pix| fog(p, r(0., 0., 120., 60.), 12).unwrap();
+        let a = all(&p(|_, _| false));
         assert_eq!((a.w, a.h), (10, 5));
-        let sharp: Vec<u8> = (0..50).map(|i| b.data[(i / 10 * 12 * 120 + i % 10 * 12) * 4]).collect();
-        let now: Vec<u8> = a.data.chunks(4).map(|c| c[0]).collect();
-        assert_eq!(now.iter().filter(|v| **v == 255).count(), sharp.iter().filter(|v| **v == 255).count());
-        assert!((10..40).contains(&now.iter().zip(&sharp).filter(|(a, b)| a == b).count()));
+        for f in [|x: usize, y: usize| (20..60).contains(&x) && (10..50).contains(&y), |x, y| x > 0 && x < 119 && y > 0 && y < 59 && (x / 7 + y / 5) % 2 == 0] { assert!(all(&p(f)).data == a.data) }
+        // si se vede ca acolo e ceva acoperit
+        let v: Vec<u8> = a.data.chunks(4).map(|c| c[0]).collect();
+        assert!(v.iter().max().unwrap() - v.iter().min().unwrap() > 30);
+        assert!([0., 1.].iter().all(|w| fog(&p(|_, _| true), r(3., 3., *w, 9.), 12).is_none()));
     }
+    #[test] fn a_long_or_strange_host_shows_where_it_goes() {
+        let v = |s: &str| { let t = sense(s); (t.0, t.2) };
+        assert_eq!(v("HTTPS://EXAMPLE.COM/A"), ("example.com".into(), true));
+        // capatul din dreapta spune al cui e locul
+        let t = v("https://my-bank.com.login.secure.verify.account.evil.example/x").0;
+        assert!(t.starts_with('\u{2026}') && t.ends_with(".evil.example") && t.chars().count() <= HOST, "{t}");
+        // litere care doar seamana cu cele stiute
+        assert_eq!(v("https://\u{430}pple.com/"), ("xn--pple-43d.com".into(), true));
+        for s in ["https://a\u{202e}moc.elpmaxe/", "https://a.com/\u{200b}x", "https://a.com/\u{7}"] { assert!(!v(s).1, "{s:?}") }
+    }
+    #[test] fn a_card_has_room_for_its_lines() { let g = Gfx::new().unwrap(); assert_eq!([rows(&g, "a"), rows(&g, "a\nb\n\nc"), rows(&g, &"word ".repeat(200))], [1., 4., 4.]) }
 }

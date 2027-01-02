@@ -1034,7 +1034,10 @@ impl App {
         let z: Vec<_> = self.bays.iter().map(|b| (b.mon.id, b.mon.m, b.zone(self.tw))).collect();
         let was = DESK.map(|k| self.seen(k));
         for (b, c) in self.bays.iter_mut().zip(sys::covers(&z)) { b.cov = c }
-        crate::mouse::watch(opts::on(S::Desk) && self.bays.iter().any(|b| desk(b.cov)));
+        // cat te joci, mouse-ul nu trece prin noi, nici cu desktopul la vedere pe alt monitor
+        let at = unsafe { MonitorFromWindow(self.active, MONITOR_DEFAULTTONEAREST) };
+        let game = !sys::is_desktop(self.active) && self.bays.iter().any(|b| b.mon.id == at && b.cov == Cover::Fullscreen);
+        crate::mouse::watch(opts::on(S::Desk) && !game && self.bays.iter().any(|b| desk(b.cov)));
         if self.bays[self.top].cov == Cover::Fullscreen { self.panel_close() }
         for i in 0..self.bays.len() {
             let (c, peek) = (self.bays[i].cov, self.bays[i].peek);

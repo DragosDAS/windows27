@@ -497,9 +497,12 @@ pub fn bin_ours(on: bool) {
     }
 }
 
-pub fn folder(id: &GUID) -> PathBuf {
+pub fn folder(id: &GUID) -> PathBuf { known(id, KF_FLAG_DEFAULT) }
+/// La fel, dar il face daca inca nu e.
+pub fn folder_made(id: &GUID) -> PathBuf { known(id, KF_FLAG_CREATE) }
+fn known(id: &GUID, f: KNOWN_FOLDER_FLAG) -> PathBuf {
     unsafe {
-        let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) else { return PathBuf::new() };
+        let Ok(p) = SHGetKnownFolderPath(id, f, None) else { return PathBuf::new() };
         let s = p.to_string().unwrap_or_default();
         CoTaskMemFree(Some(p.0 as _));
         s.into()

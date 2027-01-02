@@ -83,7 +83,7 @@ fn from_registry(root: HKEY, path: &str, view: REG_SAM_FLAGS, tag: &str) -> Vec<
     }).collect()
 }
 /// `{…}` dintr-un text, daca arata ca un cod de produs.
-fn guid(s: &str) -> Option<String> { let a = s.find('{')?; s.get(a..a + 38).filter(|g| g.ends_with('}') && g[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')).map(Into::into) }
+fn guid(s: &str) -> Option<String> { let a = s.find('{')?; s.get(a..a + 38).filter(|g| g.ends_with('}') && g[1..37].bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() })).map(Into::into) }
 /// Codul, asa cum il scrie Windows Installer in cheile lui: fiecare bucata de la coada la cap.
 fn packed(g: &str) -> String {
     let h: Vec<char> = g.chars().filter(|c| c.is_ascii_hexdigit()).collect();
@@ -124,8 +124,8 @@ pub fn list() -> Vec<Prog> {
     v.sort_by_cached_key(|p| p.name.to_lowercase());
     v
 }
-/// Citeste lista, apoi masoara ce nu si-a spus marimea. `old`: cele masurate deja.
-pub fn read(old: Vec<(String, u64)>, say: impl Fn(Tell)) {
+/// Citeste lista, apoi, cu `deep`, masoara ce nu si-a spus marimea. `old`: cele masurate deja.
+pub fn read(old: Vec<(String, u64)>, deep: bool, say: impl Fn(Tell)) {
     let mut v = list();
     for p in v.iter_mut().filter(|p| p.size == 0) { if let Some(o) = old.iter().find(|o| o.0 == p.key) { p.size = o.1 } }
     // fara iconita lui, o luam pe cea din Start
@@ -135,7 +135,7 @@ pub fn read(old: Vec<(String, u64)>, say: impl Fn(Tell)) {
         let near = |a: &str, b: &str| a.len() > 3 && b.strip_prefix(a).is_some_and(|r| r.starts_with(' '));
         for p in v.iter_mut().filter(|p| p.icon.is_empty()) { if let Some(a) = all.iter().find(|a| sys::same(&a.name, &p.name)).or_else(|| all.iter().find(|a| near(&a.name, &p.name) || near(&p.name, &a.name))) { p.icon = a.id.clone() } }
     }
-    let rest: Vec<(String, PathBuf)> = v.iter().filter(|p| p.size == 0).filter_map(|p| Some((p.key.clone(), own_folder(&p.dir)?))).collect();
+    let rest: Vec<(String, PathBuf)> = v.iter().filter(|p| deep && p.size == 0).filter_map(|p| Some((p.key.clone(), own_folder(&p.dir)?))).collect();
     say(Tell::List(v));
     for (k, d) in rest { let n = weigh(&d); if n > 0 { say(Tell::Size(k, n)) } }
 }
@@ -177,15 +177,16 @@ fn alive(key: &str) -> bool { key.split_once('\\').and_then(|(t, id)| ROOTS.iter
 pub fn remove(p: Prog, own: isize, say: impl Fn(Tell)) {
     let (exe, args) = match &p.how {
         How::Store(full) => { let ok = lean::remove(full); return say(Tell::End(p.key.clone(), if ok { "" } else { "Windows didn't let it go." })) }
-        How::Msi(g) => ("msiexec.exe".into(), format!("/x{g}")),
+        How::Msi(g) => (sys::folder(&FOLDERID_System).join("msiexec.exe").to_string_lossy().into_owned(), format!("/x{g}")),
         How::Run(c) => match split(c) { Some(x) => x, None => return say(Tell::End(p.key.clone(), "Its uninstaller is missing.")) },
     };
     let h = match launch(&exe, &args, own) { Ok(h) => h, Err(e) => return say(Tell::End(p.key.clone(), if e.code() == ERROR_CANCELLED.to_hresult() { "" } else { "Its uninstaller is missing." })) };
     // multi dezinstalatori pornesc o copie a lor si se inchid pe loc, deci ne uitam dupa cheie, nu dupa proces
-    let (since, mut told) = (Instant::now(), false);
-    while alive(&p.key) && since.elapsed() < Duration::from_secs(1200) {
-        let over = h.is_invalid() || unsafe { WaitForSingleObject(h, 1000) } == WAIT_OBJECT_0;
-        if over { std::thread::sleep(Duration::from_secs(1)) }
+    let (since, mut told, mut left) = (Instant::now(), false, 90);
+    while alive(&p.key) && since.elapsed() < Duration::from_secs(1200) && left > 0 {
+        let over = h.is_invalid() || unsafe { WaitForSingleObject(h, 2000) } == WAIT_OBJECT_0;
+        // s-a inchis si programul e tot aici: ori lucreaza copia lui, ori te-ai razgandit; trei minute ajung
+        if over { left -= 1; std::thread::sleep(Duration::from_secs(2)) }
         // unii, ca Steam, raman deschisi; randul nu poate astepta dupa ei
         if !told && (over || since.elapsed() > Duration::from_secs(90)) { told = true; if alive(&p.key) { say(Tell::End(p.key.clone(), "")) } }
     }
@@ -193,7 +194,8 @@ pub fn remove(p: Prog, own: isize, say: impl Fn(Tell)) {
     say(Tell::End(p.key.clone(), ""));
 }
 fn launch(exe: &str, args: &str, own: isize) -> Result<HANDLE> {
-    let dir = Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // nu din folderul lui: cat ar sta cineva in el, n-ar putea fi sters
+    let dir = sys::folder(&FOLDERID_System).to_string_lossy().into_owned();
     let (e, a, d) = (sys::wide(exe), sys::wide(args), sys::wide(&dir));
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
