@@ -20,23 +20,28 @@ impl Side {
     }
 }
 pub fn cell() -> f32 { 32. + opts::n(S::Space) as f32 }
-pub fn gap() -> f32 { opts::n(S::Gap) as f32 }
+pub fn full() -> bool { opts::on(S::Full) }
+/// Cel intreg sta lipit de margine si are colturi drepte.
+pub fn gap() -> f32 { if full() { 0. } else { opts::n(S::Gap) as f32 } }
+fn round() -> f32 { if full() { 0. } else { opts::n(S::Round) as f32 } }
+/// Cand se ascunde, ca la `S::Hide`: cel intreg ori e mereu la vedere, ori mereu ascuns.
+pub fn hide() -> i32 { if full() { 1 + opts::n(S::Tuck) } else { opts::n(S::Hide) } }
 pub fn big() -> f32 { opts::n(S::Size) as f32 / 100. }
 
 /// Un monitor cu dockul lui si cu fasiile de la margini. `on`: dockul se vede; `peek`: l-ai chemat tu peste o
 /// fereastra; `cov`: ce e acoperit acolo; `win`: lungimea ferestrei dockului, mai lunga decat sticla.
-pub struct Bay { pub mon: sys::Mon, pub dock: Glass, pub trig: HWND, pub foot: HWND, pub on: bool, pub peek: bool, pub cov: Cover, win: i32, pub side: Side, at: f32, gap: f32, /** pe monitorul asta e dock */ pub has: bool }
+pub struct Bay { pub mon: sys::Mon, pub dock: Glass, pub trig: HWND, pub foot: HWND, pub on: bool, pub peek: bool, pub cov: Cover, win: i32, pub side: Side, at: f32, gap: f32, /** pe monitorul asta e dock */ pub has: bool, /** tine toata latura */ full: bool, /** fasia pe care i-am cerut-o lui Windows doar pentru el */ kept: Option<RECT> }
 impl Bay {
     pub fn new(g: &Gfx, mon: sys::Mon) -> Result<Bay> {
         let edge = |k| -> Result<HWND> { let h = window(k, WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST)?; unsafe { SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA)?; } Ok(h) };
-        let mut dock = Glass::new(g, window(K::Dock, WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST)?, 400., DOCK_H, mon.s, opts::n(S::Round) as f32)?;
+        let mut dock = Glass::new(g, window(K::Dock, WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST)?, 400., DOCK_H, mon.s, round())?;
         dock.veil = 0.34;
         dock.set_blur(sys::transparency());
         let foot = edge(K::Foot)?;
         ferry::open(dock.hwnd, K::Dock); ferry::open(foot, K::Foot);
-        Ok(Bay { mon, dock, trig: edge(K::Trig)?, foot, on: false, peek: false, cov: Cover::None, win: 0, side: Side::Bottom, at: 0.5, gap: 0., has: true })
+        Ok(Bay { mon, dock, trig: edge(K::Trig)?, foot, on: false, peek: false, cov: Cover::None, win: 0, side: Side::Bottom, at: 0.5, gap: 0., has: true, full: false, kept: None })
     }
-    pub fn close(self) { ferry::close(self.dock.hwnd); ferry::close(self.foot); unsafe { let v = [self.dock.hwnd, self.trig, self.foot]; drop(self); for h in v { let _ = DestroyWindow(h); } } }
+    pub fn close(mut self) { self.keep(None); ferry::close(self.dock.hwnd); ferry::close(self.foot); unsafe { let v = [self.dock.hwnd, self.trig, self.foot]; drop(self); for h in v { let _ = DestroyWindow(h); } } }
     /// Capetele laturii pe care sta.
     fn line(&self) -> (i32, i32) { let m = self.mon.m; if self.side.up() { (m.top, m.bottom) } else { (m.left, m.right) } }
     fn free(&self) -> i32 { let l = self.line(); l.1 - l.0 - if self.at == 0.5 { 0 } else { 2 * (self.gap * self.mon.s) as i32 } }
@@ -56,8 +61,19 @@ impl Bay {
             Side::Right => RECT { left: m.right - deep, right: m.right, top: run.0, bottom: run.1 },
         }
     }
+    /// Cat e de lung, in puncte: cat ii trebuie, sau toata latura.
+    pub fn long(&self, tw: f32) -> f32 { let l = self.line(); if self.full { (l.1 - l.0) as f32 / self.dock.s } else { tw } }
+    /// Cere locul dockului, ca ferestrele maximizate sa se opreasca la el, sau il da inapoi.
+    pub fn keep(&mut self, a: Option<RECT>) {
+        if self.kept == a { return }
+        sys::claim(self.dock.hwnd, self.side as u32, self.kept.is_some(), a);
+        self.kept = a;
+    }
+    pub fn kept(&self) -> Option<isize> { self.kept.map(|_| self.dock.hwnd.0 as isize) }
+    /// Explorer a repornit: nu mai stie ce i-am cerut.
+    pub fn lost(&mut self) { self.kept = None }
     /// Locul dockului pe ecran, cu tot cu golul pana la margine, cand sticla are lungimea `tw`.
-    pub fn zone(&self, tw: f32) -> RECT { let s = self.dock.s; self.band(self.run((tw * s) as i32 & !1), ((DOCK_H + self.gap) * s) as i32) }
+    pub fn zone(&self, tw: f32) -> RECT { let s = self.dock.s; self.band(if self.full { self.line() } else { self.run((tw * s) as i32 & !1) }, ((DOCK_H + self.gap) * s) as i32) }
     /// Ce e pe dock la `a` pe lung si `b` pe lat, in pixeli de ecran.
     pub fn bit(&self, tw: f32, a: f32, b: f32, la: f32, lb: f32) -> RECT {
         let (z, s) = (self.zone(tw), self.dock.s);
@@ -73,12 +89,15 @@ impl Bay {
         let (x, y) = match self.side { Side::Bottom => (c - w / 2, z.top - h - gap), Side::Top => (c - w / 2, z.bottom + gap), Side::Left => (z.right + gap, c - h / 2), Side::Right => (z.left - w - gap, c - h / 2) };
         (x.min(m.right - w - 6).max(m.left + 6), y.min(m.bottom - h - 6).max(m.top + 6))
     }
+    /// In dreptul cui se deschide Start: mijlocul dockului, sau capatul la care stau iconitele in cel intreg.
+    pub fn middle(&self, tw: f32) -> i32 { let (a, b) = self.line(); if self.full { a + ((b - a) as f32 * self.at) as i32 } else { self.along(self.zone(tw)) } }
     /// Mijlocul unui loc, pe lungul dockului.
     pub fn along(&self, a: RECT) -> i32 { if self.side.up() { (a.top + a.bottom) / 2 } else { (a.left + a.right) / 2 } }
     /// Dreptunghiul, intins cu `d` pixeli dinspre dock spre ecran.
     pub fn reach(&self, mut a: RECT, d: i32) -> RECT { match self.side { Side::Bottom => a.top -= d, Side::Top => a.bottom += d, Side::Left => a.right += d, Side::Right => a.left -= d } a }
     /// Aseaza dockul dupa setari. `dw`: cat e sticla acum; `tw`: cat va fi; `calm`: nu e in miscare.
-    pub fn settle(&mut self, g_: &Gfx, side: Side, dw: f32, tw: f32, calm: bool) {
+    pub fn settle(&mut self, g_: &Gfx, side: Side, mut dw: f32, mut tw: f32, calm: bool) {
+        self.full = full();
         let was = (self.dock.lead * self.dock.s, self.dock.pad * self.dock.s);
         (self.side, self.at, self.gap) = (side, opts::n(S::Align) as f32 / 2., gap());
         let up = self.side.up();
@@ -87,9 +106,10 @@ impl Bay {
         let long = self.free();
         // cand nu incape, dockul se micsoreaza
         self.dock.scale((self.mon.s * big()).min((long - 16) as f32 / tw));
-        self.dock.round(opts::n(S::Round) as f32);
+        self.dock.round(round());
         let s = self.dock.s;
-        self.win = (long * 6 / 10).max((tw.max(dw) * s) as i32 + 40).min(long) & !1;
+        (dw, tw) = (self.long(dw), self.long(tw));
+        self.win = if self.full { long } else { (long * 6 / 10).max((tw.max(dw) * s) as i32 + 40).min(long) & !1 };
         let a = self.band(self.run(self.win), ((DOCK_H + g) * s).ceil() as i32);
         self.dock.sit(self.win, calm, up, self.at);
         // suprafata se face o data, cat cea mai mare lungime de pe drum
@@ -101,9 +121,9 @@ impl Bay {
         if self.on && was != (self.dock.lead * s, self.dock.pad * s) { self.home(g_) }
     }
     fn length(&self) -> f32 { if self.side.up() { self.dock.h } else { self.dock.w } }
-    pub fn grow(&mut self, dw: f32) { let _ = if self.side.up() { self.dock.stretch(DOCK_H, dw) } else { self.dock.stretch(dw, DOCK_H) }; }
+    pub fn grow(&mut self, dw: f32) { let dw = self.long(dw); let _ = if self.side.up() { self.dock.stretch(DOCK_H, dw) } else { self.dock.stretch(dw, DOCK_H) }; }
     pub fn sit(&mut self, calm: bool) { self.dock.sit(self.win, calm, self.side.up(), self.at) }
-    pub fn trim(&self, tw: f32) { self.dock.trim(self.win, tw, self.at) }
+    pub fn trim(&self, tw: f32) { self.dock.trim(self.win, self.long(tw), self.at) }
     /// Vine de dincolo de margine sau pleaca acolo.
     pub fn slide(&self, g: &Gfx, on: bool) {
         let (o, far) = (self.side.out(), DOCK_H + self.gap + 4.);
@@ -117,7 +137,7 @@ impl Bay {
     pub fn strips(&self, low: bool) {
         let (m, n) = (self.mon.m, self.mon.m.right - self.mon.m.left);
         let (a, b) = self.line();
-        let (l, w) = (b - a, (b - a) * 6 / 10);
+        let (l, w) = (b - a, if self.full { b - a } else { (b - a) * 6 / 10 });
         let x = a + if self.at == 0. { 0 } else if self.at == 1. { l - w } else { l / 5 };
         let f = self.band((x, x + w), 2);
         unsafe {
@@ -144,6 +164,9 @@ pub fn watch(up: bool) -> Vec<(String, f32, u32)> {
     v.push((d, 12., 400));
     v
 }
+/// In dockul intreg, cat e de la capat pana la primul buton. Coada, de `tail`, sta mereu la celalalt capat; restul sta
+/// la inceput, la mijlocul ecranului sau langa ea. `n`: lungimea dockului; `l`: cat i-ar ajunge.
+fn start(n: f32, l: f32, tail: f32, at: f32) -> f32 { ((n - l + tail) * at).min(n - l).max(0.) }
 impl App {
     fn sizes(&self) -> [f32; 5] { let up = self.side.up(); [42., 42., 30., 30., if up { 10. + 16. * watch(up).len() as f32 } else { 76. }] }
     /// Cat e pana la prima iconita si de la ultima pana la capat. `v`: cat se vede din fiecare buton.
@@ -152,12 +175,14 @@ impl App {
         // linia dintre ele apare odata cu primul buton de langa ea
         (8. + v[0] * z[0] + v[1] * z[1] + 9. * v[0].max(v[1]), 9. * v[2].max(v[3]).max(v[4]) + v[2] * z[2] + v[3] * z[3] + v[4] * z[4] + 8.)
     }
-    pub fn lead(&self) -> f32 { self.ends(&self.bits).0 }
+    pub fn lead(&self) -> f32 { self.ends(&self.bits).0 + self.off(&self.bays[self.cur], self.dw, &self.bits) }
+    fn off(&self, b: &Bay, l: f32, v: &[f32; 5]) -> f32 { if b.full { start(b.long(l), l, self.ends(v).1, b.at) } else { 0. } }
     /// Lungimea spre care merge dockul.
     pub fn dock_len(&self) -> f32 { let (a, b) = self.ends(&BITS.map(|s| opts::n(s) as f32)); (a + cell() * self.items.len() as f32 + b).max(64.) }
     /// Locul iconitei `i` pe ecran, asa cum va fi dupa ce se opreste totul.
     pub fn icon_at(&self, b: &Bay, i: usize, all: bool) -> RECT {
-        let a = self.ends(&BITS.map(|s| opts::n(s) as f32)).0 + i as f32 * cell();
+        let v = BITS.map(|s| opts::n(s) as f32);
+        let a = self.ends(&v).0 + self.off(b, self.tw, &v) + i as f32 * cell();
         if all { b.bit(self.tw, a, 0., cell(), DOCK_H + gap()) } else { b.bit(self.tw, a + (cell() - 32.) / 2., 8., 32., 32.) }
     }
     /// `here`: mouse-ul e pe dockul asta, deci aici se vad lumina si apasarea.
@@ -174,13 +199,14 @@ impl App {
         };
         let bar = |x: f32, k: f32| if k > 0.02 { c.fill(at(x, 15., 1., 22.), 0., wh(0.18 * k)) };
         let v = &self.bits;
-        let mut x = 8.;
+        let off = self.off(b, self.dw, v);
+        let mut x = 8. + off;
         but(x, z[0], v[0], Act::Start, &|b| for (i, j) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] { c.fill(r(b.x + 12.5 + i * 9., b.y + 12.5 + j * 9., 8., 8.), 1.8, acc()) });
         x += z[0] * v[0];
         but(x, z[1], v[1], Act::Find, &|b| c.icon('\u{E721}', b, 17., WHITE));
         x += z[1] * v[1];
         bar(x + 4., v[0].max(v[1]));
-        x = self.ends(v).0;
+        x = self.ends(v).0 + off;
         let held = self.drag.as_ref().filter(|d| d.on).map(|d| d.i);
         let one = |it: &Item, m: &Mv, on: bool, up: bool| {
             let (up, lit, p) = if here { (up, m.lit, m.p) } else { (false, 0., 1.) };
@@ -205,7 +231,7 @@ impl App {
         // cea trasa se deseneaza ultima, ca sa treaca peste celelalte
         for i in (0..self.items.len()).filter(|i| Some(*i) != held).chain(held) { one(&self.items[i], &self.mv[i], self.items[i].wins.contains(&self.active), Some(i) == held) }
         // partea de la coada tine de marginea sticlei, deci merge odata cu ea
-        x = self.dw - self.ends(v).1;
+        x = b.long(self.dw) - self.ends(v).1;
         bar(x + 4., v[2].max(v[3]).max(v[4]));
         x += 9. * v[2].max(v[3]).max(v[4]);
         but(x, z[2], v[2], Act::Tray, &|b| c.icon(match side { Side::Bottom => '\u{E70E}', Side::Top => '\u{E70D}', Side::Left => '\u{E76C}', Side::Right => '\u{E76B}' }, b, 11., WHITE));
@@ -217,5 +243,17 @@ impl App {
             let mut y = b.y + (b.h - 2. - 16. * t.len() as f32) / 2.;
             for (i, (s, n, g)) in t.iter().enumerate() { c.text(s, r(b.x - 4., y, b.w + 8., 18.), *n, *g, if i == 0 { WHITE } else { SOFT }, Al::C); y += 16. }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn a_whole_dock_keeps_its_ends() {
+        // 1536 de puncte, iconite cat 300 si o coada de 150
+        assert_eq!([0., 0.5, 1.].map(|at| start(1536., 450., 150., at)), [0., 618., 1086.]);
+        // cu multe iconite mijlocul se opreste la coada, iar cand nu mai e loc deloc incepe de la capat
+        assert_eq!(start(1536., 1400., 150., 0.5), 136.);
+        assert_eq!(start(1000., 1100., 150., 0.5), 0.);
     }
 }

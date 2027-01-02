@@ -22,6 +22,8 @@ macro_rules! sets {
 sets! {
     // dock: marimea in procente, latura (jos, sus, stanga, dreapta), locul pe latura, distante in puncte
     Size = 100, 70, 160; Side = 0, 0, 3; Align = 1, 0, 2; Gap = 6, 0, 40; Space = 12, 4, 32; Round = 17, 0, 26;
+    // dock cat toata latura, ca bara Windows; `Tuck`: cel intreg se ascunde pana il chemi
+    Full = 0, 0, 1; Tuck = 0, 0, 1;
     // 0 se ascunde sub ferestre, 1 e mereu la vedere, 2 e mereu ascuns; asteptarile sunt in milisecunde
     Hide = 0, 0, 2; Wait = 90, 0, 1000; Over = 1, 0, 1; Mons = 0, 0, 1;
     BStart = 1, 0, 1; BFind = 1, 0, 1; BTray = 1, 0, 1; BSound = 1, 0, 1; BClock = 1, 0, 1;
@@ -31,18 +33,20 @@ sets! {
     // ceas si vreme
     H12 = 0, 0, 1; Date = 0, 0, 4; Week = 0, 0, 1; Fahr = 0, 0, 1; Sky = 1, 0, 1;
     // desktop
-    Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
+    Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Desk = 1, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
     // Start si cautare
     Win = 1, 0, 1; Dirs = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Engine = 0, 0, 2;
     // panoul ascuns
     Panel = 1, 0, 1; PanelWait = 160, 0, 1000; PanelEdge = 0, 0, 1; PanelTab = 0, 0, 3;
     // taste si sunet
-    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
+    AltTab = 1, 0, 1; TabSize = 1, 0, 2; TabMin = 1, 0, 1; WinE = 1, 0, 1; WinNum = 1, 0, 1; WinV = 1, 0, 1; Snip = 1, 0, 1; PrtSc = 1, 0, 1; TaskKey = 1, 0, 1; VolKeys = 1, 0, 1; VolStep = 2, 1, 10;
     // fisiere
     Folders = 1, 0, 1; Picker = 1, 0, 1; Bin = 1, 0, 1; Tabs = 1, 0, 1;
     // aspect: cat de inchisa e sticla, in procente din cea obisnuita
     Dark = 100, 30, 180; Blur = 1, 0, 1; Accent = 0, 0, 9; Pace = 0, 0, 2;
     Check = 1, 0, 1;
+    // programele instalate: dupa nume, marime sau data
+    AppsBy = 0, 0, 2;
 }
 
 pub const COUNT: usize = ALL.len();

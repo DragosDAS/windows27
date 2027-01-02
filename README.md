@@ -22,8 +22,11 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **File window** | Tabs that are still there next time, a big preview with <kbd>Space</kbd>, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats and tools for creators. |
 | **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
+| **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
+| **Clipboard history** | <kbd>Win</kbd>+<kbd>V</kbd> shows the last 50 texts, pictures and files you copied, right where you type. Search them, pin the ones you need often, and press <kbd>Enter</kbd> to paste. |
+| **Screenshots** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>: pick an area or click a window, draw on it, hide what others shouldn't see, then copy or save. QR codes on the screen are found by themselves: one click opens the link or copies the text. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
-| **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. |
+| **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. The screen (resolution, scale, refresh rate) and the desktop background are there too. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
 
 ### The dock
@@ -33,6 +36,8 @@ widgets and file window, written in Rust and made to use as little of your PC as
 **See before you click.** Rest the mouse on an icon and every window of that app shows up live. Click one to bring it forward, or close it from there.
 
 **Any edge, any size.** The dock can sit at the bottom, at the top, on the left or on the right, and Start, the calendar and the other panels open next to it.
+
+**Or the whole edge.** Turn on **Full-size dock** in the settings and it runs from one end of the screen to the other, like the Windows taskbar, and maximized windows stop at it.
 
 **Drop files on it.** Drag a file to the edge of the screen and the dock comes out. Drop it on an icon to open it with that app, or hold it there
 a moment and the app's window comes to the front, so you can drop it exactly where you want.
@@ -89,6 +94,17 @@ with where each file came from. **Restore** puts it back, even if the folder is 
 drag a file straight to another folder, delete it forever, or empty the whole bin. Abur borrows the desktop icon only while it runs; when you quit,
 it opens the Windows one again.
 
+### Screenshots
+
+Press <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>, then drag over an area or click a window. Draw on it with a pen, a marker, an arrow or a box.
+The crossed-out eye hides what others shouldn't see: it shuffles the colors, so what was under it can't be worked out.
+
+<img src="docs/shot.png" alt="A screenshot with a marked line, an arrow and a hidden door code, and the tools below it" width="80%">
+
+QR codes on the screen get a frame by themselves. Click one to see what it says; a link opens only when you click **Open link**.
+
+<img src="docs/qr.png" alt="A QR code found on the screen, with its link and the buttons Open link and Copy" width="100%">
+
 ### The Task Manager
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>, or right-click an empty part of the dock and pick **Task Manager**. It lists every program with its CPU, GPU, I/O and
@@ -126,13 +142,18 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 - **Dock**: bottom, top, left or right, at the start, middle or end of that edge, on every monitor or only the main one. Its size, spacing, distance from the edge and corners, and when it hides.
 - **Icons and previews**: names, the mark under open apps, what a middle click does, live previews with their size and delay, and which buttons stay in the dock.
 - **Start and search**: the Windows key, the search shortcut, what it looks through and which search engine it uses.
-- **Desktop**: which widgets you see, how big they are, and a lock so they don't move by mistake.
+- **Desktop**: which widgets you see, how big they are, a lock so they don't move by mistake, and whether the right-click menu is Abur's or the Windows one.
 - **Clock and weather**: 24 or 12 hours, the first day of the week, your city, Celsius or Fahrenheit.
 - **Hidden panel**: on or off, how long you wait for it and the tab it opens on.
-- **Keyboard and sound**: Alt+Tab, every shortcut Abur takes over, and how much each step changes the volume. Turn one off and the Windows one is back.
+- **Keyboard**: Alt+Tab and every shortcut Abur takes over. Turn one off and the Windows one is back.
+- **Sound**: the volume of each app that plays something, who shows the volume keys, and how much each step changes.
 - **Files**: what opens in Abur instead of File Explorer, and how the file window looks.
 - **Look**: accent color, blur, darkness of the glass, and faster or no animations.
+- **Installed apps**: every program on the PC with its size, by name, size or date, and a button to uninstall it. Uninstall in the Start menu brings you straight to that app.
+- **Windows Debloat**: stop the search index, the diagnostic data service, ads and suggestions, and remove the apps that came with Windows. Nothing changes until you click, and every switch can go back.
 - **General**: updates, **Start with Windows**, and a reset for everything. Each page has its own reset too.
+
+<img src="docs/apps.png" alt="The Installed apps page, with made-up programs sorted by size" width="70%">
 
 ## How light is it?
 
@@ -182,6 +203,8 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 | <kbd>Win</kbd> | Start menu |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Switch windows, <kbd>Del</kbd> closes the selected one |
 | <kbd>Win</kbd>+<kbd>E</kbd> | File window |
+| <kbd>Win</kbd>+<kbd>V</kbd> | Clipboard history: <kbd>Enter</kbd> pastes, <kbd>Shift</kbd>+<kbd>Enter</kbd> pastes only the text, <kbd>Del</kbd> forgets it |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>Print Screen</kbd> | Screenshot: <kbd>Enter</kbd> copies, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves, <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the last drawing |
 | <kbd>Win</kbd>+<kbd>1</kbd> … <kbd>9</kbd> | The app in that place in the dock, with <kbd>Shift</kbd> a new window of it |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> | Task Manager |
 
@@ -199,7 +222,9 @@ Right-click an empty part of the dock for **Abur settings**, the Task Manager, t
 
 ## Your data stays with you
 
-No account, no tracking, no ads. Settings are saved in three small files next to the program. Abur goes online only for:
+No account, no tracking, no ads. Settings are saved in three small files next to the program.
+What you copy stays in memory and is gone when you quit; only what you pin is saved, encrypted for your Windows account. What password managers
+mark as private is never kept. Abur goes online only for:
 
 - **lyrics**, by sending the song's title, artist and length to [lrclib.net](https://lrclib.net);
 - **new versions**, by asking GitHub twice a day which one is the latest. It downloads only after you click **Update**, checks the file before using it, and you can turn the asking off in the settings;

@@ -113,6 +113,17 @@ pub fn appbar(hwnd: HWND, msg: u32, on: bool) {
         SHAppBarMessage(if on { ABM_NEW } else { ABM_REMOVE }, &mut d);
     }
 }
+/// O fasie de la marginea ecranului doar pentru `h`: ferestrele maximizate se opresc la ea. Explorer o tine minte, deci
+/// nu ne certam cu el. `edge`: jos, sus, stanga, dreapta; `had`: avea deja una.
+pub fn claim(h: HWND, edge: u32, had: bool, a: Option<RECT>) {
+    unsafe {
+        let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() };
+        let Some(a) = a else { SHAppBarMessage(ABM_REMOVE, &mut d); return };
+        if !had { SHAppBarMessage(ABM_NEW, &mut d); }
+        (d.uEdge, d.rc) = ([ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT][edge as usize & 3], a);
+        crate::tray::claim(&mut d);
+    }
+}
 /// Cat suntem porniti, bara din Explorer "se ascunde singura": asa chiar el lasa tot ecranul ferestrelor maximizate.
 /// Daca am schimba noi spatiul de lucru, el l-ar pune la loc si ne-am certa la nesfarsit.
 /// Fisierul spune ca setarea e schimbata de noi, ca sa o punem la loc si dupa o cadere sau o pana de curent.
@@ -529,5 +540,7 @@ pub fn clipboard() -> Option<String> {
 /// Da inapoi sistemului paginile folosite doar la pornire.
 pub fn trim() { unsafe { let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX); } }
 /// Secunde de la 1970.
+/// Tine COM pornit cat traieste procesul. Fara asta, cand se inchide alt fir, Windows descarca biblioteca pe care tocmai o folosim.
+pub fn com() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| unsafe { let _ = windows::Win32::System::Com::CoIncrementMTAUsage(); }) }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 pub fn same(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }

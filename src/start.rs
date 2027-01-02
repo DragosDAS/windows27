@@ -38,6 +38,7 @@ impl App {
         #[cfg(feature = "probe")]
         let t = std::time::Instant::now();
         if self.search.shown.get() { self.search_close() }
+        self.clips_close(false);
         self.fly_close(); self.panel_close(); self.hover_close(); self.tip.show(false);
         self.host = K::Start;
         self.city = false; self.city_msg = ""; self.q.clear(); self.files.clear(); self.res.clear(); self.sel = 0;
@@ -59,7 +60,7 @@ impl App {
         self.start.hover = None;
         self.draw(K::Start);
         let b = &self.bays[self.pop];
-        let at = if b.has { b.perch(self.tw, b.along(b.zone(self.tw)), w, h, (8. * s) as i32) } else { ((m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2) };
+        let at = if b.has { b.perch(self.tw, b.middle(self.tw), w, h, (8. * s) as i32) } else { ((m.left + m.right - w) / 2, (m.top + m.bottom - h) / 2) };
         let root = if b.has { b.side.root() } else { (0.5, 0.5) };
         self.start.place(at.0, at.1, HWND_TOPMOST);
         let _ = self.start.pop(&self.g, true, 220, root);
@@ -295,7 +296,7 @@ impl App {
             1 => { flip(&mut self.cfg.start, here); self.cfg.save(); if self.menu.on { self.start_again() } }
             2 => { flip(&mut self.cfg.pins, dock); self.cfg.save(); self.refresh() }
             3 => { if let Some(f) = file { sys::reveal(&f) } self.leave(false) }
-            _ => { sys::open("ms-settings:appsfeatures"); self.leave(false) }
+            _ => { crate::setup::uninstall(&name); self.leave(false) }
         }
     }
 

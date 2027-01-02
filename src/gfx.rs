@@ -33,6 +33,15 @@ pub const fn r(x: f32, y: f32, w: f32, h: f32) -> R { R { x, y, w, h } }
 impl R {
     pub fn has(&self, p: (f32, f32)) -> bool { p.0 >= self.x && p.0 < self.x + self.w && p.1 >= self.y && p.1 < self.y + self.h }
     pub fn inset(&self, d: f32) -> R { r(self.x + d, self.y + d, self.w - 2. * d, self.h - 2. * d) }
+    /// Locul unei imagini de `w`x`h` aici: toata, pe mijloc. Cand ar pierde doar o dunga la margine umple tot locul, iar una
+    /// mica nu e marita.
+    pub fn hold(&self, w: f32, h: f32) -> R {
+        let (a, b) = (self.w / w, self.h / h);
+        let k = a.min(b);
+        if k <= 1. && a.max(b) <= k * 1.1 { return *self }
+        let (w, h) = (w * k.min(1.), h * k.min(1.));
+        r(self.x + (self.w - w) / 2., self.y + (self.h - h) / 2., w, h)
+    }
     /// Partea comuna.
     fn meet(&self, b: R) -> R { let (x, y) = (self.x.max(b.x), self.y.max(b.y)); r(x, y, ((self.x + self.w).min(b.x + b.w) - x).max(0.), ((self.y + self.h).min(b.y + b.h) - y).max(0.)) }
     fn bits(&self) -> [f32; 4] { [self.x, self.y, self.w, self.h] }
@@ -97,6 +106,24 @@ impl Gfx {
     }
     /// Arunca memoria de lucru; se reface singura la urmatorul desen.
     pub fn tidy(&self) { self.laid.take(); self.wide.take(); self.pics.take(); unsafe { self.d2d.ClearResources(0); self.dxgi.Trim(); } }
+    /// Deseneaza intr-o poza, nu pe ecran.
+    pub fn paint(&self, w: u32, h: u32, f: impl FnOnce(&Ctx)) -> Result<Pix> {
+        unsafe {
+            let (dc, size) = (self.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?, D2D_SIZE_U { width: w, height: h });
+            let mut pr = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96., bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let t = dc.CreateBitmap(size, None, 0, &pr)?;
+            dc.SetTarget(&t); dc.BeginDraw(); dc.Clear(None);
+            f(&Ctx { g: self, dc: dc.clone(), hover: None, hits: Default::default(), tint: Default::default(), pen: Pen::All, clip: Cell::new(R::default()), salt: Cell::new(0) });
+            dc.EndDraw(None, None)?;
+            pr.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let c = dc.CreateBitmap(size, None, 0, &pr)?;
+            c.CopyFromBitmap(None, &t, None)?;
+            let m = c.Map(D2D1_MAP_OPTIONS_READ)?;
+            let data = (0..h).flat_map(|y| std::slice::from_raw_parts(m.bits.add((y * m.pitch) as usize), w as usize * 4)).copied().collect();
+            let _ = c.Unmap();
+            Ok(Pix { w, h, data })
+        }
+    }
     fn format(&self, size: f32, weight: u32, al: Al, kind: u8) -> IDWriteTextFormat {
         self.fmt.borrow_mut().entry(((size * 10.) as u32, weight, al, kind)).or_insert_with(|| unsafe {
             let fam = match kind { 1 => w!("Segoe Fluent Icons"), 3 => w!("Consolas"), _ if size >= 20. => w!("Segoe UI Variable Display"), _ => w!("Segoe UI Variable Text") };
@@ -389,13 +416,35 @@ impl Ctx<'_> {
     pub fn trace(&self, v: &[f32], keep: usize, a: R, top: f32, c: Col) {
         if self.skip(a, || key(key(key(key(13, &a.bits()), &hue(c)), &[keep as f32, top]), v)) { return }
         let Some(p) = self.path(v, keep, a, top, false) else { return };
-        unsafe {
-            // colturi rotunjite: un varf ascutit ar iesi din chenar
-            let mut m = self.g.line.borrow_mut();
-            let s = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
-            if m.is_none() { *m = self.dc.GetFactory().and_then(|f| f.CreateStrokeStyle(&s, None)).ok() }
-            self.dc.DrawGeometry(&p, &self.brush(c), 1.5, m.as_ref())
-        }
+        unsafe { self.dc.DrawGeometry(&p, &self.brush(c), 1.5, self.round_line().as_ref()) }
+    }
+    /// O linie trasa cu mana prin `v`, rotunjita la capete si la cotituri.
+    pub fn stroke(&self, v: &[(f32, f32)], w: f32, c: Col) {
+        let Some(&a) = v.first() else { return };
+        let b = v.iter().fold((a.0, a.1, a.0, a.1), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+        let all: Vec<f32> = v.iter().flat_map(|p| [p.0, p.1]).collect();
+        if self.skip(r(b.0, b.1, b.2 - b.0, b.3 - b.1).inset(-w / 2.), || key(key(key(15, &hue(c)), &[w]), &all)) { return }
+        let pt = |p: (f32, f32)| Vector2 { X: p.0, Y: p.1 };
+        let go = || -> Result<()> { unsafe {
+            let p = self.dc.GetFactory()?.CreatePathGeometry()?;
+            let s = p.Open()?;
+            s.BeginFigure(pt(a), D2D1_FIGURE_BEGIN_HOLLOW);
+            // prin mijlocul dintre puncte, ca sa nu se vada colturile miscarii
+            for i in 1..v.len().saturating_sub(1) { s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: pt(v[i]), point2: pt(((v[i].0 + v[i + 1].0) / 2., (v[i].1 + v[i + 1].1) / 2.)) }) }
+            s.AddLine(pt(v[v.len() - 1]));
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close()?;
+            self.dc.DrawGeometry(&p, &self.brush(c), w, self.round_line().as_ref());
+            Ok(())
+        } };
+        let _ = go();
+    }
+    /// Capete si colturi rotunjite: un varf ascutit ar iesi din chenar.
+    fn round_line(&self) -> Option<ID2D1StrokeStyle> {
+        let mut m = self.g.line.borrow_mut();
+        let s = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+        if m.is_none() { *m = unsafe { self.dc.GetFactory().and_then(|f| f.CreateStrokeStyle(&s, None)) }.ok() }
+        m.clone()
     }
     fn path(&self, v: &[f32], keep: usize, a: R, top: f32, full: bool) -> Option<ID2D1PathGeometry> {
         let v = &v[v.len().saturating_sub(keep)..];
@@ -1074,6 +1123,14 @@ impl Drop for Pics {
 mod tests {
     use super::*;
     fn map(v: &[(R, u64)]) -> Map { let mut m = Map::new(640., 480.); for (a, k) in v { m.add(*a, *k) } m }
+    #[test] fn pictures_are_held_whole() {
+        let a = r(10., 20., 240., 140.);
+        // aproape de forma locului: il umple
+        assert_eq!(a.hold(1920., 1080.).bits(), a.bits());
+        assert_eq!(a.hold(1000., 1000.).bits(), [60., 20., 140., 140.]);
+        // una mica ramane mica
+        assert_eq!(a.hold(40., 40.).bits(), [110., 70., 40., 40.]);
+    }
     #[test] fn redraws_only_what_changed() {
         let (a, b, c) = (r(40., 20., 50., 10.), r(500., 400., 60., 20.), r(0., 0., 640., 480.));
         let old = map(&[(c, 1), (a, 2), (b, 3)]);

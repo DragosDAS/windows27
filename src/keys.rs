@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(usize)]
-pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files, Tasks, /** a cata iconita din dock, de la 0; cu 100 in plus, o fereastra noua */ Nth }
-pub const ALL: [Key; 13] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files, Key::Tasks, Key::Nth];
+pub enum Key { Start = 1, Next, Prev, Left, Right, Up, Down, Go, Cancel, Shut, Files, Tasks, Clips, Snip, /** a cata iconita din dock, de la 0; cu 100 in plus, o fereastra noua */ Nth }
+pub const ALL: [Key; 15] = [Key::Start, Key::Next, Key::Prev, Key::Left, Key::Right, Key::Up, Key::Down, Key::Go, Key::Cancel, Key::Shut, Key::Files, Key::Tasks, Key::Clips, Key::Snip, Key::Nth];
 
 /// Comutatorul de ferestre: 0 inchis, 1 deschis cat tii Alt, 2 ramane deschis (Ctrl+Alt+Tab).
 static SWITCH: AtomicU8 = AtomicU8::new(0);
@@ -45,6 +45,18 @@ pub fn down(v: VIRTUAL_KEY) -> bool { unsafe { GetAsyncKeyState(v.0 as i32) < 0 
 fn send(v: &[(u16, u16, KEYBD_EVENT_FLAGS)]) {
     let v: Vec<INPUT> = v.iter().map(|k| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(k.0), wScan: k.1, dwFlags: k.2, time: 0, dwExtraInfo: MARK } } }).collect();
     unsafe { SendInput(&v, size_of::<INPUT>() as i32); }
+}
+/// Ctrl+V in fereastra din fata. Tastele ramase apasate (Shift de la Shift+Enter) l-ar face alta scurtatura.
+pub fn paste() {
+    const TAP: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
+    let code = |k: VIRTUAL_KEY| unsafe { MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC) as u16 };
+    let mut v = vec![];
+    if [VK_LWIN, VK_RWIN, VK_MENU].into_iter().any(down) { v.extend([(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]) }
+    for k in [VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_LCONTROL] { if down(k) { v.push((k.0, code(k), KEYEVENTF_KEYUP)) } }
+    for k in [VK_RMENU, VK_RCONTROL, VK_LWIN, VK_RWIN] { if down(k) { v.push((k.0, code(k), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)) } }
+    let (c, k) = ((VK_CONTROL.0, code(VK_CONTROL)), (VK_V.0, code(VK_V)));
+    v.extend([(c.0, c.1, TAP), (k.0, k.1, TAP), (k.0, k.1, KEYEVENTF_KEYUP), (c.0, c.1, KEYEVENTF_KEYUP)]);
+    send(&v);
 }
 
 unsafe extern "system" fn hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -105,6 +117,19 @@ unsafe fn take(k: &KBDLLHOOKSTRUCT, press: bool) -> bool {
     if v == VK_E && opts::on(S::WinE) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !shift() && !IsHungAppWindow(ctl).as_bool() {
         send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
         return say(Key::Files);
+    }
+    // Win+V: ce ai copiat
+    if v == VK_V && opts::on(S::WinV) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !shift() && !IsHungAppWindow(ctl).as_bool() {
+        hold();
+        send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]);
+        return say(Key::Clips);
+    }
+    // Win+Shift+S: captura de ecran; Print Screen, la fel
+    let win = down(VK_LWIN) || down(VK_RWIN);
+    if (v == VK_S && win && shift() && opts::on(S::Snip) || v == VK_SNAPSHOT && !win && !shift() && opts::on(S::PrtSc)) && !down(VK_CONTROL) && !down(VK_MENU) && !IsHungAppWindow(ctl).as_bool() {
+        hold();
+        if win { send(&[(NONE, 0, TAP), (NONE, 0, KEYEVENTF_KEYUP)]) }
+        return say(Key::Snip);
     }
     // Win+1…9: a cata iconita din dock; cu Shift, o fereastra noua a ei
     if (VK_1.0..=VK_9.0).contains(&v.0) && opts::on(S::WinNum) && (down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !IsHungAppWindow(ctl).as_bool() {

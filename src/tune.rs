@@ -48,7 +48,7 @@ impl App {
         use S::*;
         if any(&[Accent, Dark, Blur]) { self.repaint() }
         if any(&[Running]) { self.refresh() }
-        let moved = any(&[Side, Align]) && (self.side != edge::Side::now() || any(&[Align]));
+        let moved = any(&[Side, Align, Full]) && (self.side != edge::Side::now() || any(&[Align, Full]));
         if moved {
             // pleaca dupa margine, apoi vine de pe partea cealalta
             self.start_close(false); self.fly_close(); self.hover_close(); self.panel_close(); self.tip.show(false);
@@ -68,7 +68,9 @@ impl App {
         }
         if any(&[Mark, Call]) { if !opts::on(Call) { self.calls.clear() } self.dirty = true; self.go() }
         if any(&[PanelEdge, Panel]) { self.panel_close(); let low = panel_low(); for b in &self.bays { b.strips(low) } }
-        if any(&[Hide, Over, PanelEdge, Panel]) { for b in &mut self.bays { b.peek = false } self.recheck() }
+        if any(&[Tuck]) { timer(self.ctl, T::Room, 250) }
+        if any(&[Desk]) { self.recheck() }
+        if any(&[Hide, Tuck, Over, PanelEdge, Panel]) { for b in &mut self.bays { b.peek = false } self.recheck() }
         // cat umbli la el, dockul se arata, oricat de ascuns ar fi de obicei
         if !moved && any(&[Size, Gap, Space, Round, BStart, BFind, BTray, BSound, BClock, Date, Mark, Dark, Accent, Blur, Running]) { self.glance() }
         if any(&[Hover, HoverSize]) { self.hover_close() }
@@ -80,12 +82,13 @@ impl App {
         if any(&[Lyrics]) { self.lyr.clear(); self.lyr_for.clear() }
         if any(&[Rest, Lyrics, Music]) { self.media_tick() }
         if any(&[Hot, VolKeys]) { self.hot_keys() }
+        if any(&[WinV]) { if opts::on(WinV) { clip::start() } else { self.clips_close(true); clip::stop() } }
         if any(&[Bin]) { sys::bin_ours(opts::on(Bin)) }
         if any(&[Check]) { self.news_minute() }
     }
     fn glance(&mut self) {
         let i = self.here();
-        if !self.bays[i].has || self.bays[i].on && !self.bays[i].peek || opts::n(S::Hide) == 1 { return }
+        if !self.bays[i].has || self.bays[i].on && !self.bays[i].peek || edge::hide() == 1 { return }
         self.bays[i].peek = true;
         self.recheck();
         timer(self.ctl, T::Peek, 1400);

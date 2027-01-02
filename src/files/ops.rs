@@ -5,7 +5,7 @@ use crate::menu::{self, Row};
 use crate::sys;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
@@ -222,7 +222,9 @@ impl Host {
 }
 /// Randurile noastre, apoi cele ale programelor pentru fisierele alese (sau pentru fundalul folderului `dir`).
 /// Ce e al nostru se intoarce; restul se executa aici.
-pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: Vec<Row>, all: bool) -> Option<usize> {
+pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: Vec<Row>, all: bool) -> Option<usize> { menu_with(g, own, at, v, dir, ours, all, &|_| vec![]) }
+/// `sub`: randurile submeniurilor noastre, cele cu numar negativ.
+pub fn menu_with(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: Vec<Row>, all: bool, sub: &dyn Fn(isize) -> Vec<Row>) -> Option<usize> {
     if v.is_empty() && dir.as_os_str().is_empty() || crate::demo() { return menu::run(g, menu::Ask { own, at, way: menu::Way::Free, late: None, sub: &|_| {} }, ours) }
     let gen = menu::next();
     let (tx, rx) = channel();
@@ -230,15 +232,29 @@ pub fn menu(g: menu::G, own: HWND, at: POINT, v: &[PathBuf], dir: &Path, ours: V
     let (t, o, v2, d) = (host_.tid.clone(), own.0 as isize, v.to_vec(), dir.to_path_buf());
     super::load::shell(move || unsafe { host(o, v2, d, all, gen, t, rx) });
     let kind = if v.is_empty() { 3 } else if v[0].is_dir() { 2 } else { 1 };
-    let ours = ours.into_iter().map(|r| Row { id: r.id + OURS, ..r }).collect();
-    let n = menu::run(g, menu::Ask { own, at, way: menu::Way::Free, late: Some((gen, kind)), sub: &|s| host_.say(Want::Sub(s)) }, ours);
+    let mark = |v: Vec<Row>| v.into_iter().map(|r| Row { id: r.id + OURS, ..r }).collect::<Vec<_>>();
+    let ours = mark(ours);
+    let n = menu::run(g, menu::Ask { own, at, way: menu::Way::Free, late: Some((gen, kind)), sub: &|s| if s.0 < 0 { menu::feed(gen, s.0, mark(sub(s.0))) } else { host_.say(Want::Sub(s)) } }, ours);
     match n {
         Some(n) if n >= OURS => { host_.say(Want::End); Some(n - OURS) }
-        Some(n) => { host_.say(Want::Run(n, at)); None }
+        Some(n) => { RAN.store(true, SeqCst); BUSY.fetch_add(1, SeqCst); host_.say(Want::Run(n, at)); None }
         None => { host_.say(Want::End); None }
     }
 }
 const OURS: usize = 0x7800;
+/// S-a ales ceva din ale altor programe, si cate dintre ele inca lucreaza.
+pub static RAN: AtomicBool = AtomicBool::new(false);
+pub static BUSY: AtomicU32 = AtomicU32::new(0);
+/// Programele din Store raspund abia dupa ce Windows le porneste. Un proces abia deschis le mai intreaba o data.
+pub static COLD: AtomicBool = AtomicBool::new(false);
+/// Comenzile venite la a doua intrebare au numere de aici in sus.
+const MORE: usize = 0x3800;
+/// Desktopul intreg, cu tot ce pune Windows pe el, nu doar folderul de pe disc.
+pub const DESK: &str = "::desktop";
+/// Meniul Windows pentru fisierele alese sau pentru fundalul folderului.
+unsafe fn of(own: HWND, v: &[PathBuf], dir: &Path) -> Option<IContextMenu> {
+    if v.is_empty() { if dir == Path::new(DESK) { SHGetDesktopFolder() } else { shell_item(dir).and_then(|i| i.BindToHandler(None, &BHID_SFObject)) }.and_then(|f: IShellFolder| f.CreateViewObject(own)).ok() } else { array(v).and_then(|a| a.BindToHandler(None, &BHID_SFUIObject)).ok() }
+}
 unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, tid: Arc<AtomicU32>, rx: Receiver<Want>) {
     let own = HWND(own as _);
     let mut m = MSG::default();
@@ -247,21 +263,58 @@ unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, t
     tid.store(me, SeqCst);
     #[cfg(feature = "probe")]
     let t0 = Instant::now();
-    let c: Option<IContextMenu> = if v.is_empty() {
-        shell_item(&dir).and_then(|i| i.BindToHandler::<_, IShellFolder>(None, &BHID_SFObject)).and_then(|f| f.CreateViewObject(own)).ok()
-    } else { array(&v).and_then(|a| a.BindToHandler(None, &BHID_SFUIObject)).ok() };
-    let (Some(c), Ok(h)) = (c, CreatePopupMenu()) else { return menu::feed(gen, 0, vec![]) };
-    let _ = c.QueryContextMenu(h, 0, 1, 0x7000, CMF_NORMAL | CMF_CANRENAME | CMF_EXPLORE | if all { CMF_EXTENDEDVERBS } else { 0 });
-    relay(&c, WM_INITMENUPOPUP, h.0 as usize, 0);
-    menu::feed(gen, 0, read(&c, h, !all));
+    // cu semnul de Explorer, pe desktop NVIDIA nu se mai arata
+    let ask = |from: usize| {
+        let (c, h) = (of(own, &v, &dir)?, CreatePopupMenu().ok()?);
+        if from > 0 && v.is_empty() && dir == Path::new(DESK) { if let (Ok(s), Ok(d)) = (c.cast::<IObjectWithSite>(), super::desk::site()) { let _ = s.SetSite(&d); } }
+        let _ = c.QueryContextMenu(h, 0, from as u32 + 1, (from + MORE) as u32, CMF_NORMAL | CMF_CANRENAME | if dir == Path::new(DESK) { 0 } else { CMF_EXPLORE } | if all { CMF_EXTENDEDVERBS } else { 0 });
+        relay(&c, WM_INITMENUPOPUP, h.0 as usize, 0);
+        Some((c, h))
+    };
+    let Some((c, h)) = ask(0) else { return menu::feed(gen, 0, vec![]) };
+    let rows = read(&c, h, !all, 0);
+    let mut known: Vec<String> = rows.iter().map(|r| r.text.clone()).collect();
+    menu::feed(gen, 0, rows);
+    // a doua intrebare; submeniurile ei sunt tinute minte, ca sa stim cui ii cerem randurile
+    let (mut more, mut subs): (Option<(IContextMenu, HMENU)>, Vec<isize>) = (None, vec![]);
+    let (mut left, wait) = (if COLD.load(SeqCst) { 2 } else { 0 }, if COLD.load(SeqCst) { SetTimer(None, 0, 350, None) } else { 0 });
+    #[cfg(feature = "probe")]
+    crate::log(&format!("meniu: {}", read(&c, h, false, 0).iter().map(|r| format!("{}{}", r.text, if r.sub.is_some() { ">" } else { "" })).collect::<Vec<_>>().join(" | ")));
     #[cfg(feature = "probe")]
     crate::log(&format!("meniu: programele au raspuns in {:?}", t0.elapsed()));
     let ran = loop {
         match rx.try_recv() {
-            Ok(Want::Sub((k, n))) => { relay(&c, WM_INITMENUPOPUP, k as usize, n as isize); menu::feed(gen, k, read(&c, HMENU(k as _), false)) }
-            Ok(Want::Run(n, p)) => { call(&c, own, &dir, PCSTR((n - 1) as *const u8), PCWSTR((n - 1) as *const u16), p); break true }
+            Ok(Want::Sub((k, n))) => {
+                let (c, from) = match &more { Some(m) if subs.contains(&k) => (&m.0, MORE), _ => (&c, 0) };
+                relay(c, WM_INITMENUPOPUP, k as usize, n as isize);
+                let v = read(c, HMENU(k as _), false, from);
+                if from > 0 { subs.extend(v.iter().filter_map(|r| r.sub.map(|s| s.0))) }
+                menu::feed(gen, k, v)
+            }
+            Ok(Want::Run(n, p)) => {
+                let (c, n) = match &more { Some(m) if n > MORE => (&m.0, n - MORE), _ => (&c, n) };
+                call(c, own, &dir, PCSTR((n - 1) as *const u8), PCWSTR((n - 1) as *const u16), p);
+                break true
+            }
             Ok(Want::End) | Err(TryRecvError::Disconnected) => break false,
             Err(TryRecvError::Empty) => { if !GetMessageW(&mut m, None, 0, 0).as_bool() { break false } let _ = TranslateMessage(&m); DispatchMessageW(&m); }
+        }
+        if left > 0 && m.message == WM_TIMER && m.hwnd.is_invalid() && m.wParam.0 == wait {
+            left -= 1;
+            m.message = WM_NULL;
+            if let Some(a) = ask(MORE) {
+                #[cfg(feature = "probe")]
+                crate::log(&format!("meniu, a doua oara la {:?}: {}", t0.elapsed(), read(&a.0, a.1, false, MORE).iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" | ")));
+                let v: Vec<Row> = read(&a.0, a.1, !all, MORE).into_iter().filter(|r| !r.gap && !known.contains(&r.text)).collect();
+                if v.is_empty() { let _ = DestroyMenu(a.1); } else {
+                    known.extend(v.iter().map(|r| r.text.clone()));
+                    subs.extend(v.iter().filter_map(|r| r.sub.map(|s| s.0)));
+                    more = Some(a);
+                    left = 0;
+                    menu::feed(gen, 0, v)
+                }
+            }
+            if left == 0 { let _ = KillTimer(None, wait); }
         }
     };
     if ran {
@@ -277,20 +330,23 @@ unsafe fn host(own: isize, v: Vec<PathBuf>, dir: PathBuf, all: bool, gen: u32, t
             DispatchMessageW(&m);
         }
         let _ = KillTimer(None, tm);
+        BUSY.fetch_sub(1, SeqCst);
     }
     let _ = DestroyMenu(h);
+    if let Some(a) = more { if let Ok(s) = a.0.cast::<IObjectWithSite>() { let _ = s.SetSite(None); } let _ = DestroyMenu(a.1); }
 }
 unsafe fn relay(c: &IContextMenu, m: u32, w: usize, l: isize) {
     if let Ok(c) = c.cast::<IContextMenu3>() { let mut r = LRESULT(0); let _ = c.HandleMenuMsg2(m, WPARAM(w), LPARAM(l), Some(&mut r)); }
     else if let Ok(c) = c.cast::<IContextMenu2>() { let _ = c.HandleMenuMsg(m, WPARAM(w), LPARAM(l)); }
 }
 /// Ce facem noi insine, mai sus in meniu. Cu Shift apasat raman si ale Windows-ului.
-const DROP: [&str; 18] = ["open", "cut", "copy", "paste", "delete", "rename", "properties", "pintohome", "unpinfromhome", "pintostartscreen", "copyaspath", "refresh", "undo", "redo", "opennewwindow", "opennewtab", "explore", "windows.modernshare"];
+const DROP: [&str; 20] = ["open", "cut", "copy", "paste", "delete", "rename", "properties", "pintohome", "unpinfromhome", "pintostartscreen", "copyaspath", "refresh", "undo", "redo", "opennewwindow", "opennewtab", "explore", "windows.modernshare", "display", "personalize"];
 unsafe fn name(c: &IContextMenu, n: usize, what: u32) -> String {
     let mut b = [0u16; 260];
     c.GetCommandString(n, what, None, PSTR(b.as_mut_ptr() as _), 259).map(|_| PCWSTR(b.as_ptr()).to_string().unwrap_or_default()).unwrap_or_default()
 }
-unsafe fn read(c: &IContextMenu, m: HMENU, skip: bool) -> Vec<Row> {
+/// `from`: de la ce numar incep comenzile acestui meniu.
+unsafe fn read(c: &IContextMenu, m: HMENU, skip: bool, from: usize) -> Vec<Row> {
     let mut out: Vec<Row> = vec![];
     for i in 0..GetMenuItemCount(Some(m)).max(0) as u32 {
         let mut b = [0u16; 300];
@@ -298,14 +354,14 @@ unsafe fn read(c: &IContextMenu, m: HMENU, skip: bool) -> Vec<Row> {
         if GetMenuItemInfoW(m, i, true, &mut it).is_err() { continue }
         if it.fType.contains(MFT_SEPARATOR) { if out.last().is_some_and(|r| !r.gap) { out.push(menu::gap()) } continue }
         let id = it.wID as usize;
-        let cmd = it.hSubMenu.is_invalid() && (1..=0x7000).contains(&id);
-        if skip && cmd && DROP.contains(&name(c, id - 1, GCS_VERBW).to_lowercase().as_str()) { continue }
+        let cmd = it.hSubMenu.is_invalid() && (from + 1..=from + MORE).contains(&id);
+        if skip && cmd && DROP.contains(&name(c, id - from - 1, GCS_VERBW).to_lowercase().as_str()) { continue }
         b[299] = 0;
         let raw = PCWSTR(b.as_ptr()).to_string().unwrap_or_default();
         let (t, hint) = raw.split_once('\t').unwrap_or((&raw, ""));
         // „&” marcheaza litera de la tastatura, „&&” e un & adevarat
         let mut text = t.replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&").trim().to_string();
-        if text.is_empty() && cmd { text = name(c, id - 1, GCS_HELPTEXTW) }
+        if text.is_empty() && cmd { text = name(c, id - from - 1, GCS_HELPTEXTW) }
         if text.is_empty() { #[cfg(feature = "probe")] crate::log(&format!("meniu: rand fara text, id {id}")); continue }
         out.push(Row { id, text, hint: hint.into(), pic: picture(c, m, &it), on: it.fState.contains(MFS_CHECKED), off: it.fState.0 & MFS_DISABLED.0 != 0, sub: (!it.hSubMenu.is_invalid()).then_some((it.hSubMenu.0 as isize, i as u16)), ..Default::default() });
     }
@@ -353,6 +409,8 @@ unsafe fn drawn(c: &IContextMenu, m: HMENU, it: &MENUITEMINFOW) -> Option<Pix> {
 const CMIC_MASK_UNICODE: u32 = 0x4000;
 const CMIC_MASK_ASYNCOK: u32 = 0x10_0000;
 unsafe fn call(c: &IContextMenu, own: HWND, dir: &Path, a: PCSTR, w: PCWSTR, p: POINT) {
+    // programele pornesc in folderul adevarat
+    let dir = if dir == Path::new(DESK) { sys::folder(&FOLDERID_Desktop) } else { dir.to_path_buf() };
     let d = sys::wide(&dir.to_string_lossy());
     let mut i = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE | CMIC_MASK_ASYNCOK, hwnd: own, lpVerb: a, lpVerbW: w, lpDirectoryW: PCWSTR(d.as_ptr()), nShow: SW_SHOWNORMAL.0, ptInvoke: p, ..Default::default() };
     if sys_down(0x10) { i.fMask |= CMIC_MASK_SHIFT_DOWN }
@@ -363,7 +421,7 @@ fn sys_down(v: i32) -> bool { unsafe { windows::Win32::UI::Input::KeyboardAndMou
 /// O comanda Windows dupa nume, fara meniu: proprietati, trimitere.
 pub fn verb(own: HWND, v: &[PathBuf], dir: &Path, name: &str) {
     unsafe {
-        let Ok(c) = array(v).and_then(|a| a.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject)) else { return };
+        let Some(c) = of(own, v, dir) else { return };
         // numele unor comenzi e cunoscut abia dupa ce meniul e construit
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = c.QueryContextMenu(m, 0, 1, 0x7000, CMF_NORMAL);

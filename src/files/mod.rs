@@ -2,8 +2,9 @@
 //! miniaturi si meniuri (extensii ale altor programe) nu ajunge niciodata in dock.
 mod ask;
 mod bin;
+pub mod desk;
 mod load;
-mod pic;
+pub mod pic;
 mod peek;
 pub mod ops;
 mod places;
@@ -96,8 +97,11 @@ impl Default for Cfg { fn default() -> Self { Cfg { pos: None, max: false, panel
 /// Pentru fereastra de setari: 0 aceeasi vedere peste tot, 1 lista in loc de iconite, 2 panoul cu detalii.
 pub fn pref(i: u8) -> bool { let c = Cfg::load(); match i { 0 => c.same, 1 => c.list(), _ => c.panel } }
 pub fn pref_set(i: u8, on: bool) { let mut c = Cfg::load(); match i { 0 => c.same = on, 1 => c.list = Some(on), _ => c.panel = on } c.save() }
+/// Poza mica a unui fisier, taiata la marimea ceruta.
+pub fn face(p: &Path, z: (u32, u32)) -> Option<crate::gfx::Pix> { load::thumb(p, z.0.max(z.1) * 2, z, false) }
 pub fn hidden() -> bool { load::hidden_shown().0 }
 pub use load::hidden_set;
+pub use view::{bytes, MON};
 impl Cfg {
     fn file() -> PathBuf {
         // probele nu umbla la setarile omului
@@ -325,6 +329,7 @@ fn run(path: Option<PathBuf>, pick: Option<PathBuf>, ask: Option<picker::Asked>)
             while let Some(l) = LATER.with_borrow_mut(|q| q.pop_front()) { with(|f| f.flush()); MODAL.store(true, SeqCst); run_later(l); MODAL.store(false, SeqCst) }
         }
         APP.with(|a| { if let Ok(mut a) = a.try_borrow_mut() { a.take(); } });
+        menu::gone_all();
         Ok(())
     }
 }
