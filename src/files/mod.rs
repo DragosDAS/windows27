@@ -2,6 +2,7 @@
 //! miniaturi si meniuri (extensii ale altor programe) nu ajunge niciodata in dock.
 mod ask;
 mod bin;
+pub mod desk;
 mod load;
 mod pic;
 mod peek;

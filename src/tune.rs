@@ -69,6 +69,7 @@ impl App {
         if any(&[Mark, Call]) { if !opts::on(Call) { self.calls.clear() } self.dirty = true; self.go() }
         if any(&[PanelEdge, Panel]) { self.panel_close(); let low = panel_low(); for b in &self.bays { b.strips(low) } }
         if any(&[Tuck]) { timer(self.ctl, T::Room, 250) }
+        if any(&[Desk]) { self.recheck() }
         if any(&[Hide, Tuck, Over, PanelEdge, Panel]) { for b in &mut self.bays { b.peek = false } self.recheck() }
         // cat umbli la el, dockul se arata, oricat de ascuns ar fi de obicei
         if !moved && any(&[Size, Gap, Space, Round, BStart, BFind, BTray, BSound, BClock, Date, Mark, Dark, Accent, Blur, Running]) { self.glance() }

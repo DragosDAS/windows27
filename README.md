@@ -22,6 +22,7 @@ widgets and file window, written in Rust and made to use as little of your PC as
 | **File window** | Tabs that are still there next time, a big preview with <kbd>Space</kbd>, clickable path, search, icons or a list (the same in every folder, or chosen one by one), video lengths on thumbnails, a details panel, undo, and its own windows for copying, replacing and deleting. |
 | **Top panel** | Hidden until you touch the top of the screen: music with synced lyrics, PC stats and tools for creators. |
 | **Widgets** | Clock and weather, PC stats, music. Click the weather for the next hours and the week ahead. Move them anywhere on the desktop, or hide them. |
+| **Desktop menu** | Right-click the desktop or an icon on it and you get the same glass menu as in the file window, with what your other programs add to it. Hold <kbd>Shift</kbd> for the Windows one. |
 | **Sound and tray** | Volume, output devices and tray icons open in the same glass, not in the Windows flyouts. |
 | **Settings** | A window of its own for all of it: where the dock sits, how big it is, previews, shortcuts, colors and much more. |
 | **Updates** | Abur tells you when a new version is out and installs it with one click. |
@@ -128,7 +129,7 @@ Everything changes as you move it, with no restart and no Save button. Type in *
 - **Dock**: bottom, top, left or right, at the start, middle or end of that edge, on every monitor or only the main one. Its size, spacing, distance from the edge and corners, and when it hides.
 - **Icons and previews**: names, the mark under open apps, what a middle click does, live previews with their size and delay, and which buttons stay in the dock.
 - **Start and search**: the Windows key, the search shortcut, what it looks through and which search engine it uses.
-- **Desktop**: which widgets you see, how big they are, and a lock so they don't move by mistake.
+- **Desktop**: which widgets you see, how big they are, a lock so they don't move by mistake, and whether the right-click menu is Abur's or the Windows one.
 - **Clock and weather**: 24 or 12 hours, the first day of the week, your city, Celsius or Fahrenheit.
 - **Hidden panel**: on or off, how long you wait for it and the tab it opens on.
 - **Keyboard**: Alt+Tab and every shortcut Abur takes over. Turn one off and the Windows one is back.

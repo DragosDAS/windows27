@@ -77,6 +77,8 @@ const A_MOVE: u32 = WM_APP + 5;
 const A_MIN: u32 = WM_APP + 6;
 pub const A_KEY: u32 = WM_APP + 7;
 const A_LOAD: u32 = WM_APP + 10;
+/// click dreapta pe desktop; `l` e locul
+pub const A_DESK: u32 = WM_APP + 11;
 #[cfg(feature = "probe")]
 const A_TEST: u32 = WM_APP + 9;
 const DOCK_H: f32 = 52.;
@@ -186,7 +188,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             push(k, h, m, w.0, (d(VK_CONTROL) & !d(VK_MENU)) | d(VK_SHIFT) << 1);
         }
         WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_HOTKEY | WM_ACTIVATE
-        | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_TIMECHANGE | WM_POWERBROADCAST | WM_CLOSE | A_BOX | A_BAR | A_FG | A_MOVE | A_MIN | A_KEY => {
+        | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_TIMECHANGE | WM_POWERBROADCAST | WM_CLOSE | A_BOX | A_BAR | A_FG | A_MOVE | A_MIN | A_KEY | A_DESK => {
             push(k, h, m, w.0, l.0);
             if m == WM_CLOSE { return LRESULT(0) }
         }
@@ -509,6 +511,11 @@ impl App {
             (K::Start, _) if !self.menu.on => {}
             (K::Pics | K::Sky, _) => {}
             (K::Ctl, A_KEY) => if let Some(k) = crate::keys::ALL.into_iter().find(|k| *k as usize == e.w) { self.key(k, e.l as usize) },
+            (K::Ctl, A_DESK) => {
+                let p = crate::mouse::open(e.l as i64);
+                unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
+                let _ = sys::me(&["--birou".into(), p.x.to_string(), p.y.to_string()]).spawn();
+            }
             (k, A_LOAD) => self.loaded(k, e.h, e.w, e.l),
             (K::Ctl, A_BOX) => { let v = std::mem::take(&mut *BOX.lock().unwrap()); for u in v { self.ui(u) } }
             (K::Ctl, A_BAR) => if e.w == ABN_FULLSCREENAPP as usize { self.recheck() },
@@ -1010,6 +1017,7 @@ impl App {
         let z: Vec<_> = self.bays.iter().map(|b| (b.mon.id, b.mon.m, b.zone(self.tw))).collect();
         let was = DESK.map(|k| self.seen(k));
         for (b, c) in self.bays.iter_mut().zip(sys::covers(&z)) { b.cov = c }
+        crate::mouse::watch(opts::on(S::Desk) && self.bays.iter().any(|b| desk(b.cov)));
         if self.bays[self.top].cov == Cover::Fullscreen { self.panel_close() }
         for i in 0..self.bays.len() {
             let (c, peek) = (self.bays[i].cov, self.bays[i].peek);

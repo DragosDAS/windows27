@@ -209,8 +209,10 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
         let mut keep = 0.;
         if let Some((_, kind)) = a.late {
             // cand programele raspund repede, meniul apare din prima intreg
+            // intr-un proces abia deschis nu au cum sa raspunda atat de repede, deci nu le asteptam
             let t = Instant::now();
-            while IN.lock().unwrap().is_empty() && t.elapsed() < Duration::from_millis(140) { std::thread::sleep(Duration::from_millis(4)) }
+            let most = Duration::from_millis(if crate::files::ops::COLD.load(SeqCst) { 20 } else { 140 });
+            while IN.lock().unwrap().is_empty() && t.elapsed() < most { std::thread::sleep(Duration::from_millis(4)) }
             let first = { let mut q = IN.lock().unwrap(); if q.is_empty() { None } else { Some(q.remove(0).1) } };
             match first {
                 Some(v) => if !v.is_empty() { if !rows.is_empty() { rows.push(gap()) } rows.extend(v) },
@@ -272,8 +274,10 @@ pub fn run(g: G, a: Ask, mut rows: Vec<Row>) -> Option<usize> {
                     let v = std::mem::take(&mut *IN.lock().unwrap());
                     for (key, v) in v {
                         if key == 0 {
-                            let Some(n) = late.take() else { continue };
+                            // a doua oara se adauga doar la capat: ce e sub mouse ramane pe loc
                             let p = &mut pops[0];
+                            let n = late.take().unwrap_or(p.rows.len());
+                            if v.is_empty() && n == p.rows.len() { continue }
                             p.rows.truncate(n);
                             if !v.is_empty() { if n > 0 { p.rows.push(gap()) } p.rows.extend(v) }
                             if p.hot.is_some_and(|h| h >= n) { p.hot = None }

@@ -33,7 +33,7 @@ sets! {
     // ceas si vreme
     H12 = 0, 0, 1; Date = 0, 0, 4; Week = 0, 0, 1; Fahr = 0, 0, 1; Sky = 1, 0, 1;
     // desktop
-    Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
+    Clock = 1, 0, 1; Stats = 1, 0, 1; Music = 1, 0, 1; WSize = 100, 70, 160; Lock = 0, 0, 1; Desk = 1, 0, 1; Every = 2, 1, 10; Rest = 10, 0, 60; Lyrics = 1, 0, 1;
     // Start si cautare
     Win = 1, 0, 1; Dirs = 1, 0, 1; Hot = 0, 0, 3; InFiles = 1, 0, 1; InWeb = 1, 0, 1; InCalc = 1, 0, 1; Engine = 0, 0, 2;
     // panoul ascuns

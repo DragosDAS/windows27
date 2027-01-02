@@ -137,6 +137,9 @@ const PARTS: &[Part] = &[
         l("Lock in place", "They can't be dragged by mistake.", Flip(S::Lock)),
         l("Put them back in the corner", "", Do(D::Places)),
     ] },
+    Part { page: 3, head: "Right-click menu", lines: &[
+        l("Abur's menu on the desktop", "Hold Shift for the Windows one.", Flip(S::Desk)),
+    ] },
     Part { page: 3, head: "Details", lines: &[
         n("Update PC stats every", "", Slide(S::Every, 1, |v| format!("{v} s")), || opts::on(S::Stats)),
         n("Put music away after", "When nothing has played for a while.", Slide(S::Rest, 5, |v| if v == 0 { "Never".into() } else { format!("{v} min") }), || opts::on(S::Music)),
